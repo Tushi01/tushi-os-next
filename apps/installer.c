@@ -320,6 +320,7 @@ int main(int argc, char **argv)
         tushifs_chown(&fs, "/home/desktop.conf", 1000, 1000);
     if (with_fixtures) {
         (void)copy_to_tushifs(&fs, "/update/pkg.tupd", 0);
+        (void)copy_to_tushifs(&fs, "/update/pkg3.tupd", 0);
         (void)copy_to_tushifs(&fs, "/update/corrupt.tupd", 0);
         (void)copy_to_tushifs(&fs, "/update/wrongkey.tupd", 0);
         (void)copy_to_tushifs(&fs, "/update/legacy.tupd", 0);

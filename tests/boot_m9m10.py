@@ -684,15 +684,33 @@ def run_m9_m10(check, build, find_ovmf, read_ppm, esp, disk):
           "trial: none" in serial and
           "installed package version 2" in serial, serial[-800:])
 
+    # Review regression: second update with B committed must
+    # write slot A (not overwrite committed B), confirm on A,
+    # then rollback must return to B (not hardcoded A).
+    serial, _ = installed_boot("m11update3", commands=[
+        "admin updater apply /update/pkg3.tupd",
+        "admin updater status",
+    ], wait_marker="UPDATER-STATUS-OK")
+    check("review: second update targets non-committed slot A",
+          "UPDATE-OK version=3 slot=a trial" in serial and
+          "trial pending slot=a tries=0 version=3" in serial and
+          "installed package version 2" in serial, serial[-1200:])
+
+    serial, _ = installed_boot("m11slota3", wait_marker="BOOT-CONFIRMED")
+    check("review: trial slot A confirmed, version 3",
+          "TRIAL-BOOT slot=a tries=1" in serial and
+          "BOOT-CONFIRMED slot=a version=3" in serial,
+          serial[-800:])
+
     serial, _ = installed_boot("m10rollback", commands=[
         "admin updater rollback",
     ], wait_marker="ROLLBACK-OK")
-    check("m10: rollback to slot A", "ROLLBACK-OK" in serial,
+    check("m10: rollback to slot B", "ROLLBACK-OK slot=b" in serial,
           serial[-500:])
 
     serial, _ = installed_boot("m10slota")
-    check("m10: reboot back on slot A",
-          "[boot] kernel slot A loaded" in serial, serial[-500:])
+    check("m10: reboot back on slot B",
+          "[boot] kernel slot B loaded" in serial, serial[-500:])
 
     # M11 trial rollback: signed fault kernel in slot B + armed
     # trial; 3 panicking boots consume the attempts, the 4th rolls
@@ -756,6 +774,9 @@ def run_m9_m10(check, build, find_ovmf, read_ppm, esp, disk):
     with open(garbage, "wb") as f:
         f.write(b"NOT-A-KERNEL" * 100)
     offset = 2048 * 512
+    subprocess.run(["mcopy", "-o", "-i", f"{target}@@{offset}",
+                    slot_cfg, "::/TUSHI.CFG"],
+                   check=True, capture_output=True)
     subprocess.run(["mcopy", "-o", "-i", f"{target}@@{offset}",
                     garbage, "::/KERNEL.ELF"],
                    check=True, capture_output=True)

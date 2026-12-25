@@ -11,8 +11,10 @@
  * (/KERNEL.ELF only), monotonic version. Legacy v1 HMAC packages
  * are rejected explicitly (UPDATE-REJECTED legacy-hmac).
  *
- * Trial boot (ADR-011): apply writes slot B (KERNELB.ELF +
- * KERNELB.SIG) and only then TRIAL.CFG (trial=b, tries=0,
+ * Trial boot (ADR-011): apply writes the NON-committed slot
+ * (KERNEL.ELF/KERNELB.ELF + .SIG; review fix: always writing B
+ * overwrote the committed kernel on the second update) and only
+ * then TRIAL.CFG (trial=<slot>, tries=0,
  * version=N). The committed slot in TUSHI.CFG and the installed
  * version do NOT change at apply time. The bootloader increments
  * tries before each trial boot; after 3 unconfirmed attempts it
@@ -61,8 +63,11 @@ static uint32_t read_version_file(const char *path, uint32_t fallback)
     if (!buf)
         return fallback;
     uint32_t v = 0;
-    for (uint64_t i = 0; i < len && buf[i] >= '0' && buf[i] <= '9'; i++)
+    for (uint64_t i = 0; i < len && buf[i] >= '0' && buf[i] <= '9'; i++) {
         v = v * 10 + (uint32_t)(buf[i] - '0');
+        if (v > 1000000u)
+            v = 1000000u; /* saturate: no wrap to a small version */
+    }
     free(buf);
     return v ? v : fallback;
 }
@@ -100,6 +105,22 @@ static int write_cfg_slot(char slot)
     char cfg[8] = {'s', 'l', 'o', 't', '=', slot, '\n', 0};
     return fat32_write_file(&g_esp, "/TUSHI.CFG",
                             (const uint8_t *)cfg, 7);
+}
+
+/* Committed slot from TUSHI.CFG (default 'a', strict-ish parse
+ * mirroring the bootloader). */
+static char committed_slot(void)
+{
+    static uint8_t buf[64];
+    uint64_t len = 0;
+    if (fat32_read_file(&g_esp, "/TUSHI.CFG", buf, sizeof(buf) - 1,
+                        &len) != 0)
+        return 'a';
+    if (len >= 6 && memcmp(buf, "slot=", 5) == 0 &&
+        (buf[5] == 'a' || buf[5] == 'b') &&
+        (len == 6 || (len == 7 && buf[6] == '\n')))
+        return (char)buf[5];
+    return 'a';
 }
 
 static int write_trial(char slot, uint32_t tries, uint32_t version)
@@ -157,13 +178,17 @@ static int read_trial(char *slot, uint32_t *tries, uint32_t *version)
     *version = 0;
     const char *p = (const char *)buf;
     for (uint64_t i = 0; i + 6 < len; i++) {
-        if (memcmp(p + i, "tries=", 6) == 0)
+        if (memcmp(p + i, "tries=", 6) == 0 &&
+            p[i + 6] >= '0' && p[i + 6] <= '9')
             *tries = (uint32_t)(p[i + 6] - '0');
         if (i + 8 < len && memcmp(p + i, "version=", 8) == 0) {
             uint32_t v = 0;
             for (uint64_t j = i + 8; j < len && p[j] >= '0' &&
-                 p[j] <= '9'; j++)
+                 p[j] <= '9'; j++) {
                 v = v * 10 + (uint32_t)(p[j] - '0');
+                if (v > 1000000u)
+                    v = 1000000u;
+            }
             *version = v;
         }
     }
@@ -227,10 +252,15 @@ static int do_apply(const char *pkg_path)
             return 1;
         }
     }
-    if (fat32_write_file(&g_esp, "/KERNELB.ELF",
+    char target = committed_slot() == 'b' ? 'a' : 'b';
+    const char *kern_path = target == 'b' ? "/KERNELB.ELF"
+                                          : "/KERNEL.ELF";
+    const char *sig_path = target == 'b' ? "/KERNELB.SIG"
+                                         : "/KERNEL.SIG";
+    if (fat32_write_file(&g_esp, kern_path,
                          pkg + UPDATE_PKG_HEADER_LEN,
                          hdr.payload_len) != 0 ||
-        fat32_write_file(&g_esp, "/KERNELB.SIG", hdr.kernel_sig,
+        fat32_write_file(&g_esp, sig_path, hdr.kernel_sig,
                          ED25519_SIG_SIZE) != 0) {
         printf("UPDATE-FAIL esp write\n");
         free(pkg);
@@ -244,12 +274,12 @@ static int do_apply(const char *pkg_path)
         printf("UPDATE-FAIL prev version record\n");
         return 1;
     }
-    if (write_trial('b', 0, hdr.package_version) != 0) {
+    if (write_trial(target, 0, hdr.package_version) != 0) {
         printf("UPDATE-FAIL trial write\n");
         return 1;
     }
-    printf("UPDATE-OK version=%u slot=b trial tries=0\n",
-           hdr.package_version);
+    printf("UPDATE-OK version=%u slot=%c trial tries=0\n",
+           hdr.package_version, target);
     return 0;
 }
 
@@ -262,6 +292,14 @@ static int do_confirm(void)
     if (read_trial(&slot, &tries, &version) != 1) {
         printf("BOOT-CONFIRMED none (no trial pending)\n");
         return 0;
+    }
+    /* A trial naming the already-committed slot was never booted
+     * as a trial (bootloader ignores it): confirming it would
+     * commit a version that never ran. Refuse. */
+    if (slot == committed_slot() || version == 0) {
+        printf("CONFIRM-FAIL trial slot=%c version=%u not bootable\n",
+               slot, version);
+        return 1;
     }
     /* Committed slot first, then clear trial, then commit the
      * version: a crash between steps re-boots the proven kernel
@@ -287,13 +325,32 @@ static int do_rollback(void)
 {
     if (mount_esp() != 0)
         return 1;
+    char committed = committed_slot();
+    char slot;
+    uint32_t tries, version;
+    if (read_trial(&slot, &tries, &version) == 1) {
+        /* Trial pending: cancel it, stay on the committed slot.
+         * The installed version was never committed, so nothing
+         * else changes. */
+        if (clear_trial() != 0) {
+            printf("ROLLBACK-FAIL cfg write\n");
+            return 1;
+        }
+        printf("ROLLBACK-OK slot=%c (trial cancelled)\n", committed);
+        return 0;
+    }
+    /* No trial: roll back to the other slot (review fix: this
+     * used to hardcode slot A, wrong after a B->A update). */
+    char target = committed == 'b' ? 'a' : 'b';
     uint64_t size = 0;
-    if (fat32_file_size(&g_esp, "/KERNEL.ELF", &size) != 0 ||
+    const char *kern_path = target == 'b' ? "/KERNELB.ELF"
+                                          : "/KERNEL.ELF";
+    if (fat32_file_size(&g_esp, kern_path, &size) != 0 ||
         size == 0) {
-        printf("ROLLBACK-FAIL slot A missing\n");
+        printf("ROLLBACK-FAIL slot %c missing\n", target);
         return 1;
     }
-    if (clear_trial() != 0 || write_cfg_slot('a') != 0) {
+    if (clear_trial() != 0 || write_cfg_slot(target) != 0) {
         printf("ROLLBACK-FAIL cfg write\n");
         return 1;
     }
@@ -302,7 +359,7 @@ static int do_rollback(void)
         printf("ROLLBACK-FAIL version restore\n");
         return 1;
     }
-    printf("ROLLBACK-OK slot=a\n");
+    printf("ROLLBACK-OK slot=%c\n", target);
     return 0;
 }
 

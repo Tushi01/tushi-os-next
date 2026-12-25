@@ -399,14 +399,22 @@ efi_status efi_main(efi_handle image, efi_system_table *st)
                     out[o++] = num[--ni];
                 out[o++] = '\n';
                 if (write_small(root, L"\\trial.cfg", out,
-                                (uint64_t)o) != 0)
-                    serial_puts("[boot] WARNING trial.cfg persist failed\n");
+                                (uint64_t)o) != 0) {
+                    /* Fail closed (review): if the attempt counter
+                     * cannot be persisted, booting the trial would
+                     * give it unlimited attempts. Boot committed. */
+                    serial_puts("TRIAL-PERSIST-FAIL slot=");
+                    serial_puts(committed_b ? "b\n" : "a\n");
+                    trial_active = 0;
+                    want_b = committed_b;
+                } else {
                 serial_puts("TRIAL-BOOT slot=");
                 serial_puts(trial_b ? "b" : "a");
                 serial_puts(" tries=");
                 char tc[2] = {(char)('0' + tries), 0};
                 serial_puts(tc);
                 serial_puts("\n");
+                }
             }
         } else if (n > 0 && buf[0] != 0 &&
                    !(n == 11 && buf[6] == 'n')) {

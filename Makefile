@@ -372,6 +372,13 @@ $(BUILD)/update.tupd: $(BUILD)/kernel.elf $(BUILD)/update-test-seed.hex tools/up
 	    --key-id tushi-test-key-1 \
 	    --version 2 --target /KERNEL.ELF \
 	    --payload $(BUILD)/kernel.elf --out $@ --force
+# v3 fixture: second update after B is committed must target A.
+$(BUILD)/update3.tupd: $(BUILD)/kernel.elf $(BUILD)/update-test-seed.hex tools/update_pkg.py
+	$(PYTHON) tools/update_pkg.py create \
+	    --signing-key-file $(BUILD)/update-test-seed.hex \
+	    --key-id tushi-test-key-1 \
+	    --version 3 --target /KERNEL.ELF \
+	    --payload $(BUILD)/kernel.elf --out $@ --force
 $(BUILD)/update-corrupt.tupd: $(BUILD)/update.tupd
 	$(PYTHON) -c "d=bytearray(open('$<','rb').read()); d[-1]^=0xFF; open('$@','wb').write(d)"
 $(BUILD)/update-wrongkey.tupd: $(BUILD)/kernel.elf $(BUILD)/update-wrong-seed.hex tools/update_pkg.py
@@ -396,7 +403,7 @@ $(BUILD)/mkimage: tools/mkimage.c fs/tushifs.c fs/tushifs.h | $(BUILD)
 	    tools/mkimage.c fs/tushifs.c -o $@
 $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(M10_APPS) $(BUILD)/BOOTX64.EFI $(BUILD)/kernel.elf \
-    $(BUILD)/kernel.sig $(BUILD)/update.tupd \
+    $(BUILD)/kernel.sig $(BUILD)/update.tupd $(BUILD)/update3.tupd \
     $(BUILD)/update-corrupt.tupd $(BUILD)/update-wrongkey.tupd \
     $(BUILD)/update-legacy.tupd \
     $(BUILD)/compat/linux-hello $(BUILD)/compat/win-hello.exe \
@@ -442,6 +449,7 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(BUILD)/kernel.elf:/install/KERNEL.ELF \
     $(BUILD)/kernel.sig:/install/KERNEL.SIG \
     $(BUILD)/update.tupd:/update/pkg.tupd \
+    $(BUILD)/update3.tupd:/update/pkg3.tupd \
     $(BUILD)/update-corrupt.tupd:/update/corrupt.tupd \
     $(BUILD)/update-wrongkey.tupd:/update/wrongkey.tupd \
     $(BUILD)/update-legacy.tupd:/update/legacy.tupd
