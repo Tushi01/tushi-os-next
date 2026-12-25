@@ -58,10 +58,9 @@ processo sopravvive: testato da ring 3.
 
 ## Limiti dichiarati
 
-Un thread per processo, niente segnali/mmap utente/clone, niente
-SMP/APIC (NOT TESTED), programmi utente embedded nel kernel
-(loader da filesystem e SDK in M5), heap arena fissa 1 MiB,
-priorità senza aging (starvation possibile per design a priorità
-fisse), zombie senza waiter non auto-reapati (slot occupato finché
-qualcuno fa wait), wakeup senza reschedule immediato (latenza max
-un quanto).
+Stato attuale (M10): un thread per processo, niente
+segnali/clone/fork, niente SMP/APIC (NOT TESTED); mmap/munmap utente,
+exec da TushiFS e SDK esistono da M5. Restano: heap arena fissa
+1 MiB, priorita' senza aging (starvation possibile per design),
+TASK_MAX 32, wakeup senza reschedule immediato (latenza max un
+quanto). I programmi embedded restano solo come fixture self-test.

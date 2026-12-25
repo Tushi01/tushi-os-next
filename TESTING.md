@@ -3,23 +3,27 @@
 Regole: ogni feature ha una strategia di test; SKIP non e' mai PASS;
 un test non eseguito si dichiara NOT TESTED.
 
-## Suite
+## Suite (stato attuale M10/M11)
 
-1. **Host unit test** (`make test-host`, `tests/host/test_main.c`):
-   logica pura condivisa con bootloader/kernel — validazione ELF64
-   (fixture sintetiche, casi negativi), accounting memory map,
-   disegno framebuffer su buffer RAM (gradienti, encoding pixel
-   RGBX/BGRX, clipping, testo).
-2. **Boot test QEMU** (`make test-boot`, `tests/boot_test.py`):
-   - boot positivo da ESP con OVMF: assert sui marker seriali esatti
-     (`TUSHI-NEXT-BOOT-OK`, `FB=<w>x<h> STRIDE=...`, `RAM_MIB=...`,
-     `RSDP=present`, `MEM_REGIONS=...`), assenza di panic;
-   - screendump via monitor QEMU: dimensioni, pixel non-neri,
-     colore atteso dell'angolo del gradiente; salva
-     `build/first-boot.ppm` (+ PNG se PIL e' disponibile);
-   - negativi: `kernel.elf` assente -> `TUSHI-NEXT-ERROR
-     kernel-missing`; corrotto -> `kernel-invalid`; in entrambi i casi
-     nessun `BOOT-OK` (errore controllato, non crash silenzioso).
+1. **Host unit test** (`make test-host`, 13 suite in `tests/host/`,
+   ASan/UBSan): logica pura condivisa — ELF64/PE32+ ostili, PMM/VMM/
+   heap/GDT/IDT, PCI/VirtIO decode, TushiFS, FAT32+SHA256/HMAC/update
+   pkg, GPT, ACPI, net parser, gfx/scancode, AHCI/UHCI/AC97 decode.
+   Baseline M11: **778 PASS / 0 FAIL** totali (103+35+115+48+57+52+
+   43+97+57+9+60+57+45).
+2. **Boot test QEMU** (`make test-boot`, `tests/boot_test.py` +
+   `tests/boot_m9m10.py`): boot ESP/GPT con OVMF, marker seriali
+   esatti M1-M10, screendump PPM pixel-check (+PNG se PIL presente,
+   altrimenti SKIP contato), negativi kernel assente/corrotto, fault
+   indotti, RAM 128/256/512 MiB, persistenza due-boot, corruzione FS
+   rifiutata, shell interattiva, compat Linux/Windows, GUI con input
+   PS/2 iniettato, AHCI/UHCI/AC97/virtio-net con peer Python,
+   installer su disco virtuale, update A/B/rollback/recovery.
+   Baseline M11: **BOOT-TESTS PASS=129 FAIL=0 SKIP=0** (con PIL).
+   Senza QEMU/OVMF la suite esce 1: uno skip non e' un pass.
+
+I risultati per milestone sotto sono lo storico registrato al momento
+di ciascuna chiusura; i conteggi correnti sono le baseline qui sopra.
 
 ## Risultati registrati
 

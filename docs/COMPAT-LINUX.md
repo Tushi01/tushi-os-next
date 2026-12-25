@@ -71,4 +71,4 @@ con auxv (`AT_PHDR/PAGESZ=4096/ENTRY/UID/.../RANDOM`).
 Path: assoluti TushiFS (`/etc/motd`); niente cwd relativa oltre
 AT_FDCWD, niente `/proc`, `/dev`, symlink. ET_DYN con PT_DYNAMIC
 (static-PIE) rifiutato ENOEXEC: relocation dinamiche NOT TESTED.
-Cap memoria per processo ~8 MiB di frame (2048 pagine).
+Cap memoria per processo ~16 MiB di frame (4096 pagine, M7).

@@ -1,10 +1,9 @@
 # compat/windows/
 
-Stato: **M6 in corso** — parser PE32+, `kernel32.dll` nostra e app
-Windows di test sono implementati e compilano sull'host; il loader
-kernel che li mappa ed esegue in QEMU è lavoro del coordinatore e
-**non è ancora stato provato end-to-end**. Nessuna feature qui sotto
-è dichiarata funzionante in VM finché il boot test non la esercita.
+Stato: **IMPLEMENTATO + TESTATO** in QEMU (M6) per le app nominate
+`win_hello`/`win_bad`; loader PE in `kernel/process.c`. Nessun claim
+generico: tabella verificata in `docs/COMPAT-WINDOWS.md`. Il testo
+sotto resta il contratto col loader.
 
 Implementazione pulita da specifiche ABI pubbliche (PE/COFF, Win32):
 nessun codice Wine/Windows copiato.

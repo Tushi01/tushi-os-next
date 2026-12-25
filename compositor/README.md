@@ -1,7 +1,7 @@
 # compositor/
 
-Stato: **PIANIFICATO** — nessun codice ancora, nessuna feature dichiarata.
-
-Compositor e window manager. PIANIFICATO: M7.
-
-Vedi `ROADMAP.md` e `ARCHITECTURE.md` nella root del repo.
+Stato: **IMPLEMENTATO + TESTATO** (M7). Il codice non vive in questa
+directory: compositor/window manager ring 3 in `apps/desktop.c`,
+primitive kernel display/input/shm in `kernel/display.c`, protocollo
+finestre in `common/include/tushi/gui.h`, client in `sdk/gui_client.c`.
+Dettagli: `docs/DESKTOP.md`.

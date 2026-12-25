@@ -1,8 +1,7 @@
 # mm/
 
-Stato: **M2 in corso** — logica pura implementata e host-testabile, non
-ancora integrata nel kernel (integrazione e host test del coordinatore
-in arrivo). Nessun accesso hardware, niente asm, nessuna dipendenza da
+Stato: **IMPLEMENTATO + TESTATO** (M2, integrato nel kernel e
+host-testato con ASan/UBSan). Nessun accesso hardware, niente asm, nessuna dipendenza da
 `kernel/`: i tre moduli compilano sia freestanding
 (`clang -target x86_64-unknown-elf -ffreestanding ...`) sia su host
 (`gcc -std=c11 -fsanitize=address,undefined`), senza simboli indefiniti

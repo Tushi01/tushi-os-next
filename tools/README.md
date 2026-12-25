@@ -1,7 +1,7 @@
 # tools/
 
-Stato: **PIANIFICATO** — nessun codice ancora, nessuna feature dichiarata.
+Stato: **IMPLEMENTATO + TESTATO** (usati da `make`/`make test`).
 
-Tool host di supporto. PIANIFICATO.
-
-Vedi `ROADMAP.md` e `ARCHITECTURE.md` nella root del repo.
+- `mkimage.c` — tool host: formatta TushiFS e popola le immagini disco.
+- `embed.py` — incorpora un binario come header C (testprog nel kernel).
+- `update_pkg.py` — crea pacchetti update TUPD firmati HMAC (fixture test).

@@ -1,9 +1,8 @@
 # arch/x86_64/
 
-Stato: **M2 in corso** — codice scritto e compilato con i flag kernel
-(freestanding, `-Wall -Wextra -Werror`), integrazione nel boot e test
-in QEMU a cura del coordinatore: finché non girano, nessuna feature è
-dichiarata funzionante end-to-end.
+Stato: **IMPLEMENTATO + TESTATO** in QEMU (M2, usato da M3 in poi:
+ring 3, syscall, IRQ driver). Il testo sotto descrive il contenuto
+M2; limiti attuali: PIC/PIT single-CPU, APIC/SMP pianificati.
 
 Contenuto:
 
@@ -28,8 +27,7 @@ Limiti dichiarati M2:
 - Interrupt controller: **PIC 8259, non APIC** (niente local APIC /
   IOAPIC, niente MSI).
 - **SMP no**: un solo core, niente strutture per-CPU.
-- Segmenti user presenti in GDT ma nessun codice ring 3, niente
-  syscall.
+- Segmenti user usati da M3 (ring 3 + syscall SYSCALL/SYSRET).
 - Timer: solo PIT; niente HPET/APIC timer, niente calibrazione TSC.
 
 Vedi `ROADMAP.md` e `ARCHITECTURE.md` nella root del repo.

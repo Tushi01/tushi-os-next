@@ -1,7 +1,6 @@
 # fs/tushifs/
 
-Stato: **PIANIFICATO** — nessun codice ancora, nessuna feature dichiarata.
-
-TushiFS, filesystem nativo. PIANIFICATO: M4 (design in ARCHITECTURE.md).
-
-Vedi `ROADMAP.md` e `ARCHITECTURE.md` nella root del repo.
+Stato: **IMPLEMENTATO + TESTATO** (M4). Il codice e' `fs/tushifs.c`/
+`fs/tushifs.h` nella directory padre: TushiFS v1, superblock CRC32,
+inode con checksum, fsck-lite al mount, niente journaling.
+Dettagli: `docs/STORAGE.md`.

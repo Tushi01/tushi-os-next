@@ -49,7 +49,7 @@
 - Tushi Desktop: wallpaper firma, top bar con orologio RTC, dock
   flottante glass, toast, light/dark persistito. Frame full-screen
   misurato ~1 tick (10 ms) in QEMU, nessun claim 60 fps.
-- Host test grafica/scancode 50; screenshot docs/m7-desktop.png.
+- Host test grafica/scancode 52; screenshot docs/m7-desktop.png.
 
 ## M6 — Prime app Linux e Windows (2026-12-25)
 - Layer syscall Linux x86-64 nel dispatcher: linux_hello statico

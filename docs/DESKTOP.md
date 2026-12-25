@@ -2,8 +2,9 @@
 
 Stato: **IMPLEMENTATO + TESTATO** in QEMU (prove in TESTING.md,
 screenshot `docs/m7-desktop.png` e `docs/m8-desktop.png`).
-Hardware reale, GPU acceleration, USB HID, audio e rete: **NOT
-TESTED / PIANIFICATO** (M9).
+Hardware reale e GPU acceleration: **NOT TESTED / PIANIFICATO**.
+USB HID (UHCI), audio AC97 e rete virtio-net sono arrivati in M9 e
+testati in QEMU (docs/HARDWARE.md).
 
 ## Architettura
 
@@ -90,7 +91,8 @@ fuori scope M8.
 
 ## Limiti dichiarati
 
-- Solo PS/2 (USB HID = M9); solo pulsante sinistro guida il WM.
+- Input PS/2 + USB HID UHCI (M9, stesso subsystem); solo pulsante
+  sinistro guida il WM. xHCI pianificato.
 - Rendering software, nessuna GPU acceleration.
 - App a istanza singola, una finestra per processo.
 - Niente force-kill: la chiusura chiede al client di uscire
