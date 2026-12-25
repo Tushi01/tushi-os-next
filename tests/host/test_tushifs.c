@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "tushifs.h"
+#include "path_resolve.h"
 
 static int passed, failed;
 #define CHECK(name, cond) do { \
@@ -509,6 +510,90 @@ int main(void)
               tushifs_write(&fs7, "/sparse", 0, blk, 4096, &n) == 0
               && n == 4096);
         free(r7.data);
+    }
+
+    {
+        /* M12: path resolution (pure logic, exact kernel header). */
+        char out[128];
+        CHECK("path absolute",
+              tushi_path_resolve("/home", "/etc/motd", out, 128) == 0 &&
+              strcmp(out, "/etc/motd") == 0);
+        CHECK("path relative",
+              tushi_path_resolve("/home/m12", "f1", out, 128) == 0 &&
+              strcmp(out, "/home/m12/f1") == 0);
+        CHECK("path dotdot",
+              tushi_path_resolve("/home/m12", "../other/./f", out,
+                                 128) == 0 &&
+              strcmp(out, "/home/other/f") == 0);
+        CHECK("path dotdot clamp root",
+              tushi_path_resolve("/home", "../../etc", out, 128) == 0 &&
+              strcmp(out, "/etc") == 0);
+        CHECK("path slashes",
+              tushi_path_resolve("/", "//a///b//", out, 128) == 0 &&
+              strcmp(out, "/a/b") == 0);
+        CHECK("path root",
+              tushi_path_resolve("/home", "/", out, 128) == 0 &&
+              strcmp(out, "/") == 0);
+        CHECK("path empty invalid",
+              tushi_path_resolve("/home", "", out, 128) != 0);
+        CHECK("path too long",
+              tushi_path_resolve("/home", "abcdefghij", out, 8) != 0);
+    }
+    {
+        /* M12: rename semantics + sync. */
+        ramdisk_t r8;
+        blockdev_t d8 = make_dev(&r8, 4u * 1024u * 1024u);
+        tushifs_t fs8;
+        tushifs_stat_t st8;
+        uint64_t n8 = 0;
+        char buf8[16];
+        CHECK("rename setup format", tushifs_format(&d8) == 0);
+        CHECK("rename setup mount", tushifs_mount(&fs8, &d8) == 0);
+        CHECK("rename create dir",
+              tushifs_create(&fs8, "/d", 1) == 0);
+        CHECK("rename create file",
+              tushifs_create(&fs8, "/d/a", 0) == 0);
+        CHECK("rename write",
+              tushifs_write(&fs8, "/d/a", 0, "data", 4, &n8) == 0);
+        CHECK("rename same dir",
+              tushifs_rename(&fs8, "/d/a", "/d/b") == 0);
+        CHECK("rename old gone",
+              tushifs_stat(&fs8, "/d/a", &st8) == TUSHIFS_ERR_NOENT);
+        CHECK("rename content kept",
+              tushifs_read(&fs8, "/d/b", 0, buf8, 4, &n8) == 0 &&
+              n8 == 4 && memcmp(buf8, "data", 4) == 0);
+        CHECK("rename cross dir",
+              tushifs_rename(&fs8, "/d/b", "/c") == 0);
+        CHECK("rename replace file setup",
+              tushifs_create(&fs8, "/e", 0) == 0 &&
+              tushifs_write(&fs8, "/e", 0, "new!", 4, &n8) == 0);
+        CHECK("rename replace file",
+              tushifs_rename(&fs8, "/e", "/c") == 0 &&
+              tushifs_read(&fs8, "/c", 0, buf8, 4, &n8) == 0 &&
+              memcmp(buf8, "new!", 4) == 0);
+        CHECK("rename file onto dir",
+              tushifs_rename(&fs8, "/c", "/d") == TUSHIFS_ERR_ISDIR);
+        CHECK("rename dir onto file",
+              tushifs_rename(&fs8, "/d", "/c") == TUSHIFS_ERR_NOTDIR);
+        CHECK("rename dir into subtree",
+              tushifs_rename(&fs8, "/d", "/d/sub") == TUSHIFS_ERR_INVAL);
+        CHECK("rename missing",
+              tushifs_rename(&fs8, "/nope", "/x") == TUSHIFS_ERR_NOENT);
+        CHECK("rename same path ok",
+              tushifs_rename(&fs8, "/c", "/c") == 0);
+        CHECK("rename empty dir replace setup",
+              tushifs_create(&fs8, "/d2", 1) == 0);
+        CHECK("rename empty dir replace",
+              tushifs_rename(&fs8, "/d", "/d2") == 0);
+        CHECK("sync flushes", tushifs_sync(&fs8) == 0 &&
+              r8.flushes > 0);
+        /* Persistence: remount and see the renamed tree. */
+        tushifs_t fs8b;
+        CHECK("rename remount", tushifs_mount(&fs8b, &d8) == 0);
+        CHECK("rename persisted",
+              tushifs_stat(&fs8b, "/c", &st8) == 0 &&
+              tushifs_stat(&fs8b, "/d2", &st8) == 0 && st8.is_dir);
+        free(r8.data);
     }
 
     printf("SUMMARY pass=%d fail=%d\n", passed, failed);
