@@ -1915,7 +1915,11 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         char path[128];
         int rc = linux_resolve(t, (int64_t)a1, a2, path);
         if (rc == -2) {
+            /* AT_EMPTY_PATH: the fd itself is the target, so an
+             * invalid/hostile fd is EBADF, not ENOENT. */
             int sfd = (a3 & 0x1000) ? linux_fd_arg(t, a1) : -1;
+            if ((a3 & 0x1000) && sfd < 0)
+                return sfd;
             if (sfd >= 0 && t->fds[sfd] >= 0) {
                 rc = vfs_fstat_fd(t, sfd, &st);
                 if (rc != 0)
