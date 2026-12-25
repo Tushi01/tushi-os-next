@@ -42,6 +42,7 @@
 #include "acpi.h"
 #include "apic.h"
 #include "smp.h"
+#include "hwinfo.h"
 
 #ifndef FAULT_MODE
 #define FAULT_MODE 0
@@ -900,6 +901,30 @@ void kernel_main_high(void)
             serial_puts("SMP-SKIP reason=");
             serial_puts(smp_skip_reason());
             serial_puts(" cpus=1\n");
+        }
+
+        /* Hardware report marker: real CPU/RAM/PCI inventory
+         * (full detail via shell `hwinfo`). */
+        {
+            static tushi_hwinfo_t hw;
+            hwinfo_fill(&hw);
+            char line[160];
+            int pos = buf_puts(line, 0, "HWREPORT cpu=");
+            pos = buf_puts(line, pos, hw.cpu_vendor);
+            pos = buf_puts(line, pos, " cpus=");
+            pos = buf_putu(line, pos, hw.cpus_online);
+            pos = buf_puts(line, pos, "/");
+            pos = buf_putu(line, pos, hw.cpus_present);
+            pos = buf_puts(line, pos, " ram_mib=");
+            pos = buf_putu(line, pos, hw.ram_mib);
+            pos = buf_puts(line, pos, " pci=");
+            pos = buf_putu(line, pos, hw.pci_total);
+            pos = buf_puts(line, pos,
+                           hw.apic_mode ? " irq=apic" : " irq=pic-pit");
+            (void)pos;
+            serial_puts(line);
+            serial_putc('\n');
+            serial_puts("HWREPORT-OK\n");
         }
     }
 

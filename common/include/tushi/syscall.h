@@ -67,6 +67,8 @@
                                  root parent may differ from itself
                                  or grant capabilities */
 #define TUSHI_SYS_GETCAPS 44 /* () -> capability mask (M11) */
+#define TUSHI_SYS_HWINFO  45 /* (out tushi_hwinfo_t) -> 0 (M11 fase 4):
+                                CPU/RAM/ACPI/PCI hardware report */
 
 /* Capabilities (M11, ADR-010): granted explicitly at spawn by
  * init/root only, never inherited by ordinary spawn, never
@@ -230,6 +232,29 @@ typedef struct {
     uint64_t esp_sectors;
 } tushi_disk_info_t;
 #define TUSHI_DISK_MAX_SECTORS 128u /* per syscall, 64 KiB cap */
+
+/* Hardware report (M11 fase 4). driver is the kernel driver that
+ * binds the device, or "none"/"*-planned" honestly. */
+#define TUSHI_HWINFO_PCI_MAX 24
+typedef struct {
+    uint16_t vendor, device;
+    uint8_t bus, dev, fn, class_code, subclass, prog_if, irq_line;
+    uint8_t reserved;
+    char driver[16];
+} tushi_hw_pci_t;
+typedef struct {
+    char cpu_vendor[16];
+    char cpu_brand[64];
+    uint32_t cpu_family, cpu_model, cpu_stepping;
+    uint32_t cpus_present, cpus_online;
+    uint32_t apic_mode; /* 1 = LAPIC+IOAPIC, 0 = PIC+PIT fallback */
+    uint32_t ioapic_count, acpi_tables;
+    uint64_t ram_mib, free_mib;
+    uint32_t fb_width, fb_height;
+    uint32_t pci_count; /* entries valid in pci[] */
+    uint32_t pci_total; /* devices found (may exceed pci_count) */
+    tushi_hw_pci_t pci[TUSHI_HWINFO_PCI_MAX];
+} tushi_hwinfo_t;
 
 #define TUSHI_USER_LIMIT 0x0000800000000000ULL
 #define TUSHI_SYSCALL_MAX_TRANSFER 65536ULL

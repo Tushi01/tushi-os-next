@@ -163,6 +163,7 @@ int64_t shm_unmap(void *addr);
 int64_t proc_list(tushi_proc_info_t *buf, uint64_t max);
 int64_t time_now(tushi_time_t *out);    /* RTC + ticks */
 int64_t sysinfo(tushi_sysinfo_t *out);
+int64_t hwinfo(tushi_hwinfo_t *out);
 int64_t ipc_trysend(int64_t pid, const void *buf, uint64_t len);
 int64_t ipc_recv_timeout(tushi_ipc_msg_t *msg, uint64_t timeout_ticks);
 int64_t wait_nohang(int64_t pid, int32_t *status);

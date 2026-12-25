@@ -21,6 +21,7 @@
 #include "net.h"
 #include "block.h"
 #include "cred.h"
+#include "hwinfo.h"
 
 /* Frame built by syscall_entry (arch/x86_64/switch.S). */
 typedef struct {
@@ -953,6 +954,13 @@ static int64_t native_dispatch(syscall_frame_t *f)
         return t->gid;
     case TUSHI_SYS_GETCAPS:
         return (int64_t)t->caps;
+    case TUSHI_SYS_HWINFO: {
+        static tushi_hwinfo_t hw;
+        hwinfo_fill(&hw);
+        if (copy_to_user(a1, &hw, sizeof(hw)) != 0)
+            return -TUSHI_EFAULT;
+        return 0;
+    }
     case TUSHI_SYS_SPAWN_EX:
         return sys_spawn_ex(a1, a2, a3, a4);
     case TUSHI_SYS_FB_CLAIM:

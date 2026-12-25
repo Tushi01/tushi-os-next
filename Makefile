@@ -32,7 +32,7 @@ KERN_SRCS := kernel/main.c kernel/log.c kernel/sched.c \
              kernel/process.c kernel/syscall.c kernel/display.c kernel/m3_test.c \
              kernel/m4_test.c kernel/m5_test.c kernel/m6_test.c \
              kernel/m9_test.c kernel/net.c kernel/acpi.c kernel/sha256.c \
-             kernel/smp.c \
+             kernel/smp.c kernel/hwinfo.c \
              exec/elf64.c exec/pe32.c \
              drivers/serial.c drivers/ps2.c drivers/pci.c drivers/virtio_blk.c \
              drivers/ahci.c drivers/uhci.c drivers/ac97.c \
@@ -168,8 +168,10 @@ $(eval $(call GUI_APP,text))
 $(eval $(call GUI_APP,calculator))
 $(eval $(call GUI_APP,taskmgr))
 $(eval $(call GUI_APP,settings))
+$(eval $(call GUI_APP,crashclient))
 GUI_APPS := $(BUILD)/apps/desktop $(BUILD)/apps/welcome $(BUILD)/apps/demo \
-    $(BUILD)/apps/explorer $(BUILD)/apps/terminal $(BUILD)/apps/text $(BUILD)/apps/calculator $(BUILD)/apps/taskmgr $(BUILD)/apps/settings
+    $(BUILD)/apps/explorer $(BUILD)/apps/terminal $(BUILD)/apps/text $(BUILD)/apps/calculator $(BUILD)/apps/taskmgr $(BUILD)/apps/settings \
+    $(BUILD)/apps/crashclient
 
 # --- Installer/updater (M10): SDK + fat32/tushifs/gpt/sha256 in ring 3 ---
 INST_CFLAGS := $(SDK_CFLAGS) -Idrivers -Ifs -Ikernel -Icrypto
@@ -341,6 +343,7 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(BUILD)/apps/calculator:/bin/calculator \
     $(BUILD)/apps/taskmgr:/bin/taskmgr \
     $(BUILD)/apps/settings:/bin/settings \
+    $(BUILD)/apps/crashclient:/bin/crashclient \
     $(BUILD)/apps/netinfo:/bin/netinfo \
     $(BUILD)/apps/serviced:/bin/serviced \
     $(BUILD)/apps/installer:/bin/installer \

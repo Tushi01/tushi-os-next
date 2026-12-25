@@ -136,7 +136,7 @@ static int parse_int(const char *s, int *out)
 static int cmd_help(void)
 {
     printf("comandi: help | ls [path] | cat <path> | echo <testo> | "
-           "touch <path> | run <path> [arg...] | "
+           "touch <path> | run <path> [arg...] | hwinfo | "
            "admin installer|updater ... | id | exit [code]\n");
     return 0;
 }
@@ -245,6 +245,51 @@ static int cmd_admin(int argc, char **argv)
     return code == 0 ? 0 : 1;
 }
 
+static void print_hex4(uint32_t v)
+{
+    const char *hex = "0123456789abcdef";
+    char buf[5];
+    buf[0] = hex[(v >> 12) & 15];
+    buf[1] = hex[(v >> 8) & 15];
+    buf[2] = hex[(v >> 4) & 15];
+    buf[3] = hex[v & 15];
+    buf[4] = '\0';
+    printf("%s", buf);
+}
+
+static int cmd_hwinfo(void)
+{
+    static tushi_hwinfo_t hw;
+    if (hwinfo(&hw) < 0) {
+        printf("sh: hwinfo non disponibile\n");
+        return 1;
+    }
+    printf("CPU %s %s family=%d model=%d stepping=%d\n",
+           hw.cpu_vendor, hw.cpu_brand, (int)hw.cpu_family,
+           (int)hw.cpu_model, (int)hw.cpu_stepping);
+    printf("core presenti=%d online=%d interrupt=%s ioapic=%d "
+           "acpi_tabelle=%d\n",
+           (int)hw.cpus_present, (int)hw.cpus_online,
+           hw.apic_mode ? "APIC" : "PIC+PIT(fallback)",
+           (int)hw.ioapic_count, (int)hw.acpi_tables);
+    printf("RAM %d MiB libera %d MiB framebuffer %dx%d\n",
+           (int)hw.ram_mib, (int)hw.free_mib, (int)hw.fb_width,
+           (int)hw.fb_height);
+    printf("PCI dispositivi=%d\n", (int)hw.pci_total);
+    for (uint32_t i = 0; i < hw.pci_count; i++) {
+        const tushi_hw_pci_t *d = &hw.pci[i];
+        printf("  %d:%d.%d ", (int)d->bus, (int)d->dev, (int)d->fn);
+        print_hex4(d->vendor);
+        printf(":");
+        print_hex4(d->device);
+        printf(" classe=%d/%d/%d irq=%d driver=%s\n",
+               (int)d->class_code, (int)d->subclass,
+               (int)d->prog_if, (int)d->irq_line, d->driver);
+    }
+    printf("HWREPORT-OK\n");
+    return 0;
+}
+
 /* Execute one parsed command. Returns 0 ok, 1 failed, or
  * 2 + (code & 0xff) for `exit [code]` (code in *exit_code). */
 static int exec_cmd(int argc, char **argv, int *exit_code)
@@ -290,6 +335,8 @@ static int exec_cmd(int argc, char **argv, int *exit_code)
         close(fd);
         return 0;
     }
+    if (strcmp(argv[0], "hwinfo") == 0)
+        return cmd_hwinfo();
     if (strcmp(argv[0], "admin") == 0)
         return cmd_admin(argc, argv);
     if (strcmp(argv[0], "id") == 0) {

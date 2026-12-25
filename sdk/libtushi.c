@@ -575,6 +575,8 @@ int64_t time_now(tushi_time_t *out)
 { return tushi_syscall1(TUSHI_SYS_TIME, (uint64_t)(uintptr_t)out); }
 int64_t sysinfo(tushi_sysinfo_t *out)
 { return tushi_syscall1(TUSHI_SYS_SYSINFO, (uint64_t)(uintptr_t)out); }
+int64_t hwinfo(tushi_hwinfo_t *out)
+{ return tushi_syscall1(TUSHI_SYS_HWINFO, (uint64_t)(uintptr_t)out); }
 int64_t ipc_trysend(int64_t pid, const void *buf, uint64_t len)
 { return tushi_syscall3(TUSHI_SYS_IPC_TRYSEND, (uint64_t)pid,
                         (uint64_t)(uintptr_t)buf, len); }
