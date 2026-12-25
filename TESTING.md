@@ -225,6 +225,35 @@ overflow int64 Calculator, Text che troncava file grandi in save
 (ora sola lettura), Terminal `run` bloccante, RTC letto due volte,
 quota shm per processo, lock output seriale unico klog/console.
 
+## M9/M10 (tests/boot_m9m10.py, dentro make test-boot)
+- M9 boot con AHCI disk dedicato + piix3-usb-uhci usb-kbd/usb-mouse
+  + AC97 WAV capture + virtio-net su socket netdev verso peer Python
+  (DHCP/ARP/ICMP/DNS/TCP su Ethernet reale; egress UDP host bloccato
+  dalla sandbox, DNS proxy slirp irraggiungibile pcap-verificato):
+  marker ACPI/AHCI/AHCI-TUSHIFS/USB-HID/AUDIO/DHCP/PING/DNS/TCP/NET/
+  TUSHI-NEXT-M9-OK, WAV analizzata RMS+frequenza ~440 Hz, secondo
+  boot AHCI-PERSIST-OK. Input USB iniettato via monitor dopo
+  USB-READY (sendkey/mouse_move), distinto dai report PS/2.
+- M10: boot immagine GPT slot A; installer da shell seriale su disco
+  virtuale blank (INSTALL-OK); boot dal solo disco installato
+  (INSTALLED-USER-OK, desktop non-blank, screenshot
+  docs/m10-desktop.png); update corrotto rifiutato, update buono
+  slot B, reboot slot B, rollback, reboot slot A, KERNEL.ELF
+  corrotto host-side -> recovery slot B (RECOVERY-OK).
+- Host test nuovi: acpi, net parser, fat32+sha256/hmac+update pkg,
+  gpt, ahci, uhci, ac97 (conteggi nella run da clean).
+- Revisione avversaria indipendente M9/M10: corretti self-test a
+  ogni boot (ora gate /etc/m9-selftest solo su dischi live/test,
+  init produzione USB/net + poll in init loop), chiave update
+  fixture non copiata di default, stack smash username installer,
+  FAT32 mount bounds/coverage FAT + updater confinato alla ESP,
+  GPT overlap rifiutati + GUID TushiFS unificato make-gpt/kernel,
+  AHCI nel registry dischi VFS + candidate falliti claimed, AC97
+  DMA non liberata se engine non halted, cfg bootloader strict,
+  updater valida ELF e ripristina versione al rollback, ARP solo
+  sollecitato/coerente. Limiti residui dichiarati: root-from-AHCI
+  NOT TESTED, niente trial-boot counter, processi uid 0.
+
 ## CI
 
 `.github/workflows/ci.yml`: build + host test. Il boot test QEMU in CI
@@ -233,8 +262,9 @@ e' **NOT TESTED** finche' una run CI reale non lo esegue verde.
 ## NOT TESTED (dichiarati)
 
 Hardware reale, Secure Boot, SMP/APIC, risoluzioni GOP diverse da
-1280x800 (desktop non provato oltre), GPU acceleration, USB HID,
-audio, rete, dischi fisici/AHCI/NVMe, durabilità
+1280x800 (desktop non provato oltre), GPU acceleration, NVMe/xHCI/
+HDA/e1000, dischi fisici, rete su slirp/Internet reale (peer locale
+soltanto, vedi sopra), durabilità
 power-loss (persistenza provata solo su restart QEMU pulito),
 boot QEMU in CI, dynamic linking ELF/PE, app Linux/Windows di
 terzi o con libc/CRT veri, DllMain/SEH/TLS, thread/fork/segnali.

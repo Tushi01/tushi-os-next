@@ -134,13 +134,15 @@ kernel fornisce solo FB claim esclusivo, coda input PS/2
 (IRQ1/IRQ12) e shm refcountata via syscall (kernel/display.c).
 Window manager con drag/resize/snap, Tushi Desktop originale
 (dock flottante glass, top bar con orologio RTC, light/dark
-persistito) e app native M8. Dettagli docs/DESKTOP.md. USB HID e
-GPU acceleration: M9+, niente simulazioni web, mai.
+persistito) e app native M8. Dettagli docs/DESKTOP.md. USB HID UHCI da M9; GPU acceleration pianificata, niente simulazioni web, mai.
 
-## Networking (pianificato, M9)
+## Networking (M9, implementato)
 
-VirtIO-net/e1000 in QEMU: Ethernet, ARP, IPv4, ICMP, UDP, DHCP; poi
-TCP, DNS, socket API. Wi-Fi: architettura a lungo termine.
+VirtIO-net legacy in QEMU + stack nostro: Ethernet, ARP, IPv4,
+ICMP echo, UDP, DHCP client, DNS A, TCP client; syscall NET_INFO/
+NET_PING e app netinfo (socket API generale pianificata). e1000/
+RTL8139 e Wi-Fi: pianificati. Prova in harness con peer Python su
+socket netdev (egress UDP host bloccato dalla sandbox).
 
 ## Sicurezza
 

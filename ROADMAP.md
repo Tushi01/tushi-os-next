@@ -100,10 +100,36 @@ Calculator (7x6=42 assertito), Task Manager (proc_list reale),
 Settings (tema persistito e riletto). Screenshot
 docs/m8-desktop.png. Store/Browser/Media PIANIFICATO, non finti.
 
-## M9 — Hardware e networking — PIANIFICATO
-AHCI/NVMe, USB HID, audio, stack di rete (Ethernet/ARP/IPv4/ICMP/UDP/
-DHCP, poi TCP/DNS), test su hardware reale con HCL onesta.
+## M9 — Hardware e networking — IMPLEMENTATO + TESTATO (QEMU)
+Scelte dichiarate: AHCI SATA (polling DMA, multi-device; NVMe
+PIANIFICATO), USB UHCI + HID boot protocol kbd/mouse nello stesso
+input subsystem PS/2 (xHCI PIANIFICATO), audio AC97 PCM (WAV capture
+analizzata ~440 Hz; HDA PIANIFICATO), virtio-net legacy + stack
+nostro Ethernet/ARP/IPv4/ICMP/UDP/DHCP/DNS/TCP client, ACPI base
+(RSDP/XSDT/MADT, CPU count dichiarato, niente SMP finto).
+Prova di rete contro peer Python su socket netdev (DHCP/ARP/ICMP/
+DNS/TCP su Ethernet reale): in questo ambiente host l'egress UDP e'
+bloccato dalla sandbox, quindi il DNS proxy slirp e' irraggiungibile
+(pcap: ICMP net-unreachable) — dichiarato, non nascosto.
+HCL onesta in docs/HARDWARE.md: solo QEMU, hardware reale NOT TESTED.
+Marker: ACPI-OK AHCI-OK AHCI-TUSHIFS-OK AHCI-PERSIST-OK USB-HID-OK
+AUDIO-OK DHCP-OK PING-OK DNS-OK TCP-OK NET-OK TUSHI-NEXT-M9-OK.
 
-## M10 — Release engineering — PIANIFICATO
-Installer, ISO/USB bootabile, update firmati con rollback, recovery,
-documentazione di release, suite di release.
+## M10 — Release engineering — IMPLEMENTATO + TESTATO (QEMU)
+Immagine GPT con ESP FAT32 (build/tushi-gpt.img, boot verificato
+dall'immagine), installer ring-3 su disco virtuale (GPT ESP+TushiFS,
+utente/config, conferma --yes, rifiuta disco root), reboot dal disco
+installato senza live con desktop e /home/<user>, update A/B slot
+kernel con pacchetto SHA-256+HMAC (NON firma crittografica asimmetrica:
+chiave test pubblicata, vedi release notes), update corrotto rifiutato,
+rollback e recovery bootloader (slot corrotto -> altro slot,
+RECOVERY-OK) provati. Release candidate locale 0.1.0-rc1 in
+build/release/ con SHA256SUMS; nessuna pubblicazione GitHub.
+Marker: INSTALL-OK UPDATE-OK UPDATE-REJECTED ROLLBACK-OK RECOVERY-OK
+INSTALLED-USER-OK. Screenshot docs/m10-desktop.png.
+ISO ibrida: NON prodotta (formato dichiarato = immagine GPT raw).
+
+## Oltre M10 (non fatto, dichiarato)
+Hardware reale con Tushi (boot su ASUS/Acer, HCL vera), compatibilita'
+app terze Linux/Windows oltre le app nominate, SMP/APIC, NVMe/xHCI/HDA,
+journaling TushiFS, firma update asimmetrica, Secure Boot.

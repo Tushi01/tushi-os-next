@@ -1,8 +1,7 @@
 # Tushi OS NEXT
 
 Sistema operativo indipendente, scritto da zero: bootloader UEFI proprio,
-kernel x86-64 proprio (C + assembly), filesystem nativo pianificato
-(TushiFS), stack grafico nativo e — come priorita' architetturale fin dal
+kernel x86-64 proprio (C + assembly), filesystem nativo TushiFS, stack grafico nativo e — come priorita' architetturale fin dal
 primo giorno — layer di compatibilita' per applicazioni Windows (PE32+/
 Win32) e Linux (ELF64/POSIX).
 
@@ -22,8 +21,8 @@ Windows e non e' una simulazione web.
 | M6 — App Linux/Windows | IMPLEMENTATO + TESTATO (prime app nominate in docs/COMPAT-*.md) |
 | M7 — Grafica + Tushi Desktop | IMPLEMENTATO + TESTATO (screenshot docs/m7-desktop.png) |
 | M8 — App native | IMPLEMENTATO + TESTATO (screenshot docs/m8-desktop.png) |
-| M9 — Hardware + networking | PIANIFICATO |
-| M10 — Release engineering | PIANIFICATO |
+| M9 — Hardware + networking | IMPLEMENTATO + TESTATO in QEMU (AHCI, USB UHCI HID, AC97, virtio-net + stack IPv4; HCL docs/HARDWARE.md, screenshot docs/m9-desktop.png) |
+| M10 — Release engineering | IMPLEMENTATO + TESTATO in QEMU (immagine GPT/ESP FAT32, installer su disco virtuale, update A/B con rollback/recovery, release candidate locale 0.1.0-rc1; screenshot docs/m10-desktop.png) |
 
 Niente viene dichiarato funzionante se non e' implementato **e** testato.
 Dettagli: `ROADMAP.md`. Architettura: `ARCHITECTURE.md`.

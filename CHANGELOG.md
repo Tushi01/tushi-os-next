@@ -1,5 +1,38 @@
 # Changelog — Tushi OS NEXT
 
+## M10 — Release engineering (2026-12-25)
+- Immagine GPT con ESP FAT32 (scripts/make-gpt.py), boot verificato
+  dall'immagine prodotta; VFS multi-disco con root TushiFS in
+  partizione GPT (GUID custom) o whole-disk legacy.
+- Installer ring-3 (/bin/installer <disk> --yes <user>): GPT
+  ESP+TushiFS, copia sistema, utente/home/config; rifiuta senza
+  --yes e il disco root montato; reboot dal disco installato senza
+  live con desktop (screenshot docs/m10-desktop.png).
+- Bootloader slot A/B (kernel.elf/kernelb.elf + tushi.cfg) con
+  recovery automatica all'altro slot (RECOVERY-OK).
+- Updater (/bin/updater apply|rollback|status): pacchetto TUPD
+  verificato SHA-256+HMAC prima di scrivere (HMAC non e' firma
+  asimmetrica; chiave fixture pubblicata), allowlist target,
+  version policy monotona, update corrotto rifiutato, rollback
+  provato. Syscall DISK_INFO/READ/WRITE root-only.
+- Release candidate locale 0.1.0-rc1: make release -> build/release/
+  con SHA256SUMS e note oneste. Nessuna pubblicazione.
+
+## M9 — Hardware e networking (2026-12-25)
+- AHCI SATA polling DMA multi-device (IDENTIFY, read/write,
+  TushiFS su finestra offset, persistenza due boot; self-test solo
+  su disco scratch sicuro, mai sul disco ESP/root). NVMe PIANIFICATO.
+- USB UHCI + HID boot kbd/mouse, eventi nello stesso input subsystem
+  PS/2, provati con input iniettato QEMU. xHCI PIANIFICATO.
+- AC97 PCM out, tono 440 Hz verificato da WAV capture analizzata.
+- virtio-net legacy + stack IPv4 nostro (Ethernet/ARP/ICMP/UDP/
+  DHCP/DNS/TCP client), syscall NET_INFO/NET_PING, app netinfo.
+  Prova contro peer Python su socket netdev: egress UDP host
+  bloccato dalla sandbox rende il DNS proxy slirp irraggiungibile
+  (pcap-verificato), dichiarato in docs/HARDWARE.md.
+- ACPI base (RSDP/XSDT/MADT/HPET/MCFG/FADT, CPU count), HCL onesta
+  solo-QEMU in docs/HARDWARE.md. Screenshot docs/m9-desktop.png.
+
 ## M8 — Applicazioni native (2026-12-25)
 - Explorer, Terminal, Text, Calculator, Task Manager, Settings:
   app ring 3 vere su SDK+WM, lanciate dal dock con input PS/2
