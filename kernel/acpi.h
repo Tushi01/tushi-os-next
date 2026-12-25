@@ -44,6 +44,32 @@
 #define ACPI_TABLE_SSDT (1u << 4) /* "SSDT" (may appear several times) */
 #define ACPI_TABLE_SRAT (1u << 5) /* "SRAT" */
 
+/* MADT detail retained for APIC/SMP bring-up (M11 fase 4). Counts
+ * (cpu_count etc.) cover every entry; the arrays keep the first
+ * ACPI_MAX_* entries, which bounds what SMP will start. */
+#define ACPI_MAX_CPUS      16u
+#define ACPI_MAX_IOAPICS   4u
+#define ACPI_MAX_OVERRIDES 16u
+
+typedef struct {
+    uint32_t apic_id;   /* local APIC / x2APIC id (enabled CPUs) */
+    uint32_t flags;     /* MADT processor flags (bit0 enabled)    */
+} acpi_cpu_t;
+
+typedef struct {
+    uint32_t id;
+    uint32_t gsi_base;
+    uint64_t addr;
+} acpi_ioapic_t;
+
+typedef struct {
+    uint8_t  bus;       /* 0 = ISA */
+    uint8_t  source_irq;
+    uint16_t flags;     /* MPS polarity (bits0-1) / trigger (2-3);
+                           0 = conforming (ISA: high, edge) */
+    uint32_t gsi;
+} acpi_override_t;
+
 typedef struct {
     uint8_t  revision;        /* RSDP revision (0 = ACPI 1.0, 2 = 2.0+) */
     uint8_t  using_xsdt;      /* 1 if XSDT was used, 0 if RSDT          */
@@ -66,6 +92,13 @@ typedef struct {
     uint64_t hpet_addr;       /* HPET registers (memory GAS), 0 if n/a  */
     uint64_t mcfg_base;       /* first MCFG ECAM base, 0 if none        */
     uint64_t dsdt_addr;       /* from FADT (X_DSDT preferred), 0 if n/a */
+    uint32_t madt_flags;      /* MADT flags; bit0 = PCAT_COMPAT (8259) */
+    uint32_t cpu_stored;      /* entries valid in cpus[] (<= cpu_count) */
+    uint32_t ioapic_stored;
+    uint32_t override_count;  /* interrupt source overrides stored     */
+    acpi_cpu_t cpus[ACPI_MAX_CPUS];
+    acpi_ioapic_t ioapics[ACPI_MAX_IOAPICS];
+    acpi_override_t overrides[ACPI_MAX_OVERRIDES];
 } acpi_info_t;
 
 /* Physical-memory reader: copy `len` bytes at physical address `pa`

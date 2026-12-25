@@ -114,7 +114,8 @@ static int parse_madt(acpi_read_fn rd, void *ctx, uint64_t pa,
     int rc = read_exact(rd, ctx, pa + SDT_HDR_LEN, fixed, sizeof(fixed));
     if (rc != ACPI_OK)
         return rc;
-    out->lapic_addr = rd32(fixed); /* flags at +4: not needed yet */
+    out->lapic_addr = rd32(fixed);
+    out->madt_flags = rd32(fixed + 4);
 
     uint32_t off = MADT_HDR_LEN;
     while (off < len) {
@@ -137,16 +138,28 @@ static int parse_madt(acpi_read_fn rd, void *ctx, uint64_t pa,
         case 0: /* Processor Local APIC */
             if (elen < 8)
                 return ACPI_ERR_MALFORMED;
-            if (rd32(e + 4) & 1u)
+            if (rd32(e + 4) & 1u) {
                 out->cpu_count++;
+                if (out->cpu_stored < ACPI_MAX_CPUS) {
+                    out->cpus[out->cpu_stored].apic_id = e[3];
+                    out->cpus[out->cpu_stored].flags = rd32(e + 4);
+                    out->cpu_stored++;
+                }
+            }
             if (rd32(e + 4) & 3u)
                 out->cpu_present_count++;
             break;
         case 9: /* Processor Local x2APIC */
             if (elen < 16)
                 return ACPI_ERR_MALFORMED;
-            if (rd32(e + 8) & 1u)
+            if (rd32(e + 8) & 1u) {
                 out->cpu_count++;
+                if (out->cpu_stored < ACPI_MAX_CPUS) {
+                    out->cpus[out->cpu_stored].apic_id = rd32(e + 4);
+                    out->cpus[out->cpu_stored].flags = rd32(e + 8);
+                    out->cpu_stored++;
+                }
+            }
             if (rd32(e + 8) & 3u)
                 out->cpu_present_count++;
             break;
@@ -157,7 +170,26 @@ static int parse_madt(acpi_read_fn rd, void *ctx, uint64_t pa,
                 out->ioapic_addr = rd32(e + 4);
                 out->ioapic_gsi_base = rd32(e + 8);
             }
+            if (out->ioapic_stored < ACPI_MAX_IOAPICS) {
+                acpi_ioapic_t *io =
+                    &out->ioapics[out->ioapic_stored++];
+                io->id = e[2];
+                io->addr = rd32(e + 4);
+                io->gsi_base = rd32(e + 8);
+            }
             out->ioapic_count++;
+            break;
+        case 2: /* Interrupt Source Override */
+            if (elen < 10)
+                return ACPI_ERR_MALFORMED;
+            if (out->override_count < ACPI_MAX_OVERRIDES) {
+                acpi_override_t *ov =
+                    &out->overrides[out->override_count++];
+                ov->bus = e[2];
+                ov->source_irq = e[3];
+                ov->gsi = rd32(e + 4);
+                ov->flags = (uint16_t)(e[8] | ((uint16_t)e[9] << 8));
+            }
             break;
         case 5: /* Local APIC Address Override */
             if (elen < 12)

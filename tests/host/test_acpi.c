@@ -114,6 +114,11 @@ static void build_madt(void)
     off += 12;
     ram[pa + off] = 2; /* type 2 interrupt source override, len 10 */
     ram[pa + off + 1] = 10;
+    ram[pa + off + 2] = 0; /* bus: ISA */
+    ram[pa + off + 3] = 0; /* source IRQ0 (PIT) */
+    put32(pa + off + 4, 2); /* -> GSI 2, as on q35 */
+    ram[pa + off + 8] = 0; /* flags: conforming polarity/trigger */
+    ram[pa + off + 9] = 0;
     off += 10;
     ram[pa + off] = 5; /* type 5 LAPIC address override, len 12 */
     ram[pa + off + 1] = 12;
@@ -204,6 +209,17 @@ int main(void)
     CHECK("ioapic", info.ioapic_count == 1 &&
           info.ioapic_addr == 0xFEC00000ULL && info.ioapic_gsi_base == 0);
     CHECK("lapic override applied", info.lapic_addr == 0xFEE01000ULL);
+    CHECK("madt flags pcat", info.madt_flags == 1);
+    CHECK("cpu apic ids stored", info.cpu_stored == 4 &&
+          info.cpus[0].apic_id == 0 && info.cpus[3].apic_id == 3 &&
+          (info.cpus[0].flags & 1u));
+    CHECK("ioapic stored", info.ioapic_stored == 1 &&
+          info.ioapics[0].addr == 0xFEC00000ULL &&
+          info.ioapics[0].gsi_base == 0);
+    CHECK("irq override stored", info.override_count == 1 &&
+          info.overrides[0].bus == 0 &&
+          info.overrides[0].source_irq == 0 &&
+          info.overrides[0].gsi == 2 && info.overrides[0].flags == 0);
     CHECK("hpet", info.hpet_present && info.hpet_addr == 0xFED00000ULL);
     CHECK("mcfg", info.mcfg_present && info.mcfg_base == 0xE0000000ULL);
     CHECK("fadt/dsdt", info.fadt_present && info.dsdt_addr == 0xA000ULL);
