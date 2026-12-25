@@ -1270,6 +1270,37 @@ int64_t vfs_unlink_path(task_t *t, const char *path, int want_dir)
     return rc;
 }
 
+/* Rewrite a stored path under a renamed prefix (open files and
+ * task cwds follow the inode's new name, like Linux). */
+static void rename_rewrite(char *path, const char *old_path,
+                           const char *new_path)
+{
+    int olen = 0;
+    while (old_path[olen])
+        olen++;
+    int i = 0;
+    while (i < olen && path[i] == old_path[i])
+        i++;
+    if (i != olen || (path[olen] != '\0' && path[olen] != '/'))
+        return;
+    char tmp[PATH_MAX];
+    int nlen = 0;
+    while (new_path[nlen])
+        nlen++;
+    int suffix = 0;
+    while (path[olen + suffix])
+        suffix++;
+    if (nlen + suffix >= PATH_MAX)
+        return; /* identity check will report EBADF honestly */
+    for (i = 0; i < nlen; i++)
+        tmp[i] = new_path[i];
+    for (i = 0; i < suffix; i++)
+        tmp[nlen + i] = path[olen + i];
+    tmp[nlen + suffix] = '\0';
+    for (i = 0; i <= nlen + suffix; i++)
+        path[i] = tmp[i];
+}
+
 int64_t vfs_rename_path(task_t *t, const char *old_path,
                         const char *new_path)
 {
@@ -1284,6 +1315,16 @@ int64_t vfs_rename_path(task_t *t, const char *old_path,
     if (rc == 0) {
         int trc = tushifs_rename(&g_fs, old_path, new_path);
         rc = trc == 0 ? 0 : map_err(trc);
+    }
+    if (rc == 0) {
+        for (int i = 0; i < OPEN_MAX; i++)
+            if (g_open[i].used)
+                rename_rewrite(g_open[i].path, old_path, new_path);
+        for (int i = 0; i < TASK_MAX; i++) {
+            task_t *o = task_by_index(i);
+            if (o && o->cwd[0])
+                rename_rewrite(o->cwd, old_path, new_path);
+        }
     }
     mutex_unlock(&g_fs_mutex);
     return rc;

@@ -1,6 +1,6 @@
 # Linux runtime
 
-Come un binario Linux gira su Tushi OS NEXT (audit M12, main M11).
+Come un binario Linux gira su Tushi OS NEXT (M12).
 
 ## Riconoscimento e caricamento
 
@@ -17,7 +17,8 @@ SysV: argc, argv[], NULL, envp[], NULL, auxv (AT_PHDR/PHENT/
 PHNUM/PAGESZ/ENTRY/UID/EUID/GID/EGID/RANDOM/BASE/EXECFN/NULL),
 rsp 16-allineato, stack 8 pagine con guard implicita (sotto lo
 stack niente e' mappato). Env di default allo spawn kernel:
-PATH/TERM/HOME/USER fissi (execve M12: envp del chiamante).
+PATH/TERM/HOME/USER fissi; execve usa argv/envp del chiamante
+(max 32+32).
 
 ## ld-tushi (nostro dynamic linker)
 

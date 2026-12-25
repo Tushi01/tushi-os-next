@@ -361,9 +361,7 @@ static int64_t sys_wait_nohang(uint64_t pid, uint64_t user_status)
 #define L_ENOTEMPTY 39
 #define L_ENOTTY 25
 #define L_ETIMEDOUT 110
-#define L_EPERM_ 1
 #define L_ENAMETOOLONG 36
-#define L_ELOOP 40
 
 static int64_t linux_err(int64_t native_ret)
 {
@@ -716,8 +714,7 @@ static int linux_kill_perm(task_t *t, task_t *dst)
 
 
 /* ---- M12: execve staging (argv/envp kernel copies) ---- */
-static mutex_t g_linux_exec_mutex;
-static int g_linux_exec_mutex_ready;
+static mutex_t g_linux_exec_mutex; /* zero-init = mutex_init */
 /* Called by process_execve at commit, before entering ring 3:
  * the staging buffers are no longer needed and the success path
  * never returns to unlock here. */
@@ -767,10 +764,6 @@ static int linux_copy_strvec(uint64_t user_vec, char *buf, int *off,
 static int64_t linux_execve(task_t *t, uint64_t user_path,
                             uint64_t user_argv, uint64_t user_envp)
 {
-    if (!g_linux_exec_mutex_ready) {
-        mutex_init(&g_linux_exec_mutex);
-        g_linux_exec_mutex_ready = 1;
-    }
     char path[128];
     int rc = linux_resolve(t, -100, user_path, path);
     if (rc == -2)
@@ -1379,7 +1372,7 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         const char *cwd = t->cwd[0] ? t->cwd : "/";
         uint64_t n = kstrlen(cwd) + 1;
         if (a2 < n)
-            return -L_EINVAL; /* ERANGE on Linux; declared */
+            return -34; /* ERANGE */
         if (copy_to_user(a1, cwd, n) != 0)
             return -L_EFAULT;
         return (int64_t)n;

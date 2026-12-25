@@ -420,6 +420,23 @@ int m12_main(long *sp)
               seq(cwd, "/home/m12dir"),
           72);
     lx_close((int)dfd);
+    /* rename with an open fd: the fd follows the new name */
+    fd = lx_openat(LX_AT_FDCWD, "f2", LX_O_RDONLY, 0);
+    CHECK(fd >= 0, 160);
+    CHECK(S(LX_SYS_RENAME, (long)"f2", (long)"f3", 0) == 0, 161);
+    CHECK(lx_read(fd, buf, 3) == 3 && buf[0] == 'n', 162);
+    lx_close((int)fd);
+    CHECK(S(LX_SYS_RENAME, (long)"f3", (long)"f2", 0) == 0, 163);
+    /* cwd follows a renamed directory */
+    CHECK(S(LX_SYS_MKDIR, (long)"sub2", 0755, 0) == 0, 164);
+    CHECK(S(LX_SYS_CHDIR, (long)"sub2", 0, 0) == 0, 165);
+    CHECK(S(LX_SYS_RENAME, (long)"/home/m12dir/sub2",
+            (long)"/home/m12dir/sub3", 0) == 0, 166);
+    CHECK(S(LX_SYS_GETCWD, (long)cwd, sizeof(cwd), 0) > 0 &&
+              seq(cwd, "/home/m12dir/sub3"),
+          167);
+    CHECK(S(LX_SYS_CHDIR, (long)"..", 0, 0) == 0, 168);
+    CHECK(S(84, (long)"sub3", 0, 0) == 0, 169);
     CHECK(S(LX_SYS_CHDIR, (long)"/", 0, 0) == 0, 73);
     put("M12-FS-OK\n");
 

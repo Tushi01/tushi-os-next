@@ -1,5 +1,20 @@
 # Changelog — Tushi OS NEXT
 
+## M12 Linux Foundation (2026-12-25)
+- Fix CI boot run 51831626310 (156/2, sessione shell): driver
+  marker/event-driven, F2/exit reinviati, timeout 180 s, assert
+  invariati.
+- Linux execve vera (rollback, argv/envp/auxv, PT_INTERP,
+  CLOEXEC, handler reset/SIG_IGN, de-exec thread), cwd
+  per-processo + dirfd reali, rename/renameat2, truncate/
+  ftruncate, fsync/fdatasync, umask+mode, statx, readlink
+  EINVAL, link/symlink EPERM, chmod/chown, waitid, prctl,
+  arch_prctl GS, getgroups, prlimit64 get, madvise DONTNEED,
+  mremap; fix faccessat mode e pwrite offset.
+- App nominata linux-m12 (exit 13) in boot test, host test
+  path_resolve/rename (+29). Baseline host 886, boot 159.
+  musl/glibc NOT TESTED (M13).
+
 ## M11 fase 5 compat + chiusura fase 6 (2026-12-25)
 - Linux: pipe/pipe2 reali (EOF, EPIPE+SIGPIPE, poll/ppoll),
   segnali veri (rt_sigaction/procmask/return/pending, kill/tgkill,
