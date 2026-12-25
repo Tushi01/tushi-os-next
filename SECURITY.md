@@ -96,6 +96,62 @@ pubblica in `crypto/update_key.h`): chiunque puo' firmare, quindi
    bootloader/updater; i pacchetti vecchi vanno rifiutati dal
    nuovo key id.
 
+## Fuzzing parser (track G hardening)
+
+Parser di input non fidato fuzzati host sotto ASan/UBSan in CI
+(`tests/host/test_fuzz.c`, harness `tools/fuzz.sh [scale]`):
+seed corpus validi (ELF ET_EXEC con PT_NOTE + ET_DYN con
+PT_INTERP/PT_DYNAMIC, PE32+ con import/export/reloc/TLS,
+TushiFS formattato con file indiretto, path) e mutazioni
+strutturate deterministiche (seed PRNG fisso: byte flip,
+field-write con valori interessanti, troncamenti; per TushiFS
+anche riparazione CRC superblock/inode meta' delle volte per
+raggiungere i controlli profondi di mount/fsck-lite, piu'
+probe di scrittura su copia per i mount riusciti). Conteggi
+dichiarati a scala 1 (CI): **200k ELF64 + 200k PE32+ (con
+walk reloc/import/thunk/export sugli accettati) + 20k mount
+TushiFS mutati + 200k path_resolve = 620k input mutati**;
+gli accettati devono rispettare gli invarianti del loader
+(niente W+X, entry in byte exec file-backed, range dentro il
+buffer, path normalizzato senza `//`/`/./`/`/../`). Un crash
+si riproduce da target + iterazione stampati. Scala >1 per
+run locali piu' lunghi (`tools/fuzz.sh 5` = 3,1M input).
+Copertura dichiarata, non esaustiva: niente coverage-guided
+fuzzing (libFuzzer/AFL), niente fuzz del loader kernel
+(process.c: mapping/relocazioni/TLS PE e PT_DYNAMIC, che il
+parser ELF segnala soltanto), FAT32/GPT/rete fuori da questa
+suite (hanno unit test ostili propri).
+
+Audit syscall ostile a campione (track G, syscall M12/M13):
+il pattern fd/pid 64-bit completo e' applicato su read/write/
+close/dup2/dup3/fcntl F_DUPFD/mmap/pread/pwrite/readv/writev/
+ioctl/fstat/getdents/ftruncate/fsync/fchdir/fchmod/statx
+AT_EMPTY_PATH/dirfd (linux_fd_arg) e su kill/tkill/tgkill/
+wait4/waitid/prlimit64/get_robust_list/sched_*affinity/
+setuid/setgid (controllo >0x7fffffff o confronto int64 prima
+di ogni cast). Poll/ppoll nfds<=64, readv/writev iovcnt<=64,
+getgroups size negativa EINVAL senza scritture, affinity mask
+oltre 8 byte scansionata (cap 128 B dichiarato). Finding
+LOW dichiarati, non corretti in questo track (ownership
+syscall.c esclusa; impatto solo sul processo chiamante):
+`rt_sigaction` tronca il segnale a int (2^32+2 agisce su
+SIGINT invece di EINVAL, come lseek whence) e `ppoll` non
+valida tv_nsec ne' satura tv_sec*1000 (overflow = timeout
+breve proprio, a differenza di nanosleep che satura).
+
+Limiti risorse veri (resource exhaustion): fd 32/processo
+con RLIMIT_NOFILE enforced (EMFILE su open/pipe/dup/F_DUPFD),
+pipe globali 32 (ENOMEM), task globali 32 (fork/clone oltre
+= ENOMEM/EAGAIN), frame 8192/processo (~32 MiB, RLIMIT_AS
+per-mmap/brk/mremap dichiarato), shm 32 oggetti globali /
+quota 8/processo / 8 MiB per superficie, file TushiFS max
+~4 MiB e NOSPC a disco pieno, transfer syscall a chunk,
+log ENOSYS/mmap-fail rate-limited. **Niente quota globale
+per-uid su RAM/processi**: un processo uid 1000 puo'
+esaurire RAM e slot task a danno della sessione desktop
+(DoS intra-sessione dichiarato, non cross-uid: i permessi
+restano enforced).
+
 ## Limiti residui dichiarati
 
 - Chiave update e Secure Boot sono **TEST** finche' non provisioni
