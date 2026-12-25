@@ -1,6 +1,6 @@
 # Linux syscall status (x86-64)
 
-Audit M12 su main M11 `1479350`, aggiornato a chiusura M13
+Audit M12 su main M11 `1479350`, aggiornato a chiusura M13 + track D IPC/socket (base M13 `fee81f5`)
 (2026-12-25): app di prova `linux-m12` (exit 13) +
 `linux-posix`/`linux-hello`/`linux-dynamic` + app musl nominate
 (statiche exit 31-37, dinamiche 41-45, vedi
@@ -46,7 +46,25 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 | 34 | pause | IMPLEMENTATA+TESTATA | EINTR | EINTR | linux-posix |
 | 35 | nanosleep | IMPLEMENTATA+TESTATA | EINTR + rem | EINVAL EFAULT EINTR | musl-time-signal/linux-posix |
 | 39 | getpid | IMPLEMENTATA+TESTATA | =tgid |  | linux-posix |
-| 41 | socket | NON IMPLEMENTATA ENOSYS | ENOSYS provato | ENOSYS | linux-posix |
+| 23 | select | IMPLEMENTATA+TESTATA | fd_set 128B, nfds<=1024, bit>=32/chiusi EBADF, timeout timeval | EBADF EINVAL EFAULT EINTR | musl-epoll |
+| 41 | socket | IMPLEMENTATA+TESTATA | AF_UNIX/AF_INET, STREAM/DGRAM, NONBLOCK/CLOEXEC in type, proto 0/TCP/UDP | EAFNOSUPPORT EPROTOTYPE EPROTONOSUPPORT EMFILE | musl-unix/musl-inet/linux-posix |
+| 42 | connect | IMPLEMENTATA+TESTATA | unix path/abstract, inet loopback; TCP esterno EHOSTUNREACH dichiarato (stack M9 senza sessione persistente), UDP esterno peer registrato | ENOENT ECONNREFUSED EACCES EPROTOTYPE EISCONN EHOSTUNREACH | musl-unix/musl-inet |
+| 43/288 | accept/accept4 | IMPLEMENTATA+TESTATA | NONBLOCK/CLOEXEC (accept4), addr peer, EAGAIN nonblock | EINVAL EAGAIN EINTR EMFILE | musl-unix/musl-inet |
+| 44/45 | sendto/recvfrom | IMPLEMENTATA+TESTATA | stream+dgram, MSG_DONTWAIT/PEEK/WAITALL/NOSIGNAL/TRUNC; altri MSG EINVAL; dgram max 1024B EMSGSIZE dichiarato | EPIPE EMSGSIZE EAGAIN ECONNREFUSED EDESTADDRREQ | musl-unix/musl-inet |
+| 46/47 | sendmsg/recvmsg | IMPLEMENTATA+TESTATA | iov<=64; ancillary/SCM_RIGHTS EINVAL dichiarato (controllen azzerato in recv) | EINVAL EFAULT | musl-inet |
+| 48 | shutdown | IMPLEMENTATA+TESTATA | RD scarta rx/EOF, WR EOF al peer + EPIPE in send | ENOTCONN EINVAL | musl-unix/musl-inet |
+| 49 | bind | IMPLEMENTATA+TESTATA | unix: file VFS creato 0777&~umask (stat regolare, niente inode socket in TushiFS dichiarato), abstract senza file; inet loopback/0.0.0.0/IP proprio, porta effimera, <1024 EACCES non-root | EADDRINUSE EADDRNOTAVAIL EACCES | musl-unix/musl-inet |
+| 50 | listen | IMPLEMENTATA+TESTATA | backlog 1..16, connect oltre backlog blocca/EAGAIN nonblock | EINVAL EOPNOTSUPP | musl-unix/musl-inet |
+| 51/52 | getsockname/getpeername | IMPLEMENTATA+TESTATA | unix path/abstract, inet ip:porta; truncamento con len vera | ENOTCONN EFAULT | musl-unix/musl-inet |
+| 53 | socketpair | IMPLEMENTATA+TESTATA | AF_UNIX stream/dgram | EAFNOSUPPORT EPROTOTYPE | musl-epoll |
+| 54/55 | setsockopt/getsockopt | IMPLEMENTATA+TESTATA | REUSEADDR/KEEPALIVE/TYPE/DOMAIN/ERROR/RCVBUF/SNDBUF (memorizzati, ring fisso 4KiB dichiarato)/RCVTIMEO/SNDTIMEO veri, TCP_NODELAY memorizzato; resto ENOPROTOOPT | ENOPROTOOPT EINVAL | musl-inet |
+| 213/291 | epoll_create/epoll_create1 | IMPLEMENTATA+TESTATA | CLOEXEC; size<=0 EINVAL | EINVAL EMFILE | musl-epoll |
+| 232/281/441 | epoll_wait/epoll_pwait/epoll_pwait2 | IMPLEMENTATA+TESTATA | maxevents<=128 dichiarato, timeout ms/timespec, sigmask pwait/pwait2, EINTR; target chiuso esce dal set (snapshot fd+encoded+generation; dup poi close originale NON mantiene entry, dichiarato) | EINVAL EFAULT EINTR | musl-epoll |
+| 233 | epoll_ctl | IMPLEMENTATA+TESTATA | ADD/MOD/DEL, ET/ONESHOT/RDHUP veri, max 32 entry/epoll; epoll-in-epoll EINVAL dichiarato | EEXIST ENOENT EINVAL EBADF | musl-epoll |
+| 270 | pselect6 | IMPLEMENTATA+TESTATA | timespec + sigmask (struct ss/ss_len) | EBADF EINVAL EFAULT EINTR | musl-epoll |
+| 282/289 | signalfd/signalfd4 | IMPLEMENTATA+TESTATA | mask sostituibile su fd esistente, siginfo 128B (ssi_pid/uid=0 dichiarato: pending senza sender), consuma pending del thread-group proprietario | EINVAL EAGAIN EINTR | musl-epoll |
+| 283/286/287 | timerfd_create/settime/gettime | IMPLEMENTATA+TESTATA | MONOTONIC/REALTIME/BOOTTIME, ABSTIME, intervallo, expirations u64, grana 10ms PIT dichiarata | EINVAL EAGAIN EINTR | musl-epoll |
+| 284/290 | eventfd/eventfd2 | IMPLEMENTATA+TESTATA | contatore u64, SEMAPHORE, NONBLOCK/CLOEXEC, overflow EAGAIN/blocco, len<8 EINVAL | EINVAL EAGAIN EINTR | musl-epoll |
 | 56 | clone | IMPLEMENTATA+TESTATA | thread VM|FS|FILES(condivisa M13)|SIGHAND|THREAD|SYSVSEM|SETTLS|*SETTID|CLEARTID|DETACHED; fork con stack e shape posix_spawn VM|VFORK=fork eager dichiarato; VM senza VFORK/THREAD ENOSYS; durante exec EAGAIN (gate) | EINVAL ENOSYS ENOMEM EAGAIN | musl-pthread/musl-proc/linux-m12 |
 | 57 | fork | IMPLEMENTATA+TESTATA | eager copy, fd offset condiviso, pending non ereditati; fb/shm ENOSYS; durante exec EAGAIN (gate) | ENOMEM ENOSYS EAGAIN | linux-posix/linux-m12 |
 | 58 | vfork | IMPLEMENTATA+TESTATA | =fork, padre non sospeso (dichiarato) | ENOMEM EAGAIN | linux-m12 |
@@ -97,7 +115,7 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 | 266 | symlinkat | NON IMPLEMENTATA EPERM | niente symlink: EPERM onesto (non ENOSYS) | EPERM | linux-m12 |
 | 267 | readlinkat | IMPLEMENTATA+TESTATA | EINVAL se esiste (niente symlink) | ENOENT EINVAL EBADF | linux-m12 |
 | 269 | faccessat | IMPLEMENTATA+TESTATA | dirfd, mode verificato (fix audit) | EACCES ENOENT | linux-m12 |
-| 271 | ppoll | IMPLEMENTATA NON TESTATA | con sigmask | EFAULT EINTR | - |
+| 271 | ppoll | IMPLEMENTATA+TESTATA | con sigmask, timeout validato/cappato | EFAULT EINVAL EINTR | musl-epoll |
 | 273 | set_robust_list | IMPLEMENTATA+TESTATA | memorizzata, mai percorsa (owner-death non recuperata, dichiarato); len!=24 EINVAL | EINVAL | musl-syscall/musl-pthread |
 | 292 | dup3 | IMPLEMENTATA+TESTATA | O_CLOEXEC | EINVAL EBADF | linux-posix |
 | 293 | pipe2 | IMPLEMENTATA+TESTATA | NONBLOCK/CLOEXEC | EINVAL | linux-posix |
@@ -126,3 +144,15 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 | 324 | membarrier | IMPLEMENTATA+TESTATA | QUERY ritorna 0 (nessun comando expedited supportato, onesto); resto EINVAL | EINVAL | musl-syscall |
 | 334 | rseq | NON IMPLEMENTATA ENOSYS | musl non lo usa, glibc fallback | ENOSYS | musl-syscall |
 | 435 | clone3 | NON IMPLEMENTATA ENOSYS | caller fallback a clone | ENOSYS | musl-syscall |
+
+## Limiti track D dichiarati
+
+Pool oggetti IPC/socket 32, ring stream 4 KiB, coda dgram
+4 x 1024 B (oltre: EMSGSIZE), accept queue <=16, epoll
+32 entry / maxevents 128. AF_INET: loopback locale completo
+(TCP+UDP tra processi); UDP esterno via `net_udp_exchange`
+dello stack M9 (una request/response, reply accodata se arriva
+nella finestra); TCP esterno EHOSTUNREACH onesto (lo stack M9
+non ha sessione TCP persistente ne listen), slirp/Internet per
+la socket ABI NOT TESTED. File socket unix = file regolare
+TushiFS (niente tipo inode socket), permessi via modo file.

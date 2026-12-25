@@ -99,10 +99,31 @@ App nominate: `docs/LINUX_APPLICATION_MATRIX.md`.
   boot 164, host 979): baseline finale boot 165 con il
   check BusyBox (gate CI `>=165`).
 
+## Fatto in track D IPC/epoll/socket (base M13 `fee81f5`)
+
+- **epoll/eventfd/timerfd/signalfd/select/pselect/poll/ppoll**:
+  veri, provati da musl-epoll (exit 48): ET/ONESHOT/MOD/DEL,
+  target pipe/socket/eventfd/timerfd/signalfd, target chiuso
+  fuori dal set, timer mono/realtime ABSTIME+intervallo,
+  signalfd consuma pending del thread-group.
+- **AF_UNIX stream+dgram**: bind su path VFS (file creato
+  0777&~umask, permessi connect verificati, unlink+rebind) e
+  abstract, connect/accept/fork peer, shutdown/EPIPE,
+  sendto/recvfrom con source path, MSG_TRUNC, EMSGSIZE >1024.
+  Provato da musl-unix (exit 49).
+- **AF_INET TCP/UDP loopback**: bind effimera/loopback,
+  connect/accept/fork, opzioni (REUSEADDR/TYPE/ERROR/RCVTIMEO/
+  TCP_NODELAY), nonblocking EAGAIN, UDP connected
+  ECONNREFUSED, sendmsg/recvmsg iov. Provato da musl-inet
+  (exit 50). UDP esterno sopra stack M9 (exchange
+  request/response); TCP esterno EHOSTUNREACH dichiarato,
+  slirp/Internet per socket ABI NOT TESTED.
+
 ## Limiti dichiarati (non fake)
 
-glibc NOT TESTED (solo audit in LINUX_RUNTIME.md); socket
-Linux ENOSYS; niente
+glibc NOT TESTED (solo audit in LINUX_RUNTIME.md); TCP esterno
+EHOSTUNREACH / slirp socket NOT TESTED (loopback locale e UDP
+esterno via stack M9 implementati, track D); niente
 /proc /dev, symlink/hardlink, job control/process group
 (kill pid<=0 ENOSYS, waitid P_PGID ENOSYS, WSTOPPED EINVAL),
 SA_RESTART (EINTR), COW (fork eager), MAP_SHARED, timestamp
