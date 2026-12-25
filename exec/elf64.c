@@ -273,3 +273,39 @@ int elf64_parse(const uint8_t *buf, uint64_t size, elf64_info_t *info,
     *seg_count = nseg;
     return 0;
 }
+
+int elf64_interp_path_ok(const char *path)
+{
+    if (!path || path[0] != '/' || path[1] == '\0')
+        return 0;
+    uint64_t len = 0;
+    while (path[len]) {
+        char c = path[len];
+        int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                 (c >= '0' && c <= '9') || c == '/' || c == '.' ||
+                 c == '_' || c == '+' || c == '-';
+        if (!ok)
+            return 0;
+        len++;
+        if (len > 63)
+            return 0;
+    }
+    if (path[len - 1] == '/')
+        return 0;
+    /* Component scan: no empty, "." or ".." components. */
+    uint64_t i = 1;
+    while (i < len) {
+        uint64_t j = i;
+        while (j < len && path[j] != '/')
+            j++;
+        uint64_t clen = j - i;
+        if (clen == 0)
+            return 0;
+        if (clen == 1 && path[i] == '.')
+            return 0;
+        if (clen == 2 && path[i] == '.' && path[i + 1] == '.')
+            return 0;
+        i = j + 1;
+    }
+    return 1;
+}

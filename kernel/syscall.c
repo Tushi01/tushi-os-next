@@ -2031,8 +2031,19 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         return -L_ENOSYS;
     case 318: /* getrandom */
         return linux_getrandom(a1, a2);
-    default:
+    default: {
+        /* ENOSYS discovery log (M13): which numbers real libc
+         * code probes for, rate-limited so a probing loop
+         * cannot flood the serial console. First 32, then one
+         * in 1024. */
+        static uint64_t enosys_count;
+        uint64_t n = ++enosys_count;
+        if (n <= 32 || (n & 1023) == 0)
+            klog(LOG_WARN, "linux",
+                 "ENOSYS nr=%u pid=%u comm=%s (count=%u)",
+                 num, (uint64_t)t->id, t->name, n);
         return -L_ENOSYS;
+    }
     }
 }
 

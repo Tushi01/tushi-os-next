@@ -265,6 +265,20 @@ static int load_elf_image(process_t *p, const uint8_t *buf,
 #define AUXV_AT_RANDOM 25
 #define AUXV_AT_BASE 7
 #define AUXV_AT_EXECFN 31
+#define AUXV_AT_FLAGS 8
+#define AUXV_AT_HWCAP 16
+#define AUXV_AT_CLKTCK 17
+#define AUXV_AT_SECURE 23
+
+/* AT_HWCAP: CPUID leaf 1 EDX, exactly what the CPU reports
+ * (musl uses it for ifunc variant selection; no invented bits). */
+static uint64_t auxv_hwcap(void)
+{
+    uint32_t eax, ebx, ecx, edx;
+    hal_cpuid(1, 0, &eax, &ebx, &ecx, &edx);
+    (void)eax; (void)ebx; (void)ecx;
+    return edx;
+}
 
 static const char *const g_env[] = {
     "PATH=/bin", "TERM=serial", "HOME=/home", "USER=tushi", NULL
@@ -337,7 +351,7 @@ static uint64_t build_user_stack(process_t *p, int argc,
     }
     /* Pointer block below the strings: argc, argv[], NULL, envp[],
      * NULL, auxv pairs, AT_NULL. Count qwords, align to 16. */
-    int aux_pairs = 13; /* incl. AT_NULL */
+    int aux_pairs = 17; /* incl. AT_NULL */
     int qwords = 1 + argc + 1 + envc + 1 + aux_pairs * 2;
     uint64_t block = (uint64_t)qwords * 8;
     uint64_t strings_va = top - (sizeof(buf) - off);
@@ -366,6 +380,13 @@ static uint64_t build_user_stack(process_t *p, int argc,
     q[qi++] = AUXV_AT_RANDOM; q[qi++] = random_va;
     q[qi++] = AUXV_AT_BASE;   q[qi++] = interp_base;
     q[qi++] = AUXV_AT_EXECFN; q[qi++] = execfn_va;
+    q[qi++] = AUXV_AT_FLAGS;  q[qi++] = 0;
+    q[qi++] = AUXV_AT_HWCAP;  q[qi++] = auxv_hwcap();
+    q[qi++] = AUXV_AT_CLKTCK; q[qi++] = 100; /* PIT 100 Hz */
+    /* AT_SECURE=0 always: no setuid bit exists in TushiFS and
+     * exec clears caps, so uid==euid and nothing is privileged
+     * about this exec (declared in LINUX_RUNTIME.md). */
+    q[qi++] = AUXV_AT_SECURE; q[qi++] = 0;
     q[qi++] = AUXV_AT_NULL;   q[qi++] = 0;
 
     if (proc_write_bytes(p, sp, q, (uint64_t)qi * 8) != 0)
@@ -1674,15 +1695,37 @@ static int load_program_image(process_t *p, const char *path,
         uint64_t main_entry = entry;
         uint64_t interp_base = 0;
         if (info.has_interp) {
-            /* Dynamic ELF (M11 fase 5): only our own ld.so is a
-             * supported interpreter; a foreign PT_INTERP (glibc /
-             * musl ld) is an honest ENOEXEC, never a fake run. */
+            /* Dynamic ELF (M13): PT_INTERP is a VFS path like on
+             * Linux -- our ld-tushi, the real ld-musl, or any
+             * other interpreter file. The kernel validates the
+             * path shape, existence, exec permission for this
+             * uid/gid (ancestors included) and that the interp
+             * itself is a well-formed ET_DYN with no PT_INTERP of
+             * its own and no Tushi note. Missing interp = ENOENT,
+             * non-executable = EACCES, malformed = ENOEXEC, like
+             * Linux; never a fake run. The interp runs with the
+             * caller's uid/gid and caps already cleared at exec
+             * commit, so pointing PT_INTERP at a file grants
+             * nothing the caller could not exec directly. */
             if (info.has_tushi_note ||
-                kstrcmp(info.interp, "/lib/ld-tushi.so.1") != 0) {
+                !elf64_interp_path_ok(info.interp)) {
                 klog(LOG_WARN, "exec",
-                     "dynamic ELF %s interp=%s not supported",
+                     "dynamic ELF %s interp=%s malformed",
                      path, info.interp);
                 rc = -TUSHI_ENOEXEC;
+                goto out_fail;
+            }
+            tushi_stat_t ist;
+            rc = vfs_stat_kernel(info.interp, &ist);
+            if (rc != 0)
+                goto out_fail; /* ENOENT: interp missing */
+            if (ist.is_dir ||
+                !vfs_exec_allowed(p->task->uid, p->task->gid,
+                                  ist.perms, ist.owner_uid,
+                                  ist.owner_gid) ||
+                vfs_ancestors_ok_kernel(info.interp, p->task->uid,
+                                        p->task->gid) != 0) {
+                rc = -TUSHI_EACCES;
                 goto out_fail;
             }
             uint8_t *ibuf = NULL;
@@ -1700,17 +1743,33 @@ static int load_program_image(process_t *p, const char *path,
                     iinfo.has_tushi_note)
                     rc = -TUSHI_ENOEXEC;
                 else {
-                    interp_base = ELF_INTERP_BIAS;
-                    rc = load_elf_image(p, ibuf, isize, interp_base,
-                                        &iinfo, &entry);
+                    /* Interp range must not collide with the
+                     * main image or the brk growth window. */
+                    uint64_t i0 = ELF_INTERP_BIAS + iinfo.load_min;
+                    uint64_t i1 = ELF_INTERP_BIAS + iinfo.load_max;
+                    uint64_t m0 = bias + info.load_min;
+                    uint64_t m1 = bias + info.load_max;
+                    uint64_t brk0 = align_up(m1, PAGE);
+                    if ((i0 < m1 && m0 < i1) ||
+                        (i0 < brk0 + 16ULL * 1024 * 1024 &&
+                         brk0 < i1))
+                        rc = -TUSHI_ENOEXEC;
+                    else {
+                        rc = load_elf_image(p, ibuf, isize,
+                                            ELF_INTERP_BIAS,
+                                            &iinfo, &entry);
+                        if (rc == 0)
+                            interp_base = i0; /* AT_BASE */
+                    }
                 }
                 scratch_free(EXEC_SCRATCH_DLL, inframes);
             }
             if (rc != 0)
                 goto out_fail;
             klog(LOG_INFO, "exec",
-                 "dynamic ELF %s via ld-tushi base=%x main_entry=%x",
-                 path, interp_base, main_entry);
+                 "dynamic ELF %s via interp=%s base=%x "
+                 "main_entry=%x",
+                 path, info.interp, interp_base, main_entry);
         }
         p->entry = entry;
         p->image_base = bias + info.load_min;

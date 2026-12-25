@@ -97,4 +97,11 @@ typedef struct {
 int elf64_parse(const uint8_t *buf, uint64_t size, elf64_info_t *info,
                 elf64_segment_t *segs, int *seg_count);
 
+/* PT_INTERP policy (M13): the interpreter path must be absolute,
+ * 2..63 bytes, with no empty, "." or ".." components, no trailing
+ * slash and only [A-Za-z0-9/._+-] characters. Anything else is a
+ * malformed interpreter reference (loader: ENOEXEC), never a path
+ * the VFS is asked to resolve creatively. Pure, host-tested. */
+int elf64_interp_path_ok(const char *path);
+
 #endif /* TUSHI_EXEC_ELF64_H */

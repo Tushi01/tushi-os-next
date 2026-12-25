@@ -226,6 +226,35 @@ int main(void)
     phdr(2, 1, 6, 0x1800, 0x401800, 0x80, 0x100);
     CHECK("page-overlap", parse() == ELF64_ERR_OVERLAP);
 
+    /* --- M13 PT_INTERP path policy --- */
+    CHECK("interp-path-ld-tushi",
+          elf64_interp_path_ok("/lib/ld-tushi.so.1"));
+    CHECK("interp-path-ld-musl",
+          elf64_interp_path_ok("/lib/ld-musl-x86_64.so.1"));
+    CHECK("interp-path-ld-linux",
+          elf64_interp_path_ok("/lib64/ld-linux-x86-64.so.2"));
+    CHECK("interp-path-relative",
+          !elf64_interp_path_ok("lib/ld.so"));
+    CHECK("interp-path-root-only", !elf64_interp_path_ok("/"));
+    CHECK("interp-path-empty", !elf64_interp_path_ok(""));
+    CHECK("interp-path-null", !elf64_interp_path_ok(NULL));
+    CHECK("interp-path-dotdot",
+          !elf64_interp_path_ok("/lib/../etc/ld.so"));
+    CHECK("interp-path-dot",
+          !elf64_interp_path_ok("/lib/./ld.so"));
+    CHECK("interp-path-double-slash",
+          !elf64_interp_path_ok("/lib//ld.so"));
+    CHECK("interp-path-trailing-slash",
+          !elf64_interp_path_ok("/lib/ld.so/"));
+    CHECK("interp-path-space",
+          !elf64_interp_path_ok("/lib/ld so"));
+    CHECK("interp-path-control",
+          !elf64_interp_path_ok("/lib/ld\x01so"));
+    CHECK("interp-path-too-long",
+          !elf64_interp_path_ok("/lib/aaaaaaaaaaaaaaaaaaaaaaaa"
+                                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                                "aaaa.so"));
+
     printf("ELF64-HOST PASS=%d FAIL=%d\n", passed, failed);
     return failed ? 1 : 0;
 }
