@@ -31,6 +31,9 @@ extern vmm_t g_vmm;
 extern heap_t g_heap;
 extern framebuffer g_fb;
 extern int g_fb_ok;
+extern uint64_t g_fb_phys; /* GOP framebuffer physical base (M7) */
+extern uint64_t g_fb_size;
+extern uint64_t g_ram_mib_pub;
 
 /* IRQ/preemption-safe wrappers (spinlock + cli, single CPU). */
 void *kmalloc(uint64_t size);

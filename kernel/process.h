@@ -12,7 +12,11 @@
 #include "sched.h"
 #include "idt.h" /* regs_t */
 
-#define PROCESS_MAX_FRAMES 2048 /* ~8 MiB/process incl. tables */
+#define PROCESS_MAX_FRAMES 4096 /* ~16 MiB/process incl. tables (M7:
+                                   desktop backbuffer+wallpaper at
+                                   1280x800; higher resolutions NOT
+                                   TESTED, static table size) */
+#define PROCESS_MAX_SHM 16
 
 typedef struct process {
     task_t *task;
@@ -31,6 +35,13 @@ typedef struct process {
      * page-table pages and the PML4 itself. Freed slots are 0. */
     uint64_t frames[PROCESS_MAX_FRAMES];
     int frame_count;
+    /* M7 shared-memory mappings (frames owned by the shm object,
+     * NOT in frames[]; refcounted in display.c) and the framebuffer
+     * mapping (display server only). munmap refuses these ranges. */
+    struct { int64_t id; uint64_t va; uint64_t pages; }
+        shm_maps[PROCESS_MAX_SHM];
+    uint64_t fb_va;    /* 0 = no framebuffer mapping */
+    uint64_t fb_pages;
 } process_t;
 
 /* Create a process from an in-memory ELF64 image (M3 embedded test
@@ -65,6 +76,15 @@ int64_t process_brk(uint64_t addr);
 
 /* Enter ring 3 for the current task. Never returns. */
 _Noreturn void process_enter_current(void);
+
+/* Map existing physical frames into the current process at a fresh
+ * mmap VA (USER|WRITE|NX, plus extra_flags e.g. PAT). Frames are
+ * not tracked as owned. Returns VA or negative error. (M7) */
+int64_t process_map_frames(const uint64_t *frames, uint64_t pages,
+                           uint64_t extra_flags);
+/* Unmap a range mapped by process_map_frames without freeing the
+ * frames. 0 ok. (M7) */
+int process_unmap_frames(uint64_t va, uint64_t pages);
 
 /* Free all frames owned by a zombie user task. */
 void process_reap(task_t *t);

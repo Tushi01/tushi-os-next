@@ -29,10 +29,10 @@ KERN_CFLAGS := -target x86_64-unknown-elf -ffreestanding -fno-builtin -fno-stack
                $(WARN) $(KERN_INC) -O2
 
 KERN_SRCS := kernel/main.c kernel/log.c kernel/sched.c \
-             kernel/process.c kernel/syscall.c kernel/m3_test.c \
+             kernel/process.c kernel/syscall.c kernel/display.c kernel/m3_test.c \
              kernel/m4_test.c kernel/m5_test.c kernel/m6_test.c \
              exec/elf64.c exec/pe32.c \
-             drivers/serial.c drivers/pci.c drivers/virtio_blk.c \
+             drivers/serial.c drivers/ps2.c drivers/pci.c drivers/virtio_blk.c \
              fs/vfs.c fs/tushifs.c \
              arch/x86_64/gdt.c arch/x86_64/idt.c arch/x86_64/pic.c \
              arch/x86_64/pit.c mm/pmm.c mm/vmm.c mm/heap.c
@@ -125,6 +125,39 @@ $(eval $(call NATIVE_APP,sh))
 $(eval $(call NATIVE_APP,permtest))
 NATIVE_APPS := $(BUILD)/apps/hello $(BUILD)/apps/sh $(BUILD)/apps/permtest
 
+# --- GUI apps (M7 desktop + clients): SDK + gfx + gui_client ---
+$(BUILD)/sdk/gfx.o: sdk/gfx.c sdk/include/gfx.h sdk/gfx_font.h | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CLANG) $(SDK_CFLAGS) -c $< -o $@
+$(BUILD)/sdk/gui_client.o: sdk/gui_client.c sdk/include/gui_client.h \
+    sdk/include/gfx.h sdk/include/tushi.h common/include/tushi/gui.h | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CLANG) $(SDK_CFLAGS) -c $< -o $@
+define GUI_APP
+$(BUILD)/apps/$(1).o: apps/$(1).c sdk/include/tushi.h \
+    sdk/include/gfx.h sdk/include/gui_client.h \
+    common/include/tushi/gui.h | $(BUILD)
+	mkdir -p $$(dir $$@)
+	$$(CLANG) $$(SDK_CFLAGS) -c $$< -o $$@
+$(BUILD)/apps/$(1): $(BUILD)/apps/$(1).o $(BUILD)/sdk/crt0.o \
+    $(BUILD)/sdk/libtushi.o $(BUILD)/sdk/gfx.o \
+    $(BUILD)/sdk/gui_client.o sdk/user.ld
+	$$(LLD) -T sdk/user.ld -o $$@ $(BUILD)/sdk/crt0.o \
+	    $(BUILD)/apps/$(1).o $(BUILD)/sdk/libtushi.o \
+	    $(BUILD)/sdk/gfx.o $(BUILD)/sdk/gui_client.o
+endef
+$(eval $(call GUI_APP,desktop))
+$(eval $(call GUI_APP,welcome))
+$(eval $(call GUI_APP,demo))
+$(eval $(call GUI_APP,explorer))
+$(eval $(call GUI_APP,terminal))
+$(eval $(call GUI_APP,text))
+$(eval $(call GUI_APP,calculator))
+$(eval $(call GUI_APP,taskmgr))
+$(eval $(call GUI_APP,settings))
+GUI_APPS := $(BUILD)/apps/desktop $(BUILD)/apps/welcome $(BUILD)/apps/demo \
+    $(BUILD)/apps/explorer $(BUILD)/apps/terminal $(BUILD)/apps/text $(BUILD)/apps/calculator $(BUILD)/apps/taskmgr $(BUILD)/apps/settings
+
 # --- Linux compat app (M6): static, nostdlib, raw syscalls ---
 $(BUILD)/compat/linux-hello: tests/compat/linux/linux_hello.c \
     tests/compat/linux/linux_sys.h tests/compat/linux/linux.ld | $(BUILD)
@@ -182,7 +215,7 @@ $(BUILD)/compat/bad-elf: $(BUILD)/apps/hello | $(BUILD)
 $(BUILD)/mkimage: tools/mkimage.c fs/tushifs.c fs/tushifs.h | $(BUILD)
 	$(HOST_CC) -std=c11 $(WARN) -I fs -I drivers \
 	    tools/mkimage.c fs/tushifs.c -o $@
-$(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) \
+$(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(BUILD)/compat/linux-hello $(BUILD)/compat/win-hello.exe \
     $(BUILD)/compat/win-bad.exe $(BUILD)/compat/kernel32.dll \
     $(BUILD)/compat/bad-elf
@@ -194,7 +227,16 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) \
 	    $(BUILD)/compat/win-hello.exe:/bin/win-hello.exe \
 	    $(BUILD)/compat/win-bad.exe:/bin/win-bad.exe \
 	    $(BUILD)/compat/kernel32.dll:/lib/kernel32.dll \
-	    $(BUILD)/compat/bad-elf:/bin/bad-elf
+	    $(BUILD)/compat/bad-elf:/bin/bad-elf \
+    $(BUILD)/apps/desktop:/bin/desktop \
+    $(BUILD)/apps/welcome:/bin/welcome \
+    $(BUILD)/apps/demo:/bin/demo \
+    $(BUILD)/apps/explorer:/bin/explorer \
+    $(BUILD)/apps/terminal:/bin/terminal \
+    $(BUILD)/apps/text:/bin/text \
+    $(BUILD)/apps/calculator:/bin/calculator \
+    $(BUILD)/apps/taskmgr:/bin/taskmgr \
+    $(BUILD)/apps/settings:/bin/settings
 $(BUILD)/disk-m5.img: $(BUILD)/mkimage $(NATIVE_APPS) \
     $(BUILD)/compat/win-bad.exe $(BUILD)/compat/bad-elf
 	./$(BUILD)/mkimage $@ \
@@ -237,6 +279,11 @@ test-host: | $(BUILD)
 	    -Iexec tests/host/test_pe32.c exec/pe32.c \
 	    -o $(BUILD)/host-tests-pe32
 	./$(BUILD)/host-tests-pe32
+	$(HOST_CC) -std=c11 $(WARN) -fsanitize=address,undefined \
+	    $(COMMON_INC) -Isdk/include -Idrivers \
+	    tests/host/test_gfx.c sdk/gfx.c \
+	    -o $(BUILD)/host-tests-gfx
+	./$(BUILD)/host-tests-gfx
 
 test-boot: $(ESP) $(FAULT_ELFS) $(BUILD)/disk.img $(BUILD)/disk-m5.img
 	$(PYTHON) tests/boot_test.py

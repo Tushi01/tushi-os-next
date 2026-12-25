@@ -1,7 +1,7 @@
-# apps/
+# apps
 
-Stato: **PIANIFICATO** — nessun codice ancora, nessuna feature dichiarata.
+Stato: **IMPLEMENTATO + TESTATO** (M7/M8).
 
-Applicazioni native. PIANIFICATO: M8.
-
-Vedi `ROADMAP.md` e `ARCHITECTURE.md` nella root del repo.
+Applicazioni native ring 3: desktop (compositor/WM), welcome,
+explorer, terminal, text, calculator, taskmgr, settings, demo,
+piu' hello/sh/permtest (M3-M5). Dettagli docs/DESKTOP.md.

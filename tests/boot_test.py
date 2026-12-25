@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""QEMU boot tests for Tushi OS NEXT (Milestones 1-6).
+"""QEMU boot tests for Tushi OS NEXT (Milestones 1-8).
 
 1. Positive boot: ESP with BOOTX64.EFI + kernel.elf must emit the exact
    serial markers and draw a non-blank identity screen (screendump PPM
@@ -196,6 +196,11 @@ def run_qemu_shell(esp_img, disk_img, timeout=90):
             except OSError:
                 break
             text = transcript.decode("utf-8", "replace")
+            # Wait for the desktop autostart burst to finish first:
+            # concurrent serial bursts can drop bytes in QEMU's
+            # chardev and split the shell prompt.
+            if "TUSHI-NEXT-M7-OK" not in text:
+                continue
             # Send the next command each time a fresh prompt
             # appears after the previous command's output.
             prompts = text.count("tushi> ")
@@ -227,6 +232,280 @@ def run_qemu_shell(esp_img, disk_img, timeout=90):
             except subprocess.TimeoutExpired:
                 proc.kill()
     return transcript.decode("utf-8", "replace")
+
+
+class GuiSession:
+    """One QEMU boot driven through the monitor: PS/2 keyboard and
+    mouse injection (relative deltas, calibrated by clamping the
+    cursor into the top-left corner in <=100px steps, since larger
+    deltas overflow PS/2 packets) + screendumps."""
+
+    def __init__(self, esp_img, disk_img, serial_log):
+        code, vars_src = find_ovmf()
+        vars_copy = os.path.join(BUILD, "OVMF_VARS.gui.fd")
+        shutil.copy(vars_src, vars_copy)
+        self.mon_path = os.path.join(BUILD, "monitor-gui.sock")
+        if os.path.exists(self.mon_path):
+            os.unlink(self.mon_path)
+        if os.path.exists(serial_log):
+            os.unlink(serial_log)
+        self.serial_log = serial_log
+        cmd = [
+            "qemu-system-x86_64", "-machine", "q35", "-m", "256",
+            "-cpu", "qemu64",
+            "-drive", f"if=pflash,format=raw,readonly=on,file={code}",
+            "-drive", f"if=pflash,format=raw,file={vars_copy}",
+            "-drive", f"format=raw,file={esp_img}",
+            "-drive", f"if=none,format=raw,file={disk_img},id=vd0",
+            "-device", "virtio-blk-pci,drive=vd0",
+            "-serial", f"file:{serial_log}",
+            "-display", "none", "-no-reboot",
+            "-monitor", f"unix:{self.mon_path},server,nowait",
+        ]
+        err_log = open(serial_log + ".qemu-stderr", "wb")
+        self.proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL,
+                                     stderr=err_log)
+        self.mon = None
+        for _ in range(50):
+            try:
+                self.mon = socket.socket(socket.AF_UNIX)
+                self.mon.connect(self.mon_path)
+                break
+            except OSError:
+                time.sleep(0.2)
+        self.mon.settimeout(0.2)
+        self.pos = [640, 400]  # kernel starts cursor centred
+
+    def cmd(self, c):
+        self.mon.sendall((c + "\n").encode())
+        time.sleep(0.12)
+        try:
+            while self.mon.recv(65536):
+                pass
+        except socket.timeout:
+            pass
+
+    def serial(self):
+        try:
+            with open(self.serial_log, "rb") as f:
+                return f.read().decode("utf-8", "replace")
+        except FileNotFoundError:
+            return ""
+
+    def wait(self, marker, timeout=30):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if marker in self.serial():
+                return True
+            time.sleep(0.25)
+        return False
+
+    def dump(self, name):
+        path = os.path.join(BUILD, name + ".ppm")
+        if os.path.exists(path):
+            os.unlink(path)
+        self.cmd(f"screendump {path}")
+        time.sleep(0.6)
+        if not os.path.exists(path):
+            return None
+        w, h, px = read_ppm(path)
+        try:
+            from PIL import Image
+            Image.frombytes("RGB", (w, h), px).save(
+                os.path.join(BUILD, name + ".png"))
+        except ImportError:
+            pass
+        return w, h, px
+
+    def calibrate(self):
+        for _ in range(14):
+            self.cmd("mouse_move -100 -100")
+        time.sleep(0.4)
+        self.pos = [0, 0]
+
+    def move_to(self, x, y):
+        dx, dy = x - self.pos[0], y - self.pos[1]
+        while dx or dy:
+            sx = max(-100, min(100, dx))
+            sy = max(-100, min(100, dy))
+            self.cmd(f"mouse_move {sx} {sy}")
+            dx -= sx
+            dy -= sy
+        self.pos = [x, y]
+        time.sleep(0.15)
+
+    def click(self, x, y):
+        self.move_to(x, y)
+        self.cmd("mouse_button 1")
+        time.sleep(0.25)
+        self.cmd("mouse_button 0")
+        time.sleep(0.4)
+
+    def dock_click(self, i):
+        # Dock geometry (apps/desktop.c): 7 apps, icon centres
+        # x=454+i*62, y=744 at 1280x800.
+        self.click(454 + i * 62, 744)
+
+    def key(self, k):
+        self.cmd(f"sendkey {k}")
+        time.sleep(0.16)
+
+    def type_text(self, text):
+        for ch in text:
+            if ch == " ":
+                self.key("spc")
+            elif ch.isupper():
+                self.key(f"shift-{ch.lower()}")
+            else:
+                self.key(ch)
+
+    def close(self):
+        try:
+            self.cmd("quit")
+        except OSError:
+            pass
+        time.sleep(0.5)
+        if self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+
+
+def run_gui_scenario(esp):
+    """M7 desktop + M8 native apps, driven by injected input.
+    Boot 1: theme toggle, dock launches, terminal echo, text save,
+    calculator 7x6=42, task manager, settings theme, drag, close.
+    Boot 2 (same disk): light theme persisted, saved text reread."""
+    disk = os.path.join(BUILD, "test-disk-gui.img")
+    shutil.copy(os.path.join(BUILD, "disk.img"), disk)
+    g = GuiSession(esp, disk, os.path.join(BUILD, "serial-gui1.log"))
+    try:
+        check("gui boot: desktop+welcome+explorer (M7)",
+              g.wait("TUSHI-NEXT-M7-OK", 60)
+              and g.wait("APP-WELCOME-OK", 10)
+              and g.wait("APP-EXPLORER-OK", 10)
+              and "GFX-OK" in g.serial()
+              and "DESKTOP-OK theme=dark" in g.serial()
+              and "WM-OK" in g.serial(),
+              g.serial().strip()[-300:])
+        time.sleep(1.5)
+        shot = g.dump("m7-desktop")
+        ok = False
+        if shot:
+            w, h, px = shot
+            ti = (17 * w + 30) * 3          # top bar, dark navy
+            di = (744 * w + 454) * 3        # dock Welcome icon, teal
+            wi = (200 * w + 200) * 3        # Welcome window body
+            ok = (w == 1280 and h == 800 and px[ti] < 60
+                  and px[di + 1] > 120 and px[wi + 2] > px[wi])
+        check("gui screendump: topbar+dock+window pixels", ok)
+        # Keyboard theme toggle F2, verified by marker + pixels.
+        g.key("f2")
+        light = g.wait("THEME-LIGHT", 10)
+        time.sleep(0.8)
+        shot = g.dump("m7-light")
+        bright = False
+        if shot:
+            w, h, px = shot
+            ti = (17 * w + 300) * 3  # empty top bar (x=30 is logo)
+            bright = px[ti] > 180  # light top bar
+        check("gui F2 theme light (marker+pixel)", light and bright)
+        g.key("f2")
+        check("gui F2 theme dark + INPUT-OK",
+              g.wait("THEME-DARK", 10) and "INPUT-OK" in g.serial())
+        g.calibrate()
+        # Terminal via dock click + typed command.
+        g.dock_click(2)
+        term = g.wait("APP-TERMINAL-OK", 15)
+        g.type_text("echo ciao42")
+        g.key("ret")
+        check("m8 terminal dock launch + echo",
+              term and g.wait("TERM-ECHO ciao42", 10),
+              g.serial().strip()[-200:])
+        # Text: type + Ctrl+S save to TushiFS.
+        g.dock_click(3)
+        text_ok = g.wait("APP-TEXT-OK", 15) and g.wait("TEXT-LOADED", 5)
+        g.type_text("X")
+        g.key("ctrl-s")
+        saved = g.wait("TEXT-SAVED", 10)
+        m = re.search(r"TEXT-SAVED \S+ bytes=(\d+)", g.serial())
+        check("m8 text edit + save", text_ok and saved and m
+              and int(m.group(1)) >= 75, g.serial().strip()[-200:])
+        # Calculator 7x6=42 by keyboard.
+        g.dock_click(4)
+        calc = g.wait("APP-CALCULATOR-OK", 15)
+        g.type_text("7x6")
+        g.key("ret")
+        check("m8 calculator 7x6=42",
+              calc and g.wait("CALC-RESULT=42", 10))
+        # Task manager lists real processes.
+        g.dock_click(5)
+        tm = g.wait("APP-TASKMGR-OK", 15)
+        check("m8 task manager real process list",
+              tm and "TASKMGR-LIST" in g.serial()
+              and "desktop" in g.serial()
+              and "calculator" in g.serial())
+        # Settings theme buttons.
+        g.dock_click(6)
+        sett = g.wait("APP-SETTINGS-OK", 15)
+        check("m8 all native apps seen",
+              sett and g.wait("TUSHI-NEXT-M8-OK", 15))
+        g.click(660 + 190 + 75, 200 + 36 + 108 + 22)   # Chiaro
+        s_light = g.wait("SETTINGS-THEME light", 10)
+        g.click(660 + 28 + 75, 200 + 36 + 108 + 22)    # Scuro
+        check("m8 settings theme light/dark",
+              s_light and g.wait("SETTINGS-THEME dark", 10))
+        # Curated M8 screenshot: close Settings, minimise Task
+        # Manager, focus Explorer then Calculator, park cursor.
+        g.click(660 + 20, 200 + 18)        # Settings close button
+        g.wait("WINDOW-CLOSED Settings", 10)
+        g.click(330 + 44, 210 + 18)        # Task Manager minimise
+        g.dock_click(1)                    # Explorer focus
+        g.dock_click(4)                    # Calculator focus
+        g.move_to(640, 650)
+        time.sleep(0.8)
+        shot = g.dump("m8-desktop")
+        check("m8 screendump saved", shot is not None
+              and shot[0] == 1280 and shot[1] == 800)
+        # Drag Calculator titlebar, then close it.
+        g.move_to(1050, 168)
+        g.cmd("mouse_button 1")
+        time.sleep(0.3)
+        for _ in range(5):
+            g.cmd("mouse_move -20 8")
+            time.sleep(0.12)
+        g.pos = [950, 208]
+        g.cmd("mouse_button 0")
+        time.sleep(0.5)
+        check("gui window drag", g.wait("WM-DRAG-OK Calculator", 10))
+        g.click(820, 208)                  # close button after drag
+        check("gui window close",
+              g.wait("WINDOW-CLOSED Calculator", 10))
+        # Persist light theme for boot 2.
+        g.key("f2")
+        g.wait("THEME-LIGHT", 10)
+        time.sleep(0.5)
+    finally:
+        g.close()
+    # Boot 2: same disk — theme + text persistence.
+    g = GuiSession(esp, disk, os.path.join(BUILD, "serial-gui2.log"))
+    try:
+        check("gui reboot: light theme persisted",
+              g.wait("DESKTOP-OK theme=light", 60),
+              g.serial().strip()[-200:])
+        g.calibrate()
+        g.dock_click(3)
+        loaded = g.wait("TEXT-LOADED", 20)
+        m = re.search(r"TEXT-LOADED \S+ bytes=(\d+)", g.serial())
+        check("m8 text persistence across reboot",
+              loaded and m and int(m.group(1)) >= 75,
+              g.serial().strip()[-200:])
+        g.key("f2")  # restore dark in the test image
+        g.wait("THEME-DARK", 10)
+    finally:
+        g.close()
 
 
 def main():
@@ -431,8 +710,8 @@ def main():
     if os.path.exists(ppm4):
         os.unlink(ppm4)
     serial = run_qemu(esp, os.path.join(BUILD, "serial-disk2.log"),
-                      screendump=ppm4, wait_marker="TUSHI-NEXT-M4-OK",
-                      timeout=40, disk_img=disk)
+                      screendump=ppm4, wait_marker="TUSHI-NEXT-M7-OK",
+                      timeout=60, disk_img=disk)
     check("disk boot2: persistence verified",
           "PERSIST-OK" in serial and "PERSIST-WROTE" not in serial
           and "TUSHI-NEXT-M4-OK" in serial
@@ -441,9 +720,16 @@ def main():
     if os.path.exists(ppm4):
         w, h, px = read_ppm(ppm4)
         ci = ((h // 2) * w + w // 2) * 3
-        check("m6 screendump panel", w >= 640
-              and abs(px[ci] - 0x10) < 24 and abs(px[ci + 2] - 0x3f) < 32,
-              f"{w}x{h} rgb=({px[ci]},{px[ci+1]},{px[ci+2]})")
+        # Main disk autostarts the M7 desktop: centre is a window,
+        # top bar is dark navy, dock icon is teal.
+        ti = ((17) * w + 30) * 3
+        di = ((744) * w + 454) * 3
+        check("m7 desktop screendump (topbar+dock+window)",
+              w == 1280 and h == 800 and px[ti] < 60 and px[ti + 2] > 30
+              and px[di + 1] > 120,
+              f"{w}x{h} top=({px[ti]},{px[ti+1]},{px[ti+2]}) "
+              f"dock=({px[di]},{px[di+1]},{px[di+2]}) "
+              f"centre=({px[ci]},{px[ci+1]},{px[ci+2]})")
         try:
             from PIL import Image
             Image.frombytes("RGB", (w, h), px).save(
@@ -453,7 +739,7 @@ def main():
             skipped += 1
             print("SKIP m6 png export (PIL not installed); PPM kept")
     else:
-        check("m6 screendump exists", False, ppm4)
+        check("m7 screendump exists", False, ppm4)
 
     corrupt = os.path.join(BUILD, "corrupt-disk.img")
     with open(corrupt, "wb") as f:
@@ -514,6 +800,9 @@ def main():
           and serial.count("tushi> ") >= 2
           and "TUSHI-NEXT-PANIC" not in serial,
           serial.strip()[-400:])
+
+    # M7+M8: desktop interaction via injected PS/2 input.
+    run_gui_scenario(esp)
 
     print(f"BOOT-TESTS PASS={passed} FAIL={failed} SKIP={skipped}")
     return 1 if failed else 0

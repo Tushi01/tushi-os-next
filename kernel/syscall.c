@@ -17,6 +17,7 @@
 #include "pit.h"
 #include "tushi/syscall.h"
 #include "vfs.h"
+#include "display.h"
 
 /* Frame built by syscall_entry (arch/x86_64/switch.S). */
 typedef struct {
@@ -30,7 +31,6 @@ typedef struct {
 _Static_assert(offsetof(syscall_frame_t, rax) == 12 * 8, "frame rax");
 _Static_assert(sizeof(syscall_frame_t) == 16 * 8, "frame size");
 
-static mutex_t g_console_mutex;
 static task_t *g_console_waiters;
 
 struct {
@@ -56,7 +56,6 @@ static void serial_irq(regs_t *r)
 void syscall_init(uint64_t init_kernel_rsp)
 {
     g_percpu.kernel_rsp = init_kernel_rsp;
-    mutex_init(&g_console_mutex);
     hal_wrmsr(MSR_KERNEL_GS_BASE, 0);
     hal_wrmsr(MSR_GS_BASE, 0);
     hal_wrmsr(MSR_FS_BASE, 0);
@@ -78,13 +77,13 @@ void syscall_set_kernel_stack(uint64_t rsp)
 
 void console_write(const char *buf, uint64_t len)
 {
-    mutex_lock(&g_console_mutex);
+    serial_lock();
     for (uint64_t i = 0; i < len; i++) {
         if (buf[i] == '\n')
             serial_putc('\r');
         serial_putc(buf[i]);
     }
-    mutex_unlock(&g_console_mutex);
+    serial_unlock();
 }
 
 /* Blocking stdin read from the serial ring. Returns bytes read
@@ -132,13 +131,13 @@ static int64_t sys_write(uint64_t fd, uint64_t user_buf, uint64_t len)
     if (fd == 1 || fd == 2) {
         char buf[512];
         uint64_t done = 0;
-        mutex_lock(&g_console_mutex);
+        serial_lock();
         while (done < len) {
             uint64_t chunk = len - done;
             if (chunk > sizeof(buf))
                 chunk = sizeof(buf);
             if (copy_from_user(buf, user_buf + done, chunk) != 0) {
-                mutex_unlock(&g_console_mutex);
+                serial_unlock();
                 return done ? (int64_t)done : -TUSHI_EFAULT;
             }
             for (uint64_t i = 0; i < chunk; i++) {
@@ -148,7 +147,7 @@ static int64_t sys_write(uint64_t fd, uint64_t user_buf, uint64_t len)
             }
             done += chunk;
         }
-        mutex_unlock(&g_console_mutex);
+        serial_unlock();
         return (int64_t)done;
     }
     if (fd > 0x7fffffffULL)
@@ -202,10 +201,44 @@ static int64_t sys_ipc_send(uint64_t pid, uint64_t user_buf, uint64_t len)
     }
 }
 
-static int64_t sys_ipc_recv(uint64_t user_buf)
+static int64_t sys_ipc_trysend(uint64_t pid, uint64_t user_buf,
+                               uint64_t len)
+{
+    if (len > TUSHI_IPC_DATA_MAX)
+        return -TUSHI_EINVAL;
+    if (pid == 0 || pid > 0x7fffffffULL)
+        return -TUSHI_ESRCH;
+    tushi_ipc_msg_t msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.sender = task_current()->id;
+    msg.len = len;
+    if (len && copy_from_user(msg.data, user_buf, len) != 0)
+        return -TUSHI_EFAULT;
+    uint64_t flags = hal_read_rflags();
+    hal_cli();
+    task_t *dst = task_by_pid((int)pid);
+    int64_t rc;
+    if (!dst || !dst->is_user || dst->state == TASK_ZOMBIE ||
+        dst->state == TASK_REAPING)
+        rc = -TUSHI_ESRCH;
+    else if (ipc_ring_push(&dst->mailbox, &msg) == 0) {
+        task_wake_one(&dst->ipc_recv_waiters);
+        rc = 0;
+    } else
+        rc = -TUSHI_EAGAIN;
+    if (flags & (1ULL << 9))
+        hal_sti();
+    return rc;
+}
+
+static int64_t sys_ipc_recv_tmo(uint64_t user_buf, uint64_t timeout,
+                                int wait_forever)
 {
     if (!user_range_writable(user_buf, TUSHI_IPC_MSG_SIZE))
         return -TUSHI_EFAULT;
+    if (timeout > 100000)
+        timeout = 100000;
+    uint64_t deadline = pit_ticks() + timeout;
     task_t *self = task_current();
     for (;;) {
         uint64_t flags = hal_read_rflags();
@@ -219,10 +252,25 @@ static int64_t sys_ipc_recv(uint64_t user_buf)
                 return -TUSHI_EFAULT;
             return msg.sender;
         }
-        task_block_on(&self->ipc_recv_waiters);
-        if (flags & (1ULL << 9))
-            hal_sti();
+        if (!wait_forever && pit_ticks() >= deadline) {
+            if (flags & (1ULL << 9))
+                hal_sti();
+            return 0; /* timeout, no message */
+        }
+        if (wait_forever) {
+            task_block_on(&self->ipc_recv_waiters);
+            if (flags & (1ULL << 9))
+                hal_sti();
+        } else {
+            if (flags & (1ULL << 9))
+                hal_sti();
+            task_sleep(1);
+        }
     }
+}
+static int64_t sys_ipc_recv(uint64_t user_buf)
+{
+    return sys_ipc_recv_tmo(user_buf, 0, 1);
 }
 
 /* Spawn: path + argv blob (NUL-separated, empty-string terminated). */
@@ -290,6 +338,28 @@ static int64_t sys_wait(uint64_t pid, uint64_t user_status)
             return -TUSHI_EFAULT;
     }
     return 0;
+}
+
+static int64_t sys_wait_nohang(uint64_t pid, uint64_t user_status)
+{
+    if (pid == 0 || pid > 0x7fffffffULL)
+        return -TUSHI_ESRCH;
+    if (user_status && !user_range_writable(user_status, 4))
+        return -TUSHI_EFAULT;
+    task_t *t = task_current();
+    task_t *child = task_by_pid((int)pid);
+    if (!child || child->parent_pid != t->id)
+        return -TUSHI_ESRCH;
+    int code = 0;
+    int rc = task_wait_nohang((int)pid, &code);
+    if (rc < 0)
+        return -TUSHI_ESRCH;
+    if (rc == 1 && user_status) {
+        int32_t st = code;
+        if (copy_to_user(user_status, &st, sizeof(st)) != 0)
+            return -TUSHI_EFAULT;
+    }
+    return rc;
 }
 
 /* ---------------- Linux personality (M6) ----------------
@@ -739,6 +809,32 @@ static int64_t native_dispatch(syscall_frame_t *f)
         return vfs_unlink(t, a1);
     case TUSHI_SYS_GETUID:
         return t->uid;
+    case TUSHI_SYS_FB_CLAIM:
+        return sys_fb_claim(a1);
+    case TUSHI_SYS_FB_OWNER:
+        return sys_fb_owner();
+    case TUSHI_SYS_INPUT_READ:
+        return sys_input_read(a1, a2);
+    case TUSHI_SYS_SHM_CREATE:
+        return sys_shm_create(a1, a2);
+    case TUSHI_SYS_SHM_MAP:
+        return sys_shm_map_for(a1, 0, a2);
+    case TUSHI_SYS_SHM_MAP_FOR:
+        return sys_shm_map_for(a1, a2, a3);
+    case TUSHI_SYS_SHM_UNMAP:
+        return sys_shm_unmap(a1);
+    case TUSHI_SYS_PROC_LIST:
+        return sys_proc_list(a1, a2);
+    case TUSHI_SYS_TIME:
+        return sys_time(a1);
+    case TUSHI_SYS_IPC_RECV_TMO:
+        return sys_ipc_recv_tmo(a1, a2, 0);
+    case TUSHI_SYS_WAIT_NOHANG:
+        return sys_wait_nohang(a1, a2);
+    case TUSHI_SYS_SYSINFO:
+        return sys_sysinfo(a1);
+    case TUSHI_SYS_IPC_TRYSEND:
+        return sys_ipc_trysend(a1, a2, a3);
     case TUSHI_SYS_SETUID:
         if (t->uid != 0)
             return -TUSHI_EPERM;

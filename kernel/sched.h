@@ -17,6 +17,7 @@
 
 #include <stdint.h>
 #include "ipc_ring.h"
+#include "tushi/syscall.h"
 
 #define TASK_MAX 32
 #define TASK_NAME_MAX 16
@@ -68,6 +69,7 @@ typedef struct task {
     uint64_t pml4_phys;
     void *proc; /* process_t when is_user */
     uint64_t syscall_count;
+    uint64_t cpu_ticks; /* PIT ticks run (M7 task manager) */
     ipc_ring_t mailbox;
     struct task *ipc_send_waiters;
     struct task *ipc_recv_waiters;
@@ -122,6 +124,12 @@ _Noreturn void task_exit(int code);
 /* Block until pid exits, reap it (frees stack/process resources),
  * store exit code. 0 ok, -1 no such task. */
 int task_wait(int pid, int *exit_code_out);
+/* Non-blocking wait (M7): 1 = reaped, 0 = still running,
+ * -1 = no such task / reap already claimed. */
+int task_wait_nohang(int pid, int *exit_code_out);
+/* Snapshot up to max tasks into out (M7 task manager). Returns
+ * the number of entries written. */
+int sched_snapshot(tushi_proc_info_t *out, int max);
 
 /* Called from the PIT IRQ handler (IF=0). Wakes sleepers, accounts
  * the quantum and preempts when it expires. Sends its own EOI

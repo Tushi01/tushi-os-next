@@ -144,6 +144,21 @@ int64_t chmod(const char *path, uint64_t perms);
 int64_t mkdir(const char *path);
 int64_t unlink(const char *path);
 
+/* ---- display / input / shm (M7) ---- */
+int64_t fb_claim(tushi_fb_info_t *out); /* display server only */
+int64_t fb_owner(void);                 /* display server pid or 0 */
+int64_t input_read(tushi_input_event_t *out, uint64_t timeout_ticks);
+int64_t shm_create(uint64_t len, tushi_shm_info_t *out);
+int64_t shm_map(int64_t id, tushi_shm_info_t *out);
+int64_t shm_map_for(int64_t id, int64_t owner_pid, tushi_shm_info_t *out);
+int64_t shm_unmap(void *addr);
+int64_t proc_list(tushi_proc_info_t *buf, uint64_t max);
+int64_t time_now(tushi_time_t *out);    /* RTC + ticks */
+int64_t sysinfo(tushi_sysinfo_t *out);
+int64_t ipc_trysend(int64_t pid, const void *buf, uint64_t len);
+int64_t ipc_recv_timeout(tushi_ipc_msg_t *msg, uint64_t timeout_ticks);
+int64_t wait_nohang(int64_t pid, int32_t *status);
+
 /* ---- IPC (M3 mailbox, kept for completeness) ---- */
 
 int64_t ipc_send(int64_t pid, const void *buf, uint64_t len);

@@ -36,6 +36,7 @@ const char *tushi_errstr(int64_t err)
     case TUSHI_ENOEXEC: return "ENOEXEC";
     case TUSHI_EPERM: return "EPERM";
     case TUSHI_ENOTTY: return "ENOTTY";
+    case TUSHI_EAGAIN: return "EAGAIN";
     default: return "EUNKNOWN";
     }
 }
@@ -516,3 +517,39 @@ int putchar(int c)
     int64_t rc = write(TUSHI_STDOUT, &ch, 1);
     return rc < 0 ? (int)rc : c;
 }
+
+/* ---- display / input / shm (M7) ---- */
+int64_t fb_claim(tushi_fb_info_t *out)
+{ return tushi_syscall1(TUSHI_SYS_FB_CLAIM, (uint64_t)(uintptr_t)out); }
+int64_t fb_owner(void) { return tushi_syscall0(TUSHI_SYS_FB_OWNER); }
+int64_t input_read(tushi_input_event_t *out, uint64_t timeout_ticks)
+{ return tushi_syscall2(TUSHI_SYS_INPUT_READ,
+                        (uint64_t)(uintptr_t)out, timeout_ticks); }
+int64_t shm_create(uint64_t len, tushi_shm_info_t *out)
+{ return tushi_syscall2(TUSHI_SYS_SHM_CREATE, len,
+                        (uint64_t)(uintptr_t)out); }
+int64_t shm_map(int64_t id, tushi_shm_info_t *out)
+{ return tushi_syscall2(TUSHI_SYS_SHM_MAP, (uint64_t)id,
+                        (uint64_t)(uintptr_t)out); }
+int64_t shm_map_for(int64_t id, int64_t owner_pid, tushi_shm_info_t *out)
+{ return tushi_syscall3(TUSHI_SYS_SHM_MAP_FOR, (uint64_t)id,
+                        (uint64_t)owner_pid,
+                        (uint64_t)(uintptr_t)out); }
+int64_t shm_unmap(void *addr)
+{ return tushi_syscall1(TUSHI_SYS_SHM_UNMAP, (uint64_t)(uintptr_t)addr); }
+int64_t proc_list(tushi_proc_info_t *buf, uint64_t max)
+{ return tushi_syscall2(TUSHI_SYS_PROC_LIST,
+                        (uint64_t)(uintptr_t)buf, max); }
+int64_t time_now(tushi_time_t *out)
+{ return tushi_syscall1(TUSHI_SYS_TIME, (uint64_t)(uintptr_t)out); }
+int64_t sysinfo(tushi_sysinfo_t *out)
+{ return tushi_syscall1(TUSHI_SYS_SYSINFO, (uint64_t)(uintptr_t)out); }
+int64_t ipc_trysend(int64_t pid, const void *buf, uint64_t len)
+{ return tushi_syscall3(TUSHI_SYS_IPC_TRYSEND, (uint64_t)pid,
+                        (uint64_t)(uintptr_t)buf, len); }
+int64_t ipc_recv_timeout(tushi_ipc_msg_t *msg, uint64_t timeout_ticks)
+{ return tushi_syscall2(TUSHI_SYS_IPC_RECV_TMO,
+                        (uint64_t)(uintptr_t)msg, timeout_ticks); }
+int64_t wait_nohang(int64_t pid, int32_t *status)
+{ return tushi_syscall2(TUSHI_SYS_WAIT_NOHANG, (uint64_t)pid,
+                        (uint64_t)(uintptr_t)status); }

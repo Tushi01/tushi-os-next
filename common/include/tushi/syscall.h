@@ -38,6 +38,22 @@
 #define TUSHI_SYS_UNLINK  20 /* (path) -> 0 (M5) */
 #define TUSHI_SYS_GETUID  21 /* () -> uid (M5) */
 #define TUSHI_SYS_SETUID  22 /* (uid) -> 0, root only (M5) */
+#define TUSHI_SYS_FB_CLAIM 23 /* (out tushi_fb_info_t) -> 0 (M7) */
+#define TUSHI_SYS_FB_OWNER 24 /* () -> display server pid or 0 (M7) */
+#define TUSHI_SYS_INPUT_READ 25 /* (out event, timeout_ticks) -> 1/0 (M7) */
+#define TUSHI_SYS_SHM_CREATE 26 /* (len, out tushi_shm_info_t) -> id (M7) */
+#define TUSHI_SYS_SHM_MAP   27 /* (id, out tushi_shm_info_t) -> 0 (M7) */
+#define TUSHI_SYS_SHM_UNMAP 28 /* (addr) -> 0 (M7) */
+#define TUSHI_SYS_PROC_LIST 29 /* (buf, max) -> count (M7) */
+#define TUSHI_SYS_TIME      30 /* (out tushi_time_t) -> 0, RTC (M7) */
+#define TUSHI_SYS_IPC_RECV_TMO 31 /* (buf64, timeout) -> sender/0 (M7) */
+#define TUSHI_SYS_WAIT_NOHANG 32 /* (pid, status) -> 1 reaped/0 (M7) */
+#define TUSHI_SYS_SYSINFO   33 /* (out tushi_sysinfo_t) -> 0 (M7) */
+#define TUSHI_SYS_IPC_TRYSEND 34 /* (pid, buf, len) -> 0/-EAGAIN (M7) */
+#define TUSHI_SYS_SHM_MAP_FOR 35 /* (id, expected_owner_pid, out) -> 0:
+                                    display server maps a client's
+                                    surface only if that client really
+                                    created it (M7 review fix) */
 
 #define TUSHI_EINVAL 1
 #define TUSHI_EFAULT 2
@@ -57,6 +73,7 @@
 #define TUSHI_ENOEXEC 16
 #define TUSHI_EPERM  17
 #define TUSHI_ENOTTY 18
+#define TUSHI_EAGAIN 19
 
 #define TUSHI_IPC_DATA_MAX 56
 #define TUSHI_IPC_MSG_SIZE 64
@@ -98,6 +115,71 @@ typedef struct {
     uint32_t owner_uid;
     uint32_t reserved;
 } tushi_stat_t;
+
+/* ---- M7 display / input / shared memory ---- */
+/* Framebuffer handed to the single display-server process that
+ * claims it (FB_CLAIM is exclusive; released on process exit).
+ * addr is a user VA mapping of the GOP framebuffer, write-combining,
+ * NX. Pixels are 32-bit; format is TUSHI_PIXEL_* from boot_info.h. */
+typedef struct {
+    uint64_t addr;
+    uint32_t width, height, stride, format;
+    uint32_t reserved;
+} tushi_fb_info_t;
+
+#define TUSHI_EV_KEY_DOWN 1
+#define TUSHI_EV_KEY_UP   2
+#define TUSHI_EV_MOUSE_MOVE 3
+#define TUSHI_EV_MOUSE_BUTTON 4
+/* Key codes: printable ASCII for text keys; specials below. */
+#define TUSHI_KEY_ESC 27
+#define TUSHI_KEY_BACKSPACE 8
+#define TUSHI_KEY_TAB 9
+#define TUSHI_KEY_ENTER 13
+#define TUSHI_KEY_UP 1001
+#define TUSHI_KEY_DOWN 1002
+#define TUSHI_KEY_LEFT 1003
+#define TUSHI_KEY_RIGHT 1004
+#define TUSHI_KEY_HOME 1005
+#define TUSHI_KEY_END 1006
+#define TUSHI_KEY_DELETE 1007
+#define TUSHI_KEY_F1 1011 /* F1..F12 = 1011..1022 */
+#define TUSHI_MOD_SHIFT 1
+#define TUSHI_MOD_CTRL 2
+#define TUSHI_MOD_ALT 4
+#define TUSHI_MOD_CAPS 8
+typedef struct {
+    uint32_t type;    /* TUSHI_EV_* */
+    int32_t code;     /* key code, or button index 0=left 1=right 2=mid */
+    int32_t x, y;     /* mouse position (clamped to framebuffer) */
+    uint32_t buttons; /* bit0 left, bit1 right, bit2 middle */
+    uint32_t mods;    /* TUSHI_MOD_* */
+    uint64_t tick;    /* PIT tick when the event was queued */
+} tushi_input_event_t;
+
+typedef struct {
+    uint64_t addr; /* user VA of the mapping */
+    uint64_t size; /* bytes (page-rounded by the kernel) */
+    int64_t id;    /* shared-memory object id */
+} tushi_shm_info_t;
+
+typedef struct {
+    int32_t pid, parent_pid;
+    uint32_t state; /* 1 runnable 2 running 3 sleeping 4 blocked 5 zombie */
+    uint32_t is_user, personality, uid;
+    uint64_t cpu_ticks, syscall_count;
+    char name[16];
+} tushi_proc_info_t;
+
+typedef struct {
+    uint32_t year, month, day, hour, minute, second;
+    uint64_t ticks; /* PIT ticks since boot */
+} tushi_time_t;
+
+typedef struct {
+    uint64_t ram_mib, free_mib, ticks, total_syscalls;
+    uint32_t fb_width, fb_height, task_count, reserved;
+} tushi_sysinfo_t;
 
 #define TUSHI_USER_LIMIT 0x0000800000000000ULL
 #define TUSHI_SYSCALL_MAX_TRANSFER 65536ULL

@@ -42,6 +42,16 @@
 #define DEFAULT_SIZE (16ull * 1024 * 1024)
 
 static const char MOTD[] = "Benvenuto su Tushi OS NEXT\n";
+static const char NOTE[] =
+    "Appunti di Tushi\n"
+    "\n"
+    "Benvenuto in Tushi Text.\n"
+    "Scrivi qui e salva con Ctrl+S.\n";
+static const char README_HOME[] =
+    "Tushi OS NEXT - cartella home\n"
+    "Explorer naviga il vero TushiFS.\n"
+    "Text salva su disco, Terminal esegue comandi veri.\n";
+static const char DESKTOP_CONF[] = "theme=dark\n";
 static const char SHELL_SCRIPT[] =
     "help\n"
     "ls /bin\n"
@@ -362,6 +372,11 @@ int main(int argc, char **argv)
     make_parents(&fs, "/lib", 1);
     make_parents(&fs, "/etc", 1);
     write_file(&fs, "/etc/motd", MOTD, strlen(MOTD));
+    write_file(&fs, "/home/note.txt", NOTE, strlen(NOTE));
+    write_file(&fs, "/home/readme.txt", README_HOME,
+               strlen(README_HOME));
+    write_file(&fs, "/etc/desktop.conf", DESKTOP_CONF,
+               strlen(DESKTOP_CONF));
     write_file(&fs, "/etc/shell-script", SHELL_SCRIPT,
                strlen(SHELL_SCRIPT));
     printf("mkimage: %s (%llu MiB), base dirs + /etc/motd + "

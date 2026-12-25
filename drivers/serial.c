@@ -13,6 +13,32 @@ void serial_init(void)
     hal_outb(COM1 + 4, 0x03); /* DTR + RTS */
 }
 
+static volatile uint32_t g_out_locked;
+static int g_out_depth;
+static uint64_t g_out_flags;
+
+void serial_lock(void)
+{
+    if (g_out_depth > 0) { /* nested print in the holder */
+        g_out_depth++;
+        return;
+    }
+    uint64_t flags = hal_read_rflags();
+    hal_cli();
+    while (__atomic_exchange_n(&g_out_locked, 1u, __ATOMIC_ACQUIRE))
+        hal_pause();
+    g_out_flags = flags;
+    g_out_depth = 1;
+}
+void serial_unlock(void)
+{
+    if (--g_out_depth > 0)
+        return;
+    __atomic_store_n(&g_out_locked, 0u, __ATOMIC_RELEASE);
+    if (g_out_flags & (1ULL << 9))
+        hal_sti();
+}
+
 void serial_putc(char c)
 {
     /* Bounded wait: a missing/dead UART must not hang the kernel. */

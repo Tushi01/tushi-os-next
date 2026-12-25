@@ -37,6 +37,8 @@
 #include "syscall.h"
 #include "process.h"
 #include "vfs.h"
+#include "ps2.h"
+#include "display.h"
 
 #ifndef FAULT_MODE
 #define FAULT_MODE 0
@@ -72,6 +74,9 @@ void *memcpy(void *dst, const void *src, size_t n)
 
 framebuffer g_fb;
 int g_fb_ok;
+uint64_t g_fb_phys;
+uint64_t g_fb_size;
+uint64_t g_ram_mib_pub;
 
 static tushi_boot_info g_boot;
 static uint8_t g_memmap_copy[128 * 1024];
@@ -378,6 +383,7 @@ void kernel_main(const tushi_boot_info *info)
     memmap_stats st = memmap_analyze(g_memmap_copy, info->memmap_size,
                                      info->memmap_desc_size);
     g_ram_mib = st.conventional_bytes / (1024 * 1024);
+    g_ram_mib_pub = g_ram_mib;
     marker_u64("MEM_REGIONS=", st.regions);
     marker_u64("RAM_MIB=", g_ram_mib);
     serial_puts(info->acpi_rsdp ? "RSDP=present\n" : "RSDP=absent\n");
@@ -392,6 +398,8 @@ void kernel_main(const tushi_boot_info *info)
         g_fb.height = info->fb_height;
         g_fb.stride = info->fb_stride;
         g_fb.format = info->fb_pixel_format;
+        g_fb_phys = info->fb_base;
+        g_fb_size = info->fb_size;
         g_fb_ok = 1;
     }
     {
@@ -778,6 +786,8 @@ void kernel_main_high(void)
      * preemption through sched_tick. */
     sched_init(STACK_TOP);
     syscall_init(STACK_TOP);
+    display_init();
+    ps2_init(g_fb_ok ? g_fb.width : 1280, g_fb_ok ? g_fb.height : 800);
     pit_set_tick_callback(sched_tick);
     int level = 3;
     {
@@ -796,27 +806,63 @@ void kernel_main_high(void)
     draw_screen(level);
     serial_puts("TUSHI-NEXT-BOOT-OK\n");
     if (level >= 5) {
-        /* Interactive native shell on the serial console (M5):
-         * init respawns it forever, like a real init. */
+        /* Init (M5 shell + M7 desktop): the graphical display
+         * server and the serial shell run side by side; init
+         * respawns either if it exits. The desktop is optional:
+         * disks without /bin/desktop just get the shell. */
+        tushi_stat_t dst;
+        int have_desktop = vfs_stat_kernel("/bin/desktop", &dst) == 0 &&
+                           !dst.is_dir;
+        int desktop_pid = -1, shell_pid = -1;
         for (;;) {
-            const char *sh_argv[] = {"sh"};
-            spawn_opts_t opts;
-            memset(&opts, 0, sizeof(opts));
-            opts.path = "/bin/sh";
-            opts.argc = 1;
-            opts.argv = sh_argv;
-            opts.parent_pid = 1;
-            int pid = process_spawn(&opts);
-            if (pid < 0) {
-                klog(LOG_ERROR, "init", "shell spawn failed rc=%d",
-                     (int64_t)pid);
-                break;
+            if (have_desktop && desktop_pid < 0) {
+                const char *argv[] = {"desktop"};
+                spawn_opts_t opts;
+                memset(&opts, 0, sizeof(opts));
+                opts.path = "/bin/desktop";
+                opts.argc = 1;
+                opts.argv = argv;
+                opts.parent_pid = 1;
+                desktop_pid = process_spawn(&opts);
+                if (desktop_pid < 0) {
+                    klog(LOG_ERROR, "init",
+                         "desktop spawn failed rc=%d",
+                         (int64_t)desktop_pid);
+                    have_desktop = 0;
+                }
             }
+            if (shell_pid < 0) {
+                const char *argv[] = {"sh"};
+                spawn_opts_t opts;
+                memset(&opts, 0, sizeof(opts));
+                opts.path = "/bin/sh";
+                opts.argc = 1;
+                opts.argv = argv;
+                opts.parent_pid = 1;
+                shell_pid = process_spawn(&opts);
+                if (shell_pid < 0) {
+                    klog(LOG_ERROR, "init", "shell spawn failed rc=%d",
+                         (int64_t)shell_pid);
+                    break;
+                }
+            }
+            task_sleep(10);
             int code = 0;
-            task_wait(pid, &code);
-            klog(LOG_INFO, "init", "shell exited code=%d, respawn",
-                 (int64_t)code);
-            serial_puts("SHELL-RESPAWN\n");
+            if (desktop_pid > 0 &&
+                task_wait_nohang(desktop_pid, &code) == 1) {
+                klog(LOG_INFO, "init",
+                     "desktop exited code=%d, respawn", (int64_t)code);
+                serial_puts("DESKTOP-RESPAWN\n");
+                desktop_pid = -1;
+                task_sleep(50);
+            }
+            if (shell_pid > 0 &&
+                task_wait_nohang(shell_pid, &code) == 1) {
+                klog(LOG_INFO, "init", "shell exited code=%d, respawn",
+                     (int64_t)code);
+                serial_puts("SHELL-RESPAWN\n");
+                shell_pid = -1;
+            }
         }
     }
     for (;;)

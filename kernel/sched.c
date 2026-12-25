@@ -447,6 +447,8 @@ void schedule(void)
 void sched_tick(void)
 {
     uint64_t now = pit_ticks();
+    if (g_current)
+        g_current->cpu_ticks++;
     for (int i = 0; i < TASK_MAX; i++) {
         task_t *t = &g_tasks[i];
         if (t->state == TASK_SLEEPING && now >= t->wake_tick)
@@ -574,4 +576,55 @@ int task_wait(int pid, int *exit_code_out)
         if (flags & (1ULL << 9))
             hal_sti();
     }
+}
+
+int task_wait_nohang(int pid, int *exit_code_out)
+{
+    uint64_t flags = hal_read_rflags();
+    hal_cli();
+    task_t *t = task_by_pid(pid);
+    if (!t || t == g_current || t->state == TASK_REAPING) {
+        if (flags & (1ULL << 9))
+            hal_sti();
+        return -1;
+    }
+    if (t->state != TASK_ZOMBIE) {
+        if (flags & (1ULL << 9))
+            hal_sti();
+        return 0;
+    }
+    t->state = TASK_REAPING;
+    if (exit_code_out)
+        *exit_code_out = t->exit_code;
+    if (flags & (1ULL << 9))
+        hal_sti();
+    task_reap(t);
+    return 1;
+}
+
+int sched_snapshot(tushi_proc_info_t *out, int max)
+{
+    int n = 0;
+    uint64_t flags = hal_read_rflags();
+    hal_cli();
+    for (int i = 0; i < TASK_MAX && n < max; i++) {
+        task_t *t = &g_tasks[i];
+        if (t->state == TASK_FREE)
+            continue;
+        tushi_proc_info_t *e = &out[n++];
+        memset(e, 0, sizeof(*e));
+        e->pid = t->id;
+        e->parent_pid = t->parent_pid;
+        e->state = (uint32_t)t->state;
+        e->is_user = (uint32_t)t->is_user;
+        e->personality = (uint32_t)t->personality;
+        e->uid = (uint32_t)t->uid;
+        e->cpu_ticks = t->cpu_ticks;
+        e->syscall_count = t->syscall_count;
+        for (int j = 0; j < TASK_NAME_MAX - 1 && t->name[j]; j++)
+            e->name[j] = t->name[j];
+    }
+    if (flags & (1ULL << 9))
+        hal_sti();
+    return n;
 }

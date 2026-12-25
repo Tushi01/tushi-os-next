@@ -1019,11 +1019,14 @@ _Noreturn void process_enter_current(void)
     enter_user(p->entry, p->user_stack_top, p->arg, p->arg2);
 }
 
+void display_process_exit(process_t *p); /* display.c (M7) */
+
 void process_reap(task_t *t)
 {
     process_t *p = t->proc;
     if (!p)
         return;
+    display_process_exit(p); /* release FB claim + shm refs (M7) */
     for (int i = 0; i < p->frame_count; i++)
         if (p->frames[i])
             frame_free(p->frames[i]);
@@ -1087,15 +1090,80 @@ int process_munmap(uint64_t addr, uint64_t len)
         len > MMAP_LIMIT - addr)
         return -TUSHI_EINVAL;
     process_t *p = t->proc;
+    /* Refuse to munmap shared-memory / framebuffer ranges: their
+     * frames are not owned by this process and freeing them here
+     * would corrupt the owner (M7). Use SHM_UNMAP instead. */
+    uint64_t end = align_up(addr + len, PAGE);
+    for (int i = 0; i < PROCESS_MAX_SHM; i++) {
+        if (!p->shm_maps[i].va)
+            continue;
+        uint64_t s0 = p->shm_maps[i].va;
+        uint64_t s1 = s0 + p->shm_maps[i].pages * PAGE;
+        if (addr < s1 && s0 < end)
+            return -TUSHI_EINVAL;
+    }
+    if (p->fb_va) {
+        uint64_t s1 = p->fb_va + p->fb_pages * PAGE;
+        if (addr < s1 && p->fb_va < end)
+            return -TUSHI_EINVAL;
+    }
     vmm_t v;
     proc_vmm(p, &v);
-    uint64_t end = align_up(addr + len, PAGE);
     for (uint64_t a = addr; a < end; a += PAGE) {
         uint64_t old = 0;
         if (vmm_unmap(&v, a, &old) == 0) {
             hal_invlpg(a);
             proc_untrack_free(p, old);
         }
+    }
+    return 0;
+}
+
+/* ---------------- shared frame mapping (M7) ---------------- */
+
+int64_t process_map_frames(const uint64_t *frames, uint64_t pages,
+                           uint64_t extra_flags)
+{
+    task_t *t = task_current();
+    if (!t->is_user)
+        return -TUSHI_EPERM;
+    if (pages == 0 || pages > 8192)
+        return -TUSHI_EINVAL;
+    process_t *p = t->proc;
+    uint64_t va = p->mmap_next;
+    uint64_t span = pages * PAGE;
+    if (va + span > MMAP_LIMIT || va + span < va)
+        return -TUSHI_ENOMEM;
+    vmm_t v;
+    proc_vmm(p, &v);
+    uint64_t flags = VMM_PRESENT | VMM_USER | VMM_WRITE | VMM_NX |
+                     extra_flags;
+    for (uint64_t i = 0; i < pages; i++) {
+        if (vmm_map(&v, va + i * PAGE, frames[i], flags) != 0) {
+            for (uint64_t j = 0; j < i; j++) {
+                uint64_t old = 0;
+                vmm_unmap(&v, va + j * PAGE, &old);
+                hal_invlpg(va + j * PAGE);
+            }
+            return -TUSHI_ENOMEM;
+        }
+    }
+    p->mmap_next = va + span;
+    return (int64_t)va;
+}
+
+int process_unmap_frames(uint64_t va, uint64_t pages)
+{
+    task_t *t = task_current();
+    if (!t->is_user)
+        return -TUSHI_EPERM;
+    process_t *p = t->proc;
+    vmm_t v;
+    proc_vmm(p, &v);
+    for (uint64_t i = 0; i < pages; i++) {
+        uint64_t old = 0;
+        if (vmm_unmap(&v, va + i * PAGE, &old) == 0)
+            hal_invlpg(va + i * PAGE);
     }
     return 0;
 }

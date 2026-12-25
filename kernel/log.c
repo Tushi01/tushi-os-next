@@ -37,6 +37,7 @@ void klog(enum log_level level, const char *subsys, const char *fmt, ...)
 {
     /* No static pointer table: early boot runs at the physical alias
      * where absolute (higher-half) pointers are not yet mapped. */
+    serial_lock();
     const char *name = level == LOG_ERROR ? "ERROR"
                        : level == LOG_WARN ? "WARN"
                        : level == LOG_DEBUG ? "DEBUG" : "INFO";
@@ -69,6 +70,7 @@ void klog(enum log_level level, const char *subsys, const char *fmt, ...)
     }
     va_end(ap);
     serial_putc('\n');
+    serial_unlock();
 }
 
 _Noreturn void halt_forever(void)

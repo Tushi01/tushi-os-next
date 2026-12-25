@@ -11,6 +11,13 @@ void serial_init(void);
 void serial_putc(char c);
 void serial_puts(const char *s); /* '\n' is sent as CRLF */
 
+/* Console output lock (M7): one writer at a time across klog and
+ * user write(1/2), so concurrent processes cannot interleave
+ * bytes and split markers/prompts. IRQ-off spinlock, re-entrant
+ * for nested kernel prints; holder is never preempted. */
+void serial_lock(void);
+void serial_unlock(void);
+
 /* Enable FIFO + RX interrupt. Call after PIC remap; the caller
  * registers serial_irq_handler on IRQ4 and unmasks it. */
 void serial_rx_enable(void);
