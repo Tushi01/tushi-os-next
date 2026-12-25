@@ -54,8 +54,8 @@ SECTIONS
     } :data
 
     __kernel_end = .;
-    /* Early trampoline maps 2 MiB at the higher-half base (entry.S). */
-    ASSERT(__kernel_end - KERNEL_VBASE < 2M, "kernel image exceeds trampoline")
+    /* Early trampoline maps 4 MiB at the higher-half base (entry.S). */
+    ASSERT(__kernel_end - KERNEL_VBASE < 4M, "kernel image exceeds trampoline")
 
     /DISCARD/ : {
         *(.comment)

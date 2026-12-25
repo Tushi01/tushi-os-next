@@ -416,7 +416,7 @@ efi_status efi_main(efi_handle image, efi_system_table *st)
         uint64_t e = 0, ep = 0, lo = 0, hi = 0;
         if (elf64_validate_ex(candidate, size, &e, &ep, &lo, &hi) !=
                 ELF_OK ||
-            lo != 0x100000 || hi - lo >= 2ULL * 1024 * 1024 ||
+            lo != 0x100000 || hi - lo >= 4ULL * 1024 * 1024 ||
             e != 0xFFFFFFFF80000000ULL) {
             saw_invalid = 1;
             continue; /* invalid slot: recovery tries the other */

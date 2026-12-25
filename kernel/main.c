@@ -41,6 +41,7 @@
 #include "display.h"
 #include "acpi.h"
 #include "apic.h"
+#include "smp.h"
 
 #ifndef FAULT_MODE
 #define FAULT_MODE 0
@@ -516,6 +517,13 @@ int kernel_unmap(uint64_t va, uint64_t *old_pa)
     uint64_t f = spin_lock_irqsave(&g_vmm_lock);
     int rc = vmm_unmap(&g_vmm, va, old_pa);
     spin_unlock_irqrestore(&g_vmm_lock, f);
+    if (rc == 0) {
+        /* No stale kernel TLB entry anywhere: local invlpg plus
+         * IPI shootdown to online APs (no-op single-CPU). The AP
+         * handler takes no locks, so this is safe under cli. */
+        hal_invlpg(va);
+        smp_tlb_shootdown(va);
+    }
     return rc;
 }
 void *kernel_mmio_map(uint64_t pa, uint64_t size)
@@ -844,6 +852,54 @@ void kernel_main_high(void)
             serial_puts("APIC-FALLBACK reason=");
             serial_puts(apic_fallback_reason());
             serial_puts(" pic-pit\n");
+        }
+
+        /* SMP bring-up (APs: kernel idle/work only, processes stay
+         * on the BSP — smp.h). Proof, not claim: per-CPU LAPIC
+         * timer counters must advance, every AP must answer an
+         * IPI ping and execute a verified work-queue job. */
+        int cpus = smp_init(ai);
+        if (cpus > 1) {
+            uint64_t ticks_before = 0, ticks_after = 0;
+            for (int i = 1; i < SMP_MAX_CPUS; i++) {
+                const percpu_t *pc = smp_percpu(i);
+                if (pc && pc->online)
+                    ticks_before += pc->timer_ticks;
+            }
+            uint64_t deadline = pit_ticks() + 30;
+            while (pit_ticks() < deadline)
+                hal_hlt();
+            uint64_t jobs = 0;
+            for (int i = 1; i < SMP_MAX_CPUS; i++) {
+                const percpu_t *pc = smp_percpu(i);
+                if (pc && pc->online)
+                    ticks_after += pc->timer_ticks;
+            }
+            int ping_ok = smp_ipi_ping_test();
+            int work_ok = smp_work_test();
+            for (int i = 1; i < SMP_MAX_CPUS; i++) {
+                const percpu_t *pc = smp_percpu(i);
+                if (pc && pc->online)
+                    jobs += pc->jobs_done;
+            }
+            if (ticks_after > ticks_before && ping_ok && work_ok) {
+                char line[128];
+                int pos = buf_puts(line, 0, "SMP-OK cpus=");
+                pos = buf_putu(line, pos, (uint64_t)cpus);
+                pos = buf_puts(line, pos, " ap_timer_ticks=");
+                pos = buf_putu(line, pos, ticks_after);
+                pos = buf_puts(line, pos, " ipi=ok jobs=");
+                pos = buf_putu(line, pos, jobs);
+                (void)pos;
+                serial_puts(line);
+                serial_putc('\n');
+            } else {
+                serial_puts("SMP-FAIL proof-incomplete\n");
+            }
+        } else {
+            serial_puts("SMP-SKIP reason=");
+            serial_puts(smp_skip_reason());
+            serial_puts(" cpus=1\n");
         }
     }
 

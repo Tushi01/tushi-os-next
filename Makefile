@@ -41,7 +41,8 @@ KERN_SRCS := kernel/main.c kernel/log.c kernel/sched.c \
              arch/x86_64/gdt.c arch/x86_64/idt.c arch/x86_64/pic.c \
              arch/x86_64/apic.c \
              arch/x86_64/pit.c mm/pmm.c mm/vmm.c mm/heap.c
-KERN_ASM  := kernel/entry.S arch/x86_64/isr.S arch/x86_64/switch.S
+KERN_ASM  := kernel/entry.S arch/x86_64/isr.S arch/x86_64/switch.S \
+             arch/x86_64/ap_trampoline.S
 KERN_OBJS := $(patsubst %.c,$(BUILD)/%.o,$(KERN_SRCS)) \
              $(patsubst %.S,$(BUILD)/%.o,$(KERN_ASM))
 KERN_HDRS := $(wildcard kernel/*.h arch/x86_64/*.h mm/*.h drivers/*.h \

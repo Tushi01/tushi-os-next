@@ -226,8 +226,10 @@ int apic_send_init_sipi(uint32_t apic_id, int sipi, uint32_t vector_page)
         lapic_write(LAPIC_ICR_LO,
                     (6u << 8) | (1u << 14) | (vector_page & 0xFFu));
     } else {
-        /* INIT: delivery mode 101, level assert, edge trigger. */
-        lapic_write(LAPIC_ICR_LO, (5u << 8) | (1u << 14) | (1u << 15));
+        /* INIT: delivery mode 101, assert, EDGE trigger (bit 15
+         * clear). Level-triggered INIT assert is the obsolete
+         * 82489DX sequence and never completes delivery on QEMU. */
+        lapic_write(LAPIC_ICR_LO, (5u << 8) | (1u << 14));
     }
     guard = 0;
     while (lapic_read(LAPIC_ICR_LO) & (1u << 12)) {
