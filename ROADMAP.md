@@ -178,10 +178,19 @@ readlink EINVAL, waitid, prctl minimo, arch_prctl GS,
 madvise DONTNEED, mremap. App nominata linux-m12 (exit 13) +
 host test path/rename. Docs: LINUX_COMPATIBILITY_STATUS,
 LINUX_SYSCALL_STATUS, LINUX_RUNTIME, LINUX_APPLICATION_MATRIX,
-DEVELOPMENT_STATUS. musl/glibc NOT TESTED (M13), MAP_SHARED/
-socket/symlink dichiarati non fatti.
+DEVELOPMENT_STATUS. MAP_SHARED/socket/symlink dichiarati non
+fatti.
 
-## Oltre M12 (non fatto, dichiarato)
+## M13 — Linux Runtime musl (Linux-first) — IMPLEMENTATO + TESTATO (QEMU)
+musl vera statica (7 app nominate) e dinamica via ld-musl reale
+(4 app + static-PIE, libreria propria, dlopen, TLS), PT_INTERP
+generalizzato con negativi provati, MAP_FIXED/NOREPLACE,
+CLONE_FILES condivisa, clone posix_spawn, prlimit set,
+affinity/robust/membarrier onesti. Toolchain musl-tools in CI,
+nessun blob nel repo. glibc solo audit, NOT TESTED.
+Baseline host 963, boot 162.
+
+## Oltre M13 (non fatto, dichiarato)
 Hardware reale con Tushi (boot su ASUS/Acer, HCL vera),
 compatibilita' app terze Linux/Windows oltre le app nominate,
 scheduler multi-core (runqueue per-CPU), xHCI/HDA, journaling

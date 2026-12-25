@@ -6,6 +6,9 @@
   bootloader UEFI e `x86_64-unknown-elf` per il kernel; ADR-004)
 - `make`, `python3`
 - `mtools` (immagine ESP FAT)
+- `musl-tools` (app musl M13: musl-gcc + libc.so/ld-musl copiati
+  da toolchain a build time; assenza = build failure rumoroso
+  con istruzioni, mai skip; override `MUSL_CC`/`MUSL_LIBC`)
 - `qemu-system-x86_64` + OVMF (boot test e `make run`)
 - `nasm`/`gdb`: opzionali (asm attuale in sintassi GNU via clang)
 
@@ -13,7 +16,7 @@ Ubuntu/Debian:
 
 ```sh
 sudo apt-get update
-sudo apt-get install -y clang lld make python3 mtools qemu-system-x86 ovmf nasm gdb
+sudo apt-get install -y clang lld make python3 mtools musl-tools qemu-system-x86 ovmf nasm gdb
 ```
 
 Nota per questa VM di sviluppo: i pacchetti installati via apt sono

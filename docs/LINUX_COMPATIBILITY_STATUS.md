@@ -1,7 +1,8 @@
 # Linux compatibility status
 
-M12 Linux Foundation chiusa su branch `feat/m12-linux-foundation`
-(2026-12-25), da main M11 `1479350`. Dettaglio syscall:
+M13 Linux Runtime (musl) chiusa su branch
+`feat/m13-linux-runtime` (2026-12-25), da main M12 `4a2cd0f`.
+Dettaglio syscall:
 `docs/LINUX_SYSCALL_STATUS.md`. Runtime: `docs/LINUX_RUNTIME.md`.
 App nominate: `docs/LINUX_APPLICATION_MATRIX.md`.
 
@@ -60,9 +61,29 @@ App nominate: `docs/LINUX_APPLICATION_MATRIX.md`.
   SIGSEGV sul buco. MAP_SHARED/MAP_FIXED restano ENOSYS
   dichiarati (niente tracking condiviso onesto ancora).
 
+## Fatto in M13 (provato da app musl nominate in boot test)
+
+- **musl vera statica e dinamica**: 7 app statiche (exit 31-37),
+  4 dinamiche via ld-musl reale (41-44) + static-PIE (45),
+  libreria propria DT_NEEDED/RUNPATH, dlopen/dlsym/dlclose,
+  TLS exe+.so, ctor/dtor. Matrice: LINUX_APPLICATION_MATRIX.md.
+- **PT_INTERP generalizzato**: path VFS validato, ENOENT/EACCES/
+  ENOEXEC negativi provati (6 fixture), auxv completa
+  (AT_BASE/PHDR/ENTRY/SECURE/HWCAP/CLKTCK/FLAGS/RANDOM).
+- **Kernel per musl**: MAP_FIXED/NOREPLACE (arena+brk),
+  CLONE_FILES fd table condivisa vera, clone posix_spawn,
+  madvise MADV_FREE, prlimit set vero con EMFILE, affinity
+  CPU0, robust list, gettimeofday/clock_getres/CPU-time,
+  clock_nanosleep ABSTIME, alarm/setitimer, membarrier QUERY=0,
+  rseq/clone3 ENOSYS espliciti, log ENOSYS rate-limited.
+- Toolchain musl-tools in CI e locale; nessun blob musl nel
+  repo (copia da toolchain a build time, MIT in THIRD-PARTY.md).
+  Baseline host 963, boot 162.
+
 ## Limiti dichiarati (non fake)
 
-musl/glibc NOT TESTED (M13); socket Linux ENOSYS; niente
+glibc NOT TESTED (solo audit in LINUX_RUNTIME.md); socket
+Linux ENOSYS; niente
 /proc /dev, symlink/hardlink, job control/process group
 (kill pid<=0 ENOSYS, waitid P_PGID ENOSYS, WSTOPPED EINVAL),
 SA_RESTART (EINTR), COW (fork eager), MAP_SHARED, timestamp

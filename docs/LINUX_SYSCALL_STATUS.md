@@ -1,8 +1,10 @@
 # Linux syscall status (x86-64)
 
-Audit M12 su main M11 `1479350`, aggiornato a chiusura M12 e alla
-revisione avversaria M12 (2026-12-25): app di prova `linux-m12`
-(exit 13) + `linux-posix`/`linux-hello`/`linux-dynamic`. Ogni
+Audit M12 su main M11 `1479350`, aggiornato a chiusura M13
+(2026-12-25): app di prova `linux-m12` (exit 13) +
+`linux-posix`/`linux-hello`/`linux-dynamic` + app musl nominate
+(statiche exit 31-37, dinamiche 41-45, vedi
+LINUX_APPLICATION_MATRIX.md). Ogni
 syscall con fd da utente valida l'fd 64-bit completo prima di
 indicizzare la tabella: fd ostile `2^32+fd_valido` = EBADF su
 tutte (provato), mai troncamento.
@@ -22,9 +24,9 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 | 6 | lstat | IMPLEMENTATA+TESTATA | =stat (niente symlink in TushiFS) | ENOENT | linux-m12 |
 | 7 | poll | IMPLEMENTATA+TESTATA | POLLIN/OUT/HUP/ERR/NVAL | EFAULT EINTR EINVAL | linux-posix |
 | 8 | lseek | IMPLEMENTATA+TESTATA | pipe/console ESPIPE | EBADF EINVAL ESPIPE | linux-posix |
-| 9 | mmap | IMPLEMENTATA+TESTATA | anon+file MAP_PRIVATE (copia); SHARED/FIXED ENOSYS | EINVAL ENOMEM EBADF | linux-posix/hello |
+| 9 | mmap | IMPLEMENTATA+TESTATA | anon+file MAP_PRIVATE (copia); MAP_FIXED/NOREPLACE in arena+finestra brk (M13, segmenti ld-musl); SHARED ENOSYS dichiarato; hint ignorato; flag ignoti EINVAL | EINVAL ENOMEM EBADF EEXIST ENOSYS | musl-dyn-*/musl-syscall/linux-posix |
 | 10 | mprotect | IMPLEMENTATA+TESTATA | incl PROT_NONE; W+X EINVAL | EINVAL ENOMEM | linux-posix |
-| 11 | munmap | IMPLEMENTATA+TESTATA | solo arena mmap; parziale ok | EINVAL | linux-posix |
+| 11 | munmap | IMPLEMENTATA+TESTATA | arena mmap + finestra brk; parziale ok | EINVAL | musl-*/linux-posix |
 | 12 | brk | IMPLEMENTATA+TESTATA | fallimento ritorna break vecchio | - | linux-hello |
 | 13 | rt_sigaction | IMPLEMENTATA+TESTATA | handler/mask/restorer; KILL/STOP EINVAL | EINVAL EFAULT | linux-posix |
 | 14 | rt_sigprocmask | IMPLEMENTATA+TESTATA | BLOCK/UNBLOCK/SETMASK | EINVAL EFAULT | linux-posix |
@@ -32,23 +34,23 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 | 16 | ioctl | IMPLEMENTATA+TESTATA | TIOCGWINSZ console, FIONREAD; resto ENOTTY | EBADF ENOTTY EFAULT | linux-posix |
 | 17 | pread64 | IMPLEMENTATA+TESTATA | offset non si muove; write-only EBADF; fd invalido EBADF, pipe/console ESPIPE; buffer su stack kernel | EBADF ESPIPE EFAULT | linux-m12/linux-posix |
 | 18 | pwrite64 | IMPLEMENTATA+TESTATA | offset NON si muove (fix M11); buffer su stack kernel | EBADF ESPIPE EFAULT | linux-m12 |
-| 19 | readv | IMPLEMENTATA NON TESTATA | max 64 iov | EFAULT EBADF | - |
-| 20 | writev | IMPLEMENTATA NON TESTATA | max 64 iov | EFAULT EBADF | - |
+| 19 | readv | IMPLEMENTATA+TESTATA | max 64 iov | EFAULT EBADF | musl stdio |
+| 20 | writev | IMPLEMENTATA+TESTATA | max 64 iov | EFAULT EBADF | musl stdio |
 | 21 | access | IMPLEMENTATA+TESTATA | perm uid/gid reali, cwd | ENOENT EACCES | linux-m12 |
 | 22 | pipe | IMPLEMENTATA+TESTATA |  | ENOMEM | linux-posix |
 | 24 | sched_yield | IMPLEMENTATA NON TESTATA |  | - | - |
 | 25 | mremap | IMPLEMENTATA+TESTATA | arena: shrink in place, grow MAYMOVE+copy, bounce su stack kernel | EINVAL ENOMEM EFAULT | linux-m12 |
-| 28 | madvise | IMPLEMENTATA+TESTATA | DONTNEED azzera arena anonima; advisory no-op su range validato (addr allineato, len>=0, range utente); resto EINVAL | EINVAL ENOMEM | linux-m12 |
+| 28 | madvise | IMPLEMENTATA+TESTATA | DONTNEED/FREE azzerano arena anonima (M13); advisory noti 0-4,10-25 no-op su range validato; REMOVE ENOSYS; ignoti EINVAL | EINVAL ENOMEM ENOSYS | musl-syscall/linux-m12 |
 | 32 | dup | IMPLEMENTATA+TESTATA |  | EBADF | linux-posix |
 | 33 | dup2 | IMPLEMENTATA+TESTATA |  | EBADF EINVAL | linux-posix |
 | 34 | pause | IMPLEMENTATA+TESTATA | EINTR | EINTR | linux-posix |
-| 35 | nanosleep | IMPLEMENTATA+TESTATA | EINTR + rem | EINVAL EFAULT EINTR | linux-posix |
+| 35 | nanosleep | IMPLEMENTATA+TESTATA | EINTR + rem | EINVAL EFAULT EINTR | musl-time-signal/linux-posix |
 | 39 | getpid | IMPLEMENTATA+TESTATA | =tgid |  | linux-posix |
 | 41 | socket | NON IMPLEMENTATA ENOSYS | ENOSYS provato | ENOSYS | linux-posix |
-| 56 | clone | IMPLEMENTATA+TESTATA | thread VM|FS|SIGHAND|THREAD|SETTLS|*SETTID|CLEARTID; senza VM+stack=fork; FILES/altri ENOSYS; durante exec del processo EAGAIN (gate) | EINVAL ENOSYS ENOMEM EAGAIN | linux-posix/linux-m12 |
+| 56 | clone | IMPLEMENTATA+TESTATA | thread VM|FS|FILES(condivisa M13)|SIGHAND|THREAD|SYSVSEM|SETTLS|*SETTID|CLEARTID|DETACHED; fork con stack e shape posix_spawn VM|VFORK=fork eager dichiarato; VM senza VFORK/THREAD ENOSYS; durante exec EAGAIN (gate) | EINVAL ENOSYS ENOMEM EAGAIN | musl-pthread/musl-proc/linux-m12 |
 | 57 | fork | IMPLEMENTATA+TESTATA | eager copy, fd offset condiviso, pending non ereditati; fb/shm ENOSYS; durante exec EAGAIN (gate) | ENOMEM ENOSYS EAGAIN | linux-posix/linux-m12 |
 | 58 | vfork | IMPLEMENTATA+TESTATA | =fork, padre non sospeso (dichiarato) | ENOMEM EAGAIN | linux-m12 |
-| 59 | execve | IMPLEMENTATA+TESTATA | replace-image, rollback totale pre-load, argv/envp/auxv, PT_INTERP ld-tushi, CLOEXEC, handler reset/IGN, caps azzerate al commit, de-exec con re-scan SIGKILL senza timeout, gate clone/fork EAGAIN; non-leader/fb/shm ENOSYS | ENOENT ENOEXEC EACCES EFAULT EAGAIN | linux-m12 |
+| 59 | execve | IMPLEMENTATA+TESTATA | replace-image, rollback totale pre-load, argv/envp/auxv completa, PT_INTERP generalizzato VFS (ld-tushi/ld-musl/qualsiasi, negativi ENOENT/ENOEXEC/EACCES provati M13), static-PIE ET_DYN, CLOEXEC, handler reset/IGN, caps azzerate al commit, de-exec con re-scan SIGKILL senza timeout, gate clone/fork EAGAIN; non-leader/fb/shm ENOSYS | ENOENT ENOEXEC EACCES EFAULT EAGAIN | musl-proc/linux-m12 |
 | 60 | exit | IMPLEMENTATA+TESTATA | solo thread |  | linux-posix |
 | 61 | wait4 | IMPLEMENTATA+TESTATA | WNOHANG; rusage azzerata; pid<=0 ENOSYS; pid ostile ECHILD; EFAULT su status non perde il figlio (claim) | ECHILD EINVAL EFAULT | linux-posix/linux-m12 |
 | 62 | kill | IMPLEMENTATA+TESTATA | perm uid; pid<=0 ENOSYS (niente pgrp) | ESRCH EPERM EINVAL | linux-posix |
@@ -79,13 +81,13 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 | 158 | arch_prctl | IMPLEMENTATA+TESTATA | SET/GET_FS, SET/GET_GS | EINVAL EFAULT | linux-m12/linux-posix |
 | 186 | gettid | IMPLEMENTATA+TESTATA |  | - | linux-posix |
 | 200 | tkill | IMPLEMENTATA NON TESTATA |  | ESRCH EPERM | - |
-| 202 | futex | IMPLEMENTATA+TESTATA | WAIT/WAKE(+BITSET) privati (proc,addr), timeout, EINTR | EAGAIN ETIMEDOUT EFAULT | linux-posix |
+| 202 | futex | IMPLEMENTATA+TESTATA | WAIT/WAKE(+BITSET) privati (proc,addr), timeout, EINTR; REQUEUE/PI ENOSYS | EAGAIN ETIMEDOUT EFAULT ENOSYS | musl-pthread/linux-posix |
 | 217 | getdents64 | IMPLEMENTATA+TESTATA | max 64 entry/dir dichiarato | EBADF ENOTDIR EINVAL | linux-posix |
 | 218 | set_tid_address | IMPLEMENTATA+TESTATA | ritorna tid, clear on exit |  | linux-m12 |
-| 228 | clock_gettime | IMPLEMENTATA+TESTATA | REALTIME RTC, MONOTONIC tick | EINVAL EFAULT | linux-posix |
-| 230 | clock_nanosleep | IMPLEMENTATA NON TESTATA | solo relativo; ABSTIME ENOSYS | EINVAL ENOSYS | - |
+| 228 | clock_gettime | IMPLEMENTATA+TESTATA | REALTIME RTC, MONOTONIC/RAW/COARSE tick, PROCESS/THREAD CPU-time da accounting PIT | EINVAL EFAULT | musl-time-signal/linux-posix |
+| 230 | clock_nanosleep | IMPLEMENTATA+TESTATA | relativo + TIMER_ABSTIME (mono/realtime), EINTR | EINVAL EFAULT EINTR | musl-time-signal |
 | 231 | exit_group | IMPLEMENTATA+TESTATA | tutti i thread |  | linux-posix |
-| 234 | tgkill | IMPLEMENTATA NON TESTATA | verifica tgid | ESRCH EPERM | - |
+| 234 | tgkill | IMPLEMENTATA+TESTATA | verifica tgid | ESRCH EPERM | musl raise/pthread |
 | 247 | waitid | IMPLEMENTATA+TESTATA | P_ALL/P_PID WEXITED|WNOHANG siginfo con si_uid del figlio; EFAULT non perde lo stato; WSTOPPED EINVAL, P_PGID ENOSYS | ECHILD EINVAL EINTR EFAULT | linux-m12 |
 | 257 | openat | IMPLEMENTATA+TESTATA | dirfd reali + AT_FDCWD, mode/umask | EBADF ENOTDIR ENOENT EACCES | linux-m12 |
 | 258 | mkdirat | IMPLEMENTATA+TESTATA | dirfd + mode | EEXIST EBADF | linux-m12 |
@@ -96,10 +98,10 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 | 267 | readlinkat | IMPLEMENTATA+TESTATA | EINVAL se esiste (niente symlink) | ENOENT EINVAL EBADF | linux-m12 |
 | 269 | faccessat | IMPLEMENTATA+TESTATA | dirfd, mode verificato (fix audit) | EACCES ENOENT | linux-m12 |
 | 271 | ppoll | IMPLEMENTATA NON TESTATA | con sigmask | EFAULT EINTR | - |
-| 273 | set_robust_list | IMPLEMENTATA NON TESTATA | no-op dichiarato, lista mai percorsa | - | - |
+| 273 | set_robust_list | IMPLEMENTATA+TESTATA | memorizzata, mai percorsa (owner-death non recuperata, dichiarato); len!=24 EINVAL | EINVAL | musl-syscall/musl-pthread |
 | 292 | dup3 | IMPLEMENTATA+TESTATA | O_CLOEXEC | EINVAL EBADF | linux-posix |
 | 293 | pipe2 | IMPLEMENTATA+TESTATA | NONBLOCK/CLOEXEC | EINVAL | linux-posix |
-| 302 | prlimit64 | IMPLEMENTATA+TESTATA | get limiti reali (NOFILE 32, STACK 32K); set ENOSYS | ESRCH EINVAL ENOSYS | linux-m12 |
+| 302 | prlimit64 | IMPLEMENTATA+TESTATA | get+set veri (M13): NOFILE enforcement EMFILE, AS per-mmap, STACK memorizzato (stack main fisso dichiarato); soft>hard EINVAL, raise hard non-root EPERM, NOFILE hard>32 EINVAL; altri pid ESRCH | ESRCH EINVAL EPERM EFAULT | musl-syscall/linux-m12 |
 | 316 | renameat2 | IMPLEMENTATA+TESTATA | renameat/renameat2 flags 0 (flags != 0 EINVAL dichiarato); replace in-place file/dir vuota, subtree EINVAL | ENOENT EISDIR ENOTDIR ENOTEMPTY EINVAL | linux-m12 |
 | 318 | getrandom | IMPLEMENTATA+TESTATA | NON crittografico dichiarato | EINVAL EFAULT | linux-hello |
 | 332 | statx | IMPLEMENTATA+TESTATA | mask basic senza timestamp (TushiFS non li ha), AT_EMPTY_PATH | ENOENT EINVAL | linux-m12 |
@@ -113,3 +115,14 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 | 116 | setgroups | IMPLEMENTATA NON TESTATA | gruppi supplementari non modellati: ENOSYS se size>0 | EPERM ENOSYS | - |
 | 280/348 | utimensat/futimens | NON IMPLEMENTATA ENOSYS | TushiFS senza timestamp | ENOSYS | - |
 | 439 | faccessat2 | IMPLEMENTATA+TESTATA | come faccessat | EACCES ENOENT EINVAL | linux-m12 |
+| 36/38 | getitimer/setitimer | IMPLEMENTATA+TESTATA | solo ITIMER_REAL; VIRTUAL/PROF EINVAL dichiarato | EINVAL EFAULT | musl-time-signal |
+| 37 | alarm | IMPLEMENTATA+TESTATA | secondi, ritorna precedente | - | musl-time-signal |
+| 96 | gettimeofday | IMPLEMENTATA+TESTATA | realtime RTC+tick, tz UTC dichiarato | EFAULT | musl-time-signal |
+| 97/160 | getrlimit/setrlimit | IMPLEMENTATA+TESTATA | come prlimit64 | EINVAL EPERM EFAULT | musl-syscall |
+| 203/204 | sched_set/getaffinity | IMPLEMENTATA+TESTATA | solo CPU 0 (scheduler SMP parziale dichiarato); mask senza CPU0 EINVAL | EINVAL ESRCH EFAULT | musl-syscall |
+| 229 | clock_getres | IMPLEMENTATA+TESTATA | risoluzione onesta 10 ms | EINVAL EFAULT | musl-time-signal |
+| 274 | get_robust_list | IMPLEMENTATA+TESTATA | head/len memorizzati; altri task ESRCH dichiarato | ESRCH EFAULT | musl-syscall |
+| 309 | getcpu | IMPLEMENTATA+TESTATA | CPU 0 node 0 dichiarato | EFAULT | musl-syscall |
+| 324 | membarrier | IMPLEMENTATA+TESTATA | QUERY ritorna 0 (nessun comando expedited supportato, onesto); resto EINVAL | EINVAL | musl-syscall |
+| 334 | rseq | NON IMPLEMENTATA ENOSYS | musl non lo usa, glibc fallback | ENOSYS | musl-syscall |
+| 435 | clone3 | NON IMPLEMENTATA ENOSYS | caller fallback a clone | ENOSYS | musl-syscall |
