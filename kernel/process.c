@@ -45,6 +45,34 @@ void display_process_exit(process_t *p); /* display.c (M7) */
 static process_t g_procs[TASK_MAX];
 static mutex_t g_exec_mutex; /* serializes scratch + loaders */
 
+/* Exec gate (review H3), atomic under cli on this single CPU:
+ * fork/clone/win-thread creation registers in gate_users for
+ * its whole duration and refuses EAGAIN while an exec is in
+ * flight; execve refuses EAGAIN (before touching anything)
+ * while a creation is in flight. Neither side can therefore
+ * create/copy a thread into an image being replaced, and the
+ * de-exec scan cannot miss a thread created during the load. */
+static int proc_gate_enter(process_t *p)
+{
+    uint64_t fl = hal_read_rflags();
+    hal_cli();
+    int rc = p->exec_busy ? -TUSHI_EAGAIN : 0;
+    if (rc == 0)
+        p->gate_users++;
+    if (fl & (1ULL << 9))
+        hal_sti();
+    return rc;
+}
+static void proc_gate_leave(process_t *p)
+{
+    uint64_t fl = hal_read_rflags();
+    hal_cli();
+    if (p->gate_users > 0)
+        p->gate_users--;
+    if (fl & (1ULL << 9))
+        hal_sti();
+}
+
 static int proc_track(process_t *p, uint64_t pa)
 {
     if (p->frame_count >= PROCESS_MAX_FRAMES)
@@ -1860,9 +1888,21 @@ int process_execve(const char *path, int argc,
     for (int i = 0; i < PROCESS_MAX_SHM; i++)
         if (op->shm_maps[i].va)
             return -TUSHI_ENOSYS; /* shm surfaces: declared */
-    if (op->exec_busy)
-        return -TUSHI_EAGAIN;
-    op->exec_busy = 1;
+    /* Claim the exec gate atomically: EAGAIN here (another
+     * exec, or a fork/clone creation in flight) is the last
+     * failure that leaves every thread alive and the image
+     * intact (review H3). */
+    {
+        uint64_t fl = hal_read_rflags();
+        hal_cli();
+        int busy = op->exec_busy || op->gate_users > 0;
+        if (!busy)
+            op->exec_busy = 1;
+        if (fl & (1ULL << 9))
+            hal_sti();
+        if (busy)
+            return -TUSHI_EAGAIN;
+    }
 
     int err = 0;
     process_t *np = proc_alloc_image(t, &err);
@@ -1875,46 +1915,53 @@ int process_execve(const char *path, int argc,
     int personality = PERSONALITY_NATIVE;
     int rc = load_program_image(np, path, argc, argv, envc, envp, 0,
                                 &personality);
+    /* The argv/envp staging strings are consumed by the loader;
+     * release the staging mutex before de-exec so no sibling (or
+     * other process) can park on it while we wait (review H3).
+     * The unlock is owner-checked, so the caller's final unlock
+     * on the failure path is a no-op. */
+    {
+        void linux_exec_staging_unlock(void); /* syscall.c */
+        linux_exec_staging_unlock();
+    }
     if (rc != 0) {
         t->gs_base = saved_gs;
         proc_free_image(np);
         op->exec_busy = 0;
-        return rc; /* original image fully intact */
+        return rc; /* original image and threads fully intact */
     }
-    /* De-exec: kill the other threads now that the new image is
-     * known good, and wait for them to leave the old address
-     * space. Blocked threads wake with EINTR and die at signal
-     * delivery; the wait is bounded and honest on timeout. */
+    /* De-exec: the new image is known good. SIGKILL every other
+     * thread, re-scanning each tick (a thread that was blocked
+     * in a syscall dies at its return boundary; sleepers wake
+     * with EINTR), reap zombies ourselves (they are not wait4
+     * children), and wait until none remain. There is no
+     * timeout: reporting EAGAIN after killing some threads
+     * would break the rollback contract, and every blocking
+     * path a sibling can be in is EINTR-aware or bounded by a
+     * mutex whose holder is not us (we hold no lock here). */
     if (op->refcount > 1) {
-        for (int i = 0; i < TASK_MAX; i++) {
-            task_t *o = task_by_index(i);
-            if (o && o != t && o->proc == op &&
-                o->state != TASK_ZOMBIE)
-                signal_send(o, 9 /* SIGKILL */);
-        }
         int waited = 0;
-        while (op->refcount > 1 && waited < 500) {
-            /* Reap zombie threads ourselves: they are not wait4
-             * children and idle only reaps orphans, so refcount
-             * would never drop. */
+        while (op->refcount > 1) {
             for (int i = 0; i < TASK_MAX; i++) {
                 task_t *o = task_by_index(i);
-                if (o && o != t && o->proc == op &&
-                    o->state == TASK_ZOMBIE) {
+                if (!o || o == t || o->proc != op)
+                    continue;
+                if (o->state == TASK_ZOMBIE) {
                     int code, sig;
                     task_wait_nohang_ex(o->id, &code, &sig);
+                } else {
+                    signal_send(o, 9 /* SIGKILL */);
+                    if (o->state == TASK_SLEEPING)
+                        o->state = TASK_RUNNABLE;
                 }
             }
             if (op->refcount <= 1)
                 break;
             task_sleep(1);
-            waited++;
-        }
-        if (op->refcount > 1) {
-            t->gs_base = saved_gs;
-            proc_free_image(np);
-            op->exec_busy = 0;
-            return -TUSHI_EAGAIN;
+            if (++waited % 500 == 0)
+                klog(LOG_WARN, "proc",
+                     "execve de-exec waiting %u ticks refcount=%u",
+                     (uint64_t)waited, (uint64_t)op->refcount);
         }
     }
     /* Commit. Signal dispositions: caught -> SIG_DFL, SIG_IGN
@@ -1939,6 +1986,9 @@ int process_execve(const char *path, int argc,
     t->fs_base = 0;
     if (personality != PERSONALITY_WINDOWS)
         t->gs_base = 0; /* PE loader already set the new TEB */
+    t->caps = 0; /* spawn grants never survive exec (review M1);
+                    uid 0 keeps implicit root caps, so
+                    NO_NEW_PRIVS is always respected */
     t->clear_tid_addr = 0;
     t->resume.valid = 0;
     t->exit_signal = 0;
@@ -1946,6 +1996,7 @@ int process_execve(const char *path, int argc,
     t->in_kernel = 0; /* dispatch never returns to clear it */
     {
         const char *base = path_basename(path);
+        memset(t->name, 0, sizeof(t->name));
         int i = 0;
         for (; i < TASK_NAME_MAX - 1 && base[i]; i++)
             t->name[i] = base[i];
@@ -1957,10 +2008,6 @@ int process_execve(const char *path, int argc,
     klog(LOG_INFO, "proc", "execve %s pid=%u pers=%u entry=%x",
          t->name, (uint64_t)t->id, (uint64_t)personality,
          np->entry);
-    {
-        void linux_exec_staging_unlock(void); /* syscall.c */
-        linux_exec_staging_unlock();
-    }
     process_enter_current();
 }
 
@@ -2379,12 +2426,16 @@ int process_fork(syscall_frame_t *frame)
     for (int i = 0; i < PROCESS_MAX_SHM; i++)
         if (pp->shm_maps[i].va)
             return -TUSHI_ENOSYS; /* shm surfaces are not inherited */
+    if (proc_gate_enter(pp) != 0)
+        return -TUSHI_EAGAIN; /* exec in flight (review H3) */
     int err = 0;
     process_t *child = proc_begin_stack(parent->name, parent->uid,
                                         parent->gid, parent->caps,
                                         parent->id, &err, 0);
-    if (!child)
+    if (!child) {
+        proc_gate_leave(pp);
         return err;
+    }
     task_t *ct = child->task;
     ct->personality = parent->personality;
     ct->fs_base = parent->fs_base;
@@ -2409,10 +2460,15 @@ int process_fork(syscall_frame_t *frame)
     memcpy(child->win_modules, pp->win_modules, sizeof(pp->win_modules));
     fd_table_copy(ct, parent);
     int rc = fork_copy_level(child, pp->pml4_phys, 4, 0);
-    if (rc != 0)
-        return proc_fail(child, rc);
+    if (rc != 0) {
+        rc = proc_fail(child, rc);
+        proc_gate_leave(pp);
+        return rc;
+    }
     frame_from_syscall(&ct->resume, frame, 0);
-    return proc_start(child);
+    rc = proc_start(child);
+    proc_gate_leave(pp);
+    return rc;
 }
 
 static task_t *thread_task_alloc(task_t *parent, process_t *p)
@@ -2450,9 +2506,13 @@ int process_clone_thread(syscall_frame_t *frame, uint64_t child_stack,
     if (!parent->is_user || !child_stack)
         return -TUSHI_EINVAL;
     process_t *p = parent->proc;
+    if (proc_gate_enter(p) != 0)
+        return -TUSHI_EAGAIN; /* exec in flight (review H3) */
     task_t *t = thread_task_alloc(parent, p);
-    if (!t)
+    if (!t) {
+        proc_gate_leave(p);
         return -TUSHI_ENOMEM;
+    }
     t->fs_base = tls_fs;
     t->gs_base = parent->gs_base;
     t->clear_tid_addr = clear_tid_addr;
@@ -2461,6 +2521,7 @@ int process_clone_thread(syscall_frame_t *frame, uint64_t child_stack,
     task_start(t);
     klog(LOG_INFO, "proc", "clone thread pid=%u tgid=%u",
          (uint64_t)t->id, (uint64_t)t->tgid);
+    proc_gate_leave(p);
     return t->id;
 }
 
@@ -2471,18 +2532,21 @@ int process_win_thread(uint64_t entry, uint64_t start, uint64_t param,
     if (!parent->is_user || parent->personality != PERSONALITY_WINDOWS)
         return -TUSHI_EPERM;
     process_t *p = parent->proc;
+    if (proc_gate_enter(p) != 0)
+        return -TUSHI_EAGAIN; /* exec in flight (review H3) */
+    int gate_rc = 0;
     /* Stack + TEB in the shared address space (mmap bump). */
     int64_t stack = process_mmap(64 * 1024,
                                  TUSHI_PROT_READ | TUSHI_PROT_WRITE);
     if (stack < 0)
-        return (int)stack;
+        { gate_rc = (int)stack; goto gate_out; }
     int64_t teb = process_mmap(2 * PAGE,
                                TUSHI_PROT_READ | TUSHI_PROT_WRITE);
     if (teb < 0)
-        return (int)teb;
+        { gate_rc = (int)teb; goto gate_out; }
     task_t *t = thread_task_alloc(parent, p);
     if (!t)
-        return -TUSHI_ENOMEM;
+        { gate_rc = -TUSHI_ENOMEM; goto gate_out; }
     uint8_t teb_buf[0x100];
     memset(teb_buf, 0, sizeof(teb_buf));
     uint64_t stack_base = (uint64_t)stack + 64 * 1024;
@@ -2499,7 +2563,7 @@ int process_win_thread(uint64_t entry, uint64_t start, uint64_t param,
     memcpy(teb_buf + 0x48, &utid, 8);
     memcpy(teb_buf + 0x60, &p->peb, 8);
     if (proc_write_bytes(p, (uint64_t)teb, teb_buf, sizeof(teb_buf)) != 0)
-        return -TUSHI_EIO;
+        { gate_rc = -TUSHI_EIO; goto gate_out; }
     /* Per-thread TLS: own slot array in the second TEB page,
      * allocation bitmap copied from the leader, and a fresh
      * copy of every module's implicit TLS template. Explicit
@@ -2520,7 +2584,7 @@ int process_win_thread(uint64_t entry, uint64_t start, uint64_t param,
                                      TUSHI_PROT_READ |
                                      TUSHI_PROT_WRITE);
         if (block < 0)
-            return (int)block;
+            { gate_rc = (int)block; goto gate_out; }
         if (m->tls_template_size) {
             uint8_t tmp[4096]; /* stack: CreateThread has no
                                   lock serialising callers */
@@ -2533,7 +2597,7 @@ int process_win_thread(uint64_t entry, uint64_t start, uint64_t param,
                                     chunk) != 0 ||
                     proc_write_bytes(p, (uint64_t)block + done, tmp,
                                      chunk) != 0)
-                    return -TUSHI_EIO;
+                    { gate_rc = -TUSHI_EIO; goto gate_out; }
                 done += chunk;
             }
         }
@@ -2559,7 +2623,9 @@ int process_win_thread(uint64_t entry, uint64_t start, uint64_t param,
     t->resume.valid = 1;
     task_start(t);
     *tid_out = t->id;
-    return 0;
+gate_out:
+    proc_gate_leave(p);
+    return gate_rc;
 }
 
 int process_mprotect(uint64_t addr, uint64_t len, uint64_t prot)

@@ -9,7 +9,8 @@
  * (uid 1000 + CAP_DISPLAY) spawning an app must not hand the app
  * the framebuffer. Dropping uid from root to non-root clears the
  * mask and is irreversible (setuid/setgid are root-only).
- */
+ * Execve clears the mask too (process_execve commit): a spawn
+ * grant never survives into a different program image. */
 #ifndef TUSHI_KERNEL_CRED_H
 #define TUSHI_KERNEL_CRED_H
 

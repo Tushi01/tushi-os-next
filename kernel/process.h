@@ -79,7 +79,12 @@ typedef struct process {
      * space are freed only when it reaches 0. */
     int refcount;
     int leader_pid;
-    int exec_busy; /* an execve load is in flight (M12) */
+    int exec_busy; /* an execve load/de-exec is in flight (M12) */
+    int gate_users; /* fork/clone/win-thread creations in flight:
+                       execve refuses EAGAIN while > 0 and they
+                       refuse EAGAIN while exec_busy, so a thread
+                       can never be created into (or copy) an
+                       image being replaced (review H3) */
     sigaction_t sigactions[PROCESS_MAX_SIGNALS];
     uint64_t sig_restorer_va; /* kernel-provided rt_sigreturn stub */
     win_module_t win_modules[PROCESS_MAX_WIN_MODULES];
@@ -114,14 +119,23 @@ int process_spawn(const spawn_opts_t *opts);
 /* Replace the calling task's image (Linux execve, M12). path,
  * argv and envp are kernel copies, path absolute normalized.
  * On success never returns (enters ring 3 in the new image,
- * same pid/tgid, fds minus FD_CLOEXEC, cwd/umask/uid/gid/caps
- * and blocked/pending signals preserved, caught handlers reset
- * to SIG_DFL, SIG_IGN kept). On failure returns negative
- * TUSHI_E* with the original image fully intact. Other threads
- * are killed after a successful load (de-exec); exec from a
- * non-leader thread and exec with fb/shm mappings are honest
- * ENOSYS. No setuid bit exists in TushiFS perms, so no
- * privilege escalation is possible through exec. */
+ * same pid/tgid, fds minus FD_CLOEXEC, cwd/umask/uid/gid and
+ * blocked/pending signals preserved, caught handlers reset
+ * to SIG_DFL, SIG_IGN kept). Capabilities are CLEARED at
+ * commit (review M1: caps are spawn grants, never carried
+ * across exec; uid 0 keeps its implicit root caps, and
+ * PR_SET_NO_NEW_PRIVS is therefore always respected). On
+ * failure returns negative TUSHI_E* with the original image
+ * and every thread fully intact: the only EAGAIN paths are
+ * before the load (another exec, or a fork/clone creation in
+ * flight). After a successful load, sibling threads are
+ * SIGKILLed (re-scanned every tick) and de-exec waits until
+ * they have all exited -- no timeout that could report
+ * failure after killing some of them. Clone/fork during the
+ * exec get EAGAIN. Exec from a non-leader thread and exec
+ * with fb/shm mappings are honest ENOSYS. No setuid bit
+ * exists in TushiFS perms, so no privilege escalation is
+ * possible through exec. */
 int process_execve(const char *path, int argc,
                    const char *const *argv, int envc,
                    const char *const *envp);

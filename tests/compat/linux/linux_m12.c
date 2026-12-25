@@ -153,6 +153,74 @@ static long sleeper_fn(void *arg)
     return 0;
 }
 
+/* Review H3: a non-leader thread looping execve must get
+ * ENOSYS immediately (never park on the staging mutex), and a
+ * thread hammering clone must get EAGAIN while the leader's
+ * exec is in flight, never create a thread into the image
+ * being replaced. */
+static volatile int g_exec_loop_bad, g_clone_eagain, g_clone_ok;
+static long exec_loop_fn(void *arg)
+{
+    (void)arg;
+    char *argv[] = {(char *)"linux-m12",
+                    (char *)"exec-loop-target", 0};
+    char *envp[] = {0};
+    for (;;) {
+        long r = S6(LX_SYS_EXECVE, (long)"/bin/linux-m12",
+                    (long)argv, (long)envp, 0, 0, 0);
+        if (r != -LX_ENOSYS)
+            g_exec_loop_bad = 1;
+        S(24, 0, 0, 0); /* sched_yield */
+    }
+    return 0;
+}
+static long exit_fn(void *arg) { (void)arg; return 0; }
+static long clone_hammer_fn(void *arg)
+{
+    (void)arg;
+    void *stack = (void *)lx_mmap(0, 65536,
+                                  LX_PROT_READ | LX_PROT_WRITE,
+                                  LX_MAP_PRIVATE |
+                                      LX_MAP_ANONYMOUS,
+                                  -1, 0);
+    if ((long)stack <= 0)
+        return 1;
+    for (;;) {
+        int ptid = 0, ctid = 0;
+        long tid = m12_clone_thread((void *)exit_fn, 0,
+                                    (char *)stack + 65536,
+                                    THREAD_FLAGS, &ptid, &ctid, 0);
+        if (tid > 0) {
+            g_clone_ok++;
+            int spins = 0;
+            while (ctid != 0 && spins < 500) {
+                struct lx_timespec to = {0, 10 * 1000 * 1000};
+                S6(LX_SYS_FUTEX, (long)&ctid,
+                   LX_FUTEX_WAIT | LX_FUTEX_PRIVATE, ctid,
+                   (long)&to, 0, 0);
+                spins++;
+            }
+        } else if (tid == -LX_EAGAIN) {
+            g_clone_eagain++;
+            S(24, 0, 0, 0);
+        } else {
+            S(24, 0, 0, 0);
+        }
+    }
+    return 0;
+}
+static volatile int g_alive_counter;
+static long alive_fn(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        struct lx_timespec ts = {0, 10 * 1000 * 1000};
+        S(LX_SYS_NANOSLEEP, (long)&ts, 0, 0);
+        g_alive_counter++;
+    }
+    return 0;
+}
+
 static int exec_target(int argc, char **argv, char **envp)
 {
     /* argv: prog exec-target <keepfd> <cloexecfd> */
@@ -199,6 +267,26 @@ int m12_main(long *sp)
     if (argc >= 2 && seq(argv[1], "exec-thread-target")) {
         put("M12-EXEC-THREAD-OK\n");
         return 44;
+    }
+    if (argc >= 2 && seq(argv[1], "exec-loop-target"))
+        return 46; /* a non-leader exec succeeded: H3 regression */
+    if (argc >= 2 && seq(argv[1], "nnp-target")) {
+        /* NO_NEW_PRIVS survives exec and reads back true */
+        if (S(LX_SYS_PRCTL, 39, 0, 0) != 1)
+            return 48;
+        put("M12-NNP-OK\n");
+        return 45;
+    }
+    if (argc >= 2 && seq(argv[1], "caps-exec")) {
+        /* Spawned by the kernel self-test with uid 1000 + ALL
+         * caps: exec must clear them, so native permtest (caps
+         * == 0, disk/fb/net denied) passes in the new image. */
+        S(LX_SYS_PRCTL, 38, 1, 0); /* NO_NEW_PRIVS */
+        char *pargv[] = {(char *)"permtest", 0};
+        char *penvp[] = {0};
+        S6(LX_SYS_EXECVE, (long)"/bin/permtest", (long)pargv,
+           (long)penvp, 0, 0, 0);
+        return 3; /* exec returned */
     }
     long pid = lx_getpid();
     CHECK(pid > 0, 1);
@@ -302,6 +390,119 @@ int m12_main(long *sp)
     }
     CHECK(wait_code(child) == 44, 17);
     put("M12-EXEC-DEEXEC-OK\n");
+
+    /* De-exec vs sleeper + execve-loop thread + clone hammer:
+     * the leader exec must still succeed (44), never EAGAIN
+     * after killing some threads, never let the loop thread
+     * exec (46) or a cloned thread escape into the old image. */
+    child = S(LX_SYS_FORK, 0, 0, 0);
+    CHECK(child >= 0, 380);
+    if (child == 0) {
+        void *stacks[3];
+        long (*fns[3])(void *) = {sleeper_fn, exec_loop_fn,
+                                  clone_hammer_fn};
+        for (int i = 0; i < 3; i++) {
+            stacks[i] = (void *)lx_mmap(
+                0, 65536, LX_PROT_READ | LX_PROT_WRITE,
+                LX_MAP_PRIVATE | LX_MAP_ANONYMOUS, -1, 0);
+            int ptid = 0, ctid = 0;
+            long tid = m12_clone_thread(
+                (void *)fns[i], 0, (char *)stacks[i] + 65536,
+                THREAD_FLAGS, &ptid, &ctid, 0);
+            if (tid <= 0)
+                lx_exit_group(4);
+        }
+        struct lx_timespec ts = {0, 100 * 1000 * 1000};
+        S(LX_SYS_NANOSLEEP, (long)&ts, 0, 0);
+        if (g_exec_loop_bad)
+            lx_exit_group(8);
+        char *targv[] = {(char *)"linux-m12",
+                         (char *)"exec-thread-target", 0};
+        char *tenv[] = {0};
+        S6(LX_SYS_EXECVE, (long)"/bin/linux-m12", (long)targv,
+           (long)tenv, 0, 0, 0);
+        lx_exit_group(5); /* exec returned: de-exec failed */
+    }
+    CHECK(wait_code(child) == 44, 381);
+    put("M12-DEEXEC-HOSTILE-OK\n");
+
+    /* Failed exec rollback: fd offset, handler, cwd, umask and
+     * a live sibling thread all intact afterwards. */
+    child = S(LX_SYS_FORK, 0, 0, 0);
+    CHECK(child >= 0, 382);
+    if (child == 0) {
+        void *stack = (void *)lx_mmap(0, 65536,
+                                      LX_PROT_READ | LX_PROT_WRITE,
+                                      LX_MAP_PRIVATE |
+                                          LX_MAP_ANONYMOUS,
+                                      -1, 0);
+        int ptid = 0, ctid = 0;
+        if (m12_clone_thread((void *)alive_fn, 0,
+                             (char *)stack + 65536, THREAD_FLAGS,
+                             &ptid, &ctid, 0) <= 0)
+            lx_exit_group(4);
+        long rfd = lx_openat(LX_AT_FDCWD, "/etc/motd",
+                             LX_O_RDONLY, 0);
+        char rb[4];
+        if (rfd < 0 || lx_read(rfd, rb, 4) != 4)
+            lx_exit_group(6);
+        install(LX_SIGUSR1, (void *)h_usr1);
+        if (S(LX_SYS_CHDIR, (long)"/home", 0, 0) != 0)
+            lx_exit_group(7);
+        S(LX_SYS_UMASK, 027, 0, 0);
+        char *bargv[] = {(char *)"x", 0};
+        char *benvp[] = {0};
+        if (S6(LX_SYS_EXECVE, (long)"/bin/non-esiste",
+               (long)bargv, (long)benvp, 0, 0, 0) != -LX_ENOENT)
+            lx_exit_group(9);
+        if (S6(LX_SYS_EXECVE, (long)"/home/badexec", (long)bargv,
+               (long)benvp, 0, 0, 0) != -LX_ENOEXEC)
+            lx_exit_group(10);
+        if (S6(LX_SYS_LSEEK, rfd, 0, LX_SEEK_CUR, 0, 0, 0) != 4)
+            lx_exit_group(11); /* fd offset intact */
+        struct lx_sigaction old;
+        for (int i = 0; i < (int)sizeof(old); i++)
+            ((char *)&old)[i] = 0;
+        if (S6(LX_SYS_RT_SIGACTION, LX_SIGUSR1, 0, (long)&old, 8,
+               0, 0) != 0 ||
+            old.handler != (void *)h_usr1)
+            lx_exit_group(12); /* handler intact */
+        char rcwd[128];
+        if (S(LX_SYS_GETCWD, (long)rcwd, sizeof(rcwd), 0) <= 0 ||
+            !seq(rcwd, "/home"))
+            lx_exit_group(13); /* cwd intact */
+        if (S(LX_SYS_UMASK, 027, 0, 0) != 027)
+            lx_exit_group(14); /* umask intact */
+        int before = g_alive_counter;
+        struct lx_timespec ts = {0, 100 * 1000 * 1000};
+        S(LX_SYS_NANOSLEEP, (long)&ts, 0, 0);
+        if (g_alive_counter <= before)
+            lx_exit_group(15); /* sibling thread still alive */
+        lx_exit_group(47);
+    }
+    CHECK(wait_code(child) == 47, 383);
+    put("M12-EXEC-ROLLBACK-INTACT-OK\n");
+
+    /* NO_NEW_PRIVS: real SET/GET, irreversible, survives exec */
+    child = S(LX_SYS_FORK, 0, 0, 0);
+    CHECK(child >= 0, 384);
+    if (child == 0) {
+        if (S(LX_SYS_PRCTL, 39, 0, 0) != 0)
+            lx_exit_group(6);
+        if (S(LX_SYS_PRCTL, 38, 1, 0) != 0)
+            lx_exit_group(7);
+        if (S(LX_SYS_PRCTL, 39, 0, 0) != 1)
+            lx_exit_group(8);
+        if (S(LX_SYS_PRCTL, 38, 0, 0) != -LX_EINVAL)
+            lx_exit_group(9); /* cannot unset */
+        char *nargv[] = {(char *)"linux-m12",
+                         (char *)"nnp-target", 0};
+        char *nenvp[] = {0};
+        S6(LX_SYS_EXECVE, (long)"/bin/linux-m12", (long)nargv,
+           (long)nenvp, 0, 0, 0);
+        lx_exit_group(3);
+    }
+    CHECK(wait_code(child) == 45, 385);
 
     /* ---------- cwd / dirfd / FS ------------------------------ */
     CHECK(S(LX_SYS_UMASK, 022, 0, 0) >= 0, 20);

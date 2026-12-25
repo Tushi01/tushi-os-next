@@ -273,6 +273,8 @@ static int64_t sys_spawn_ex(uint64_t user_path, uint64_t user_blob,
     }
     if (!cred_spawn_allowed(&parent, &child))
         return -TUSHI_EPERM;
+    if (t->no_new_privs && child.caps != 0)
+        return -TUSHI_EPERM; /* NO_NEW_PRIVS: no cap grants */
     spawn_opts_t opts;
     memset(&opts, 0, sizeof(opts));
     opts.path = path;
@@ -756,7 +758,11 @@ static mutex_t g_linux_exec_mutex; /* zero-init = mutex_init */
  * never returns to unlock here. */
 void linux_exec_staging_unlock(void)
 {
-    mutex_unlock(&g_linux_exec_mutex);
+    /* Owner-checked: process_execve releases staging before
+     * de-exec, and the linux_execve failure path unlocks again;
+     * the second call must be a no-op, not unlock a new owner. */
+    if (g_linux_exec_mutex.owner == task_current())
+        mutex_unlock(&g_linux_exec_mutex);
 }
 
 static int linux_copy_strvec(uint64_t user_vec, char *buf, int *off,
@@ -800,6 +806,13 @@ static int linux_copy_strvec(uint64_t user_vec, char *buf, int *off,
 static int64_t linux_execve(task_t *t, uint64_t user_path,
                             uint64_t user_argv, uint64_t user_envp)
 {
+    /* Non-leader check BEFORE the staging mutex (review H3): a
+     * sibling thread looping execve must get ENOSYS immediately,
+     * never park BLOCKED on the mutex the leader holds through
+     * de-exec, where SIGKILL is deferred and de-exec times out
+     * after killing the other threads. */
+    if (t->is_thread || t->tgid != t->id)
+        return -L_ENOSYS;
     char path[128];
     int rc = linux_resolve(t, -100, user_path, path);
     if (rc == -2)
@@ -925,7 +938,10 @@ static int64_t linux_prctl(task_t *t, uint64_t option, uint64_t a2)
             return -L_EINVAL;
         t->dumpable = (int)a2;
         return 0;
-    case 38: /* PR_SET_NO_NEW_PRIVS */
+    case 38: /* PR_SET_NO_NEW_PRIVS: execve clears caps and no
+                setuid bit exists, so no new privileges can be
+                gained across exec; spawn_ex cap grants are
+                refused too. Irreversible, as Linux. */
         if (a2 != 1)
             return -L_EINVAL;
         t->no_new_privs = 1;
