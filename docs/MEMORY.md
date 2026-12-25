@@ -12,7 +12,7 @@ con page table proprie higher-half.
 | (userspace, da M3) | `0x0000000000000000` | fino a `0x00007FFFFFFFFFFF` | — (non mappato in M2) |
 | Direct map RAM fisica | `0xFFFF800000000000` | tutta la RAM, pagine 2 MiB | RW+NX |
 | Framebuffer GOP | `0xFFFF900000000000` | pagine 2 MiB, PAT write-combining | RW+NX |
-| Heap kernel | `0xFFFFA00000000000` | pagine 4 KiB on-demand | RW+NX |
+| Heap kernel | `0xFFFFA00000000000` | arena fissa 1 MiB, pagine 4 KiB | RW+NX |
 | Stack kernel + IST | VA dedicati | pagine 4 KiB + guard page sotto | RW+NX |
 | Kernel text | `0xFFFFFFFF80000000` in su | per segmento | RX |
 | Kernel rodata | (segue text) | per segmento | R+NX |
@@ -66,7 +66,10 @@ Regole generali:
 - Stack kernel e stack IST a VA dedicati, ciascuno con guard page
   non mappata immediatamente sotto: overflow = page fault
   diagnosticabile (docs/INTERRUPTS.md).
-- `unmap` rimuove la mappatura e invalida la TLB con `invlpg`
+- `vmm_unmap` rimuove la mappatura dalla tabella; l'invalidazione
+  TLB (`invlpg`) e' obbligo del chiamante, come dichiarato in
+  `mm/vmm.h` — rimappare la stessa VA senza `invlpg` usa la
+  traduzione stantia.
   sull'indirizzo interessato.
 - Limite dichiarato: le tabelle intermedie (PDPT/PD/PT) allocate per
   una mappatura **non vengono liberate** all'unmap in M2. Con le
@@ -76,17 +79,16 @@ Regole generali:
 
 ## Heap kernel
 
-- `kmalloc`/`kfree` sopra un'arena nella finestra heap
-  (`0xFFFFA00000000000`): l'arena cresce mappando pagine 4 KiB
-  on-demand dal PMM quando la free-list non basta.
+- `kmalloc`/`kfree` sopra un'arena fissa da 1 MiB nella finestra
+  heap (`0xFFFFA00000000000`), pre-mappata a pagine 4 KiB in M2:
+  oltre l'arena `kmalloc` ritorna NULL (crescita dinamica: M3).
 - Free-list con coalescing: blocchi liberi adiacenti vengono fusi,
   per limitare la frammentazione esterna.
 - Allineamento: le allocazioni rispettano l'allineamento richiesto
   dal tipo (almeno quello dei puntatori; richieste maggiori vanno
   onorate esplicitamente, non approssimate).
-- Statistiche esposte per logging/diagnostica: byte allocati,
-  liberi, dimensione arena, picco — i numeri veri stanno nei log di
-  boot, non in questo documento.
+- Statistiche loggate al boot: byte usati/liberi, blocco libero
+  piu' grande, conteggi alloc/free (niente picco in M2).
 - Pagine heap RW+NX, come tutto cio' che non e' text.
 
 ## Limiti onesti (M2)

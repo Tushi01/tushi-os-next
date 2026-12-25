@@ -33,7 +33,10 @@ extern "C" {
 #define PMM_FRAME_SIZE 4096ULL
 
 typedef struct {
-    uint8_t *bitmap;
+    uint8_t *bitmap;       /* used bits, first half of the bitmap area */
+    uint8_t *usable_bitmap; /* usable bits, second half (review M4:
+                             * distinguishes reserved from allocated so
+                             * pmm_free_frame can reject reserved frames) */
     uint64_t bitmap_bytes;
     uint64_t max_phys;
     uint64_t total_frames;
@@ -42,7 +45,8 @@ typedef struct {
     uint64_t alloc_hint; /* frame index where the next search starts */
 } pmm_t;
 
-/* Bytes of bitmap needed to track all frames below max_phys.
+/* Bytes of bitmap needed to track all frames below max_phys (two
+ * bitmaps: used + usable).
  * max_phys is an exclusive upper bound; a trailing partial frame is
  * tracked (and stays used unless a free region fully contains it). */
 uint64_t pmm_bitmap_bytes_needed(uint64_t max_phys);

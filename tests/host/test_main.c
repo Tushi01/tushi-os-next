@@ -140,7 +140,7 @@ static void test_pmm(void)
     pmm_t p;
     uint64_t max_phys = 64ULL * 1024 * 1024;
     CHECK("pmm bitmap size", pmm_bitmap_bytes_needed(max_phys) ==
-          max_phys / 4096 / 8);
+          2 * (max_phys / 4096 / 8)); /* used + usable bitmaps */
     CHECK("pmm init rejects small bitmap",
           pmm_init(&p, bitmap, 16, max_phys) == -1);
     CHECK("pmm init", pmm_init(&p, bitmap, sizeof(bitmap), max_phys) == 0);
@@ -163,6 +163,9 @@ static void test_pmm(void)
           pmm_free_frame(&p, 0) == -2 &&
           pmm_free_frame(&p, max_phys) == -2);
     CHECK("pmm invariant", p.usable_frames == p.free_frames + 1);
+    CHECK("pmm free reserved frame rejected",
+          pmm_free_frame(&p, 0x100000) == -1 &&
+          pmm_is_used(&p, 0x100000) == 1);
     /* Exhaustion on a tiny map. */
     pmm_t q;
     CHECK("pmm tiny init", pmm_init(&q, bitmap, sizeof(bitmap),
@@ -227,7 +230,21 @@ static void test_vmm(void)
     CHECK("vmm translate 2m offset",
           vmm_translate(&v, huge_va + 0x12345, &pa) == 0 &&
           pa == 0x212345);
+    /* USER flag must propagate to intermediate entries. */
+    uint64_t uva = 0x0000000000400000ULL;
+    CHECK("vmm map user", vmm_map(&v, uva, 0x300000,
+          VMM_PRESENT | VMM_USER) == 0);
+    {
+        uint64_t *pml4t = (uint64_t *)fake_p2v(pml4, NULL);
+        CHECK("vmm user propagates to PML4",
+              (pml4t[vmm_index(uva, 4)] & VMM_USER) != 0);
+    }
+    CHECK("vmm map_2m over PT rejected",
+          vmm_map_2m(&v, va & ~0x1FFFFFULL, 0x400000, VMM_PRESENT) == -3);
     uint64_t old = 0;
+    CHECK("vmm unmap 2m", vmm_unmap(&v, huge_va, &old) == 0 &&
+          old == 0x200000 &&
+          vmm_walk(&v, huge_va, NULL, NULL) != 0);
     CHECK("vmm unmap", vmm_unmap(&v, va, &old) == 0 && old == 0x100000);
     CHECK("vmm unmapped after unmap",
           vmm_walk(&v, va, NULL, NULL) != 0 &&
@@ -274,8 +291,7 @@ static void test_heap(void)
     for (int i = 0; i < N; i++)
         if (i % 3 != 0) heap_free(&h, ptrs[i]);
     CHECK("heap coalesces to full arena",
-          heap_largest_free(&h) >= sizeof(arena) - 4096 &&
-          h.used_bytes == 0);
+          heap_largest_free(&h) == sizeof(arena) && h.used_bytes == 0);
 }
 
 static void test_descriptors(void)

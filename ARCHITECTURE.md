@@ -64,7 +64,7 @@ Decisione di layout in ADR-006; dettagli in `docs/MEMORY.md` e
   `0xFFFF800000000000` (pagine 2 MiB), framebuffer a
   `0xFFFF900000000000` (2 MiB, PAT write-combining programmato,
   performance non misurata), heap kernel a `0xFFFFA00000000000`
-  (pagine 4 KiB on-demand), stack kernel+IST a VA dedicati con guard
+  (arena fissa 1 MiB in M2), stack kernel+IST a VA dedicati con guard
   page non mappata sotto. Identita' temporanea solo per la
   transizione CR3, rimossa prima del marker `M2-OK`.
 - **Protezioni**: W^X per segmento (text RX, rodata R+NX, data/bss
@@ -77,7 +77,7 @@ Decisione di layout in ADR-006; dettagli in `docs/MEMORY.md` e
 - **Interrupt**: GDT propria (segmenti user preparati, non usati),
   TSS con IST1 per double fault, IDT stub eccezioni 0-31 con dump
   registri e #BP riprendibile, PIC 8259 rimappato, PIT 100 Hz
-  tick/sleep. APIC/SMP rimandati oltre M2 (scelta smallest-complete,
+  tick (sleep con lo scheduler M3). APIC/SMP rimandati oltre M2,
   ADR-006): nessun claim SMP.
 - **HAL `arch/x86_64/`**: GDT/IDT, paging, PIC/PIT e primitive CPU
   isolate dietro la HAL (ADR-002); il resto del kernel (PMM, heap,

@@ -181,6 +181,12 @@ efi_status efi_main(efi_handle image, efi_system_table *st)
     if (elf64_validate_ex(img, file_size, &entry, &entry_phys, &lo, &hi) !=
         ELF_OK)
         boot_fail("kernel-invalid", L"kernel.elf is not a valid x86-64 ELF");
+    /* The kernel entry trampoline assumes this exact layout (ADR-006);
+     * a mismatched kernel.elf gets a controlled error, not a crash. */
+    if (lo != 0x100000 || hi - lo >= 2ULL * 1024 * 1024 ||
+        entry != 0xFFFFFFFF80000000ULL)
+        boot_fail("kernel-layout",
+                  L"kernel.elf layout does not match Tushi OS NEXT M2");
     uint64_t alloc_base = lo & ~0xfffULL;
     uint64_t alloc_pages = (align_up(hi, 4096) - alloc_base) / 4096;
     efi_physical_address dest = alloc_base;

@@ -37,7 +37,19 @@ static uint64_t range_end(uint64_t base, uint64_t len)
 uint64_t pmm_bitmap_bytes_needed(uint64_t max_phys)
 {
     uint64_t frames = frames_ceil(max_phys);
-    return (frames + 7) / 8;
+    return 2 * ((frames + 7) / 8); /* used bitmap + usable bitmap */
+}
+
+static int usable_test(const pmm_t *p, uint64_t frame)
+{
+    return (p->usable_bitmap[frame / 8] >> (frame % 8)) & 1u;
+}
+static void usable_set(pmm_t *p, uint64_t frame, int on)
+{
+    if (on)
+        p->usable_bitmap[frame / 8] |= (uint8_t)(1u << (frame % 8));
+    else
+        p->usable_bitmap[frame / 8] &= (uint8_t)~(1u << (frame % 8));
 }
 
 int pmm_init(pmm_t *p, uint8_t *bitmap, uint64_t bitmap_bytes,
@@ -49,6 +61,7 @@ int pmm_init(pmm_t *p, uint8_t *bitmap, uint64_t bitmap_bytes,
         return -1;
 
     p->bitmap = bitmap;
+    p->usable_bitmap = bitmap + pmm_bitmap_bytes_needed(max_phys) / 2;
     p->bitmap_bytes = bitmap_bytes;
     p->max_phys = max_phys;
     p->total_frames = frames_ceil(max_phys);
@@ -61,8 +74,11 @@ int pmm_init(pmm_t *p, uint8_t *bitmap, uint64_t bitmap_bytes,
      * memset call, which a freestanding kernel may not provide yet. */
     {
         volatile uint8_t *b = bitmap;
-        for (uint64_t i = 0; i < bitmap_bytes; i++)
-            b[i] = 0xFF;
+        uint64_t half = pmm_bitmap_bytes_needed(max_phys) / 2;
+        for (uint64_t i = 0; i < half; i++)
+            b[i] = 0xFF; /* all used */
+        for (uint64_t i = half; i < bitmap_bytes; i++)
+            b[i] = 0x00; /* none usable */
     }
     return 0;
 }
@@ -81,10 +97,13 @@ void pmm_free_region(pmm_t *p, uint64_t base, uint64_t len)
         end = p->total_frames;
 
     for (uint64_t f = first; f < end; f++) {
-        if (bit_test(p, f)) {
-            bit_clear(p, f);
-            p->free_frames++;
-            p->usable_frames++;
+        if (!usable_test(p, f)) {
+            usable_set(p, f, 1);
+            if (bit_test(p, f)) {
+                bit_clear(p, f);
+                p->free_frames++;
+                p->usable_frames++;
+            }
         }
     }
 }
@@ -103,10 +122,13 @@ void pmm_reserve_region(pmm_t *p, uint64_t base, uint64_t len)
         end = p->total_frames;
 
     for (uint64_t f = first; f < end; f++) {
-        if (!bit_test(p, f)) {
-            bit_set(p, f);
-            p->free_frames--;
+        if (usable_test(p, f)) {
+            usable_set(p, f, 0);
             p->usable_frames--;
+            if (!bit_test(p, f)) {
+                bit_set(p, f);
+                p->free_frames--;
+            }
         }
     }
 }
@@ -159,6 +181,8 @@ int pmm_free_frame(pmm_t *p, uint64_t phys)
     uint64_t f = phys / PMM_FRAME_SIZE;
     if (f >= p->total_frames)
         return -2;
+    if (!usable_test(p, f))
+        return -1; /* reserved / never usable: not ours to free */
     if (!bit_test(p, f))
         return -1; /* double free */
 

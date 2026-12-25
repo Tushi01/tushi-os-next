@@ -9,7 +9,7 @@
   VMM 4 livelli, heap kmalloc/kfree con coalescing, PIC 8259
   rimappato, PIT 100 Hz, logging strutturato, HAL arch/x86_64,
   driver seriale COM1.
-- Test: host 72/0/0, boot QEMU 35/0/0 incl. 5 fault indotti
+- Test: host 77/0/0, boot QEMU 38/0/0 incl. 6 fault indotti
   (unmapped/RO/NX/div0/guard), RAM 128/256/512 MiB, negativi M1
   invariati. Screenshot docs/m2-boot.png.
 - APIC/SMP e user space restano fuori da M2 (docs/MEMORY.md,

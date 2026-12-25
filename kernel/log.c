@@ -85,9 +85,14 @@ static void panic_screen(const char *msg)
     fb_draw_text(&g_fb, 40, 90, msg, 0xffb3ba, 2);
 }
 
+static volatile int g_panicking;
+
 _Noreturn void panic(const char *msg)
 {
     hal_cli();
+    if (g_panicking)
+        halt_forever(); /* fault inside panic: stop, do not recurse */
+    g_panicking = 1;
     klog(LOG_ERROR, "kernel", "PANIC: %s", msg);
     serial_puts("TUSHI-NEXT-PANIC\n");
     panic_screen(msg);
@@ -144,11 +149,18 @@ void klog_exception(regs_t *r, int fatal)
          r->rcx, r->rdx);
     klog(LOG_ERROR, "cpu", "rsi=%x rdi=%x rbp=%x r8=%x", r->rsi, r->rdi,
          r->rbp, r->r8);
+    klog(LOG_ERROR, "cpu", "r9=%x r10=%x r11=%x r12=%x", r->r9, r->r10,
+         r->r11, r->r12);
+    klog(LOG_ERROR, "cpu", "r13=%x r14=%x r15=%x ss=%x", r->r13, r->r14,
+         r->r15, r->ss);
 }
 
 _Noreturn void panic_exception(regs_t *r)
 {
     hal_cli();
+    if (g_panicking)
+        halt_forever();
+    g_panicking = 1;
     (void)r;
     serial_puts("TUSHI-NEXT-PANIC\n");
     panic_screen("CPU EXCEPTION - SEE SERIAL LOG");

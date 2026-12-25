@@ -38,7 +38,7 @@ KERN_HDRS := $(wildcard kernel/*.h arch/x86_64/*.h mm/*.h drivers/*.h \
                         common/include/tushi/*.h)
 
 # Induced-fault kernel variants for the boot test (FAULT_MODE in main.c).
-FAULTS := pf-unmapped pf-ro pf-nx div0 pf-guard
+FAULTS := pf-unmapped pf-ro pf-nx div0 pf-guard pf-identity
 FAULT_ELFS := $(foreach f,$(FAULTS),$(BUILD)/kernel-fault-$(f).elf)
 
 .PHONY: all run test test-host test-boot clean
@@ -78,6 +78,7 @@ $(eval $(call FAULT_RULE,pf-ro,2))
 $(eval $(call FAULT_RULE,pf-nx,3))
 $(eval $(call FAULT_RULE,div0,4))
 $(eval $(call FAULT_RULE,pf-guard,5))
+$(eval $(call FAULT_RULE,pf-identity,6))
 
 $(ESP): $(BUILD)/BOOTX64.EFI $(BUILD)/kernel.elf scripts/make-esp.sh
 	./scripts/make-esp.sh $@ $(BUILD)/BOOTX64.EFI $(BUILD)/kernel.elf

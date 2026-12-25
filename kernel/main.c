@@ -15,6 +15,7 @@
  * so the boot test can assert the exception dump + controlled panic.
  *   1 unmapped read   2 write to .rodata (WP)   3 execute heap (NX)
  *   4 divide by zero  5 write stack guard page
+ *   6 read removed identity map
  */
 #include <stdint.h>
 #include <stddef.h>
@@ -82,6 +83,9 @@ static heap_t g_heap;
 static uint64_t g_max_phys;
 static uint64_t g_bitmap_phys;
 static uint64_t g_ram_mib;
+/* Temporary IST/rsp0 stack for the phase-1 GDT (trampoline-mapped);
+ * replaced by the guarded stacks in phase 2. */
+static uint8_t g_early_stack[8192] __attribute__((aligned(16)));
 
 static uint64_t align_down(uint64_t v, uint64_t a) { return v & ~(a - 1); }
 static uint64_t align_up(uint64_t v, uint64_t a)
@@ -179,6 +183,7 @@ static void pmm_setup(const tushi_boot_info *info)
             if (pass == 0 && cand < 16ULL * 1024 * 1024)
                 cand = 16ULL * 1024 * 1024;
             if (cand + bitmap_bytes <= end &&
+                cand + bitmap_bytes <= g_max_phys &&
                 (cand + bitmap_bytes <= info->kernel_base ||
                  cand >= info->kernel_base + info->kernel_size)) {
                 g_bitmap_phys = cand;
@@ -228,16 +233,44 @@ static void vmm_build(const tushi_boot_info *info)
                  (uint64_t)__bss_end - (uint64_t)__data_start,
                  P | W | NX | G);
 
-    /* Direct map of RAM: 4 KiB pages for the first 16 MiB (so the
-     * kernel-image alias can be made read-only below), 2 MiB above. */
-    uint64_t direct_4k = g_max_phys < 16ULL * 1024 * 1024
-                             ? align_up(g_max_phys, PAGE)
-                             : 16ULL * 1024 * 1024;
-    map_range_4k(DIRECT_BASE, 0, direct_4k, P | W | NX | G);
-    for (uint64_t pa = direct_4k; pa < align_up(g_max_phys, HUGE);
-         pa += HUGE)
-        CHECK(vmm_map_2m(&g_vmm, DIRECT_BASE + pa, pa, P | W | NX | G) == 0,
-              "DIRECT MAP FAILED");
+    /* Direct map: only memory regions the firmware describes as RAM-ish
+     * (conventional/loader/boot/runtime/ACPI). Holes and MMIO stay
+     * unmapped so a stray pointer faults instead of poking a device
+     * through a write-back alias (review M6). 4 KiB pages below 16 MiB
+     * so the kernel-image alias can be made read-only below; 2 MiB
+     * pages for aligned interiors above that. */
+    {
+        const uint8_t *mp = g_memmap_copy;
+        for (uint64_t off = 0;
+             off + info->memmap_desc_size <= info->memmap_size;
+             off += info->memmap_desc_size) {
+            const tushi_mem_desc *d = (const tushi_mem_desc *)(mp + off);
+            if (d->type == TUSHI_MEM_MMIO ||
+                d->type == TUSHI_MEM_MMIO_PORT ||
+                d->type == TUSHI_MEM_RESERVED ||
+                d->type == TUSHI_MEM_UNUSABLE)
+                continue;
+            uint64_t base = align_down(d->physical_start, PAGE);
+            uint64_t end = align_up(d->physical_start +
+                                    d->number_of_pages * PAGE, PAGE);
+            if (end > g_max_phys)
+                end = align_up(g_max_phys, PAGE);
+            for (uint64_t pa = base; pa < end;) {
+                if (pa >= 16ULL * 1024 * 1024 && (pa & (HUGE - 1)) == 0 &&
+                    pa + HUGE <= end) {
+                    int rc = vmm_map_2m(&g_vmm, DIRECT_BASE + pa, pa,
+                                        P | W | NX | G);
+                    CHECK(rc == 0 || rc == -3, "DIRECT MAP FAILED");
+                    pa += HUGE;
+                } else {
+                    int rc = vmm_map(&g_vmm, DIRECT_BASE + pa, pa,
+                                     P | W | NX | G);
+                    CHECK(rc == 0 || rc == -3, "DIRECT MAP FAILED");
+                    pa += PAGE;
+                }
+            }
+        }
+    }
     /* The direct-map alias of the kernel image must not be a writable
      * back door around W^X: make it read-only + NX. */
     uint64_t kpa = info->kernel_base;
@@ -280,18 +313,30 @@ static void vmm_build(const tushi_boot_info *info)
               "IDENTITY MAP FAILED");
 }
 
-static void cpu_enable_protections(void)
+/* Phase 1 (firmware tables still active): only NXE, which must be on
+ * before our tables (with NX bits) are loaded, or bit 63 is reserved.
+ * WP/PGE/PAT wait for phase 2: enabling WP while the phase-1 stack
+ * sits in a firmware page that may be read-only would fault with the
+ * firmware IDT (review M2). */
+static void cpu_enable_nxe(void)
 {
     uint32_t eax, ebx, ecx, edx;
+    hal_cpuid(0x80000000, 0, &eax, &ebx, &ecx, &edx);
+    CHECK(eax >= 0x80000001, "CPUID EXTENDED LEAF MISSING");
     hal_cpuid(0x80000001, 0, &eax, &ebx, &ecx, &edx);
     CHECK(edx & (1u << 20), "CPU HAS NO NX SUPPORT");
     hal_wrmsr(HAL_MSR_EFER, hal_rdmsr(HAL_MSR_EFER) | HAL_EFER_NXE);
-    /* PAT entry 4 = write-combining (01), used by the FB mapping. */
-    uint64_t pat = hal_rdmsr(HAL_MSR_PAT);
-    pat = (pat & ~(0xffULL << 32)) | (0x01ULL << 32);
-    hal_wrmsr(HAL_MSR_PAT, pat);
+}
+
+/* Phase 2 (own tables active): WP, PGE, and a fully known PAT:
+ * PA0 WB, PA1 WT, PA2 UC-, PA3 UC, PA4 WC (framebuffer), PA5 WT,
+ * PA6 UC-, PA7 UC (Intel default except PA4). */
+static void cpu_enable_protections(void)
+{
+    hal_wrmsr(HAL_MSR_PAT, 0x0007040100070406ULL); /* PA4=WC, rest default */
     hal_write_cr4(hal_read_cr4() | (1ULL << 5) | (1ULL << 7)); /* PAE|PGE */
     hal_write_cr0(hal_read_cr0() | HAL_CR0_WP);
+    hal_write_cr3(g_vmm.pml4_phys); /* flush stale PAT/TLB state */
 }
 
 void kernel_main_high(void); /* phase 2, runs higher-half */
@@ -307,6 +352,10 @@ void kernel_main(const tushi_boot_info *info)
         panic("UNSUPPORTED BOOT INFO VERSION");
     if (info->struct_size < sizeof(tushi_boot_info))
         panic("BOOT INFO TOO SMALL");
+    CHECK(info->memmap_addr != 0 && info->memmap_size != 0 &&
+          info->memmap_desc_size >= sizeof(tushi_mem_desc) &&
+          info->memmap_desc_size <= 4096 &&
+          info->memmap_desc_version >= 1, "BAD MEMORY MAP DESCRIPTOR");
     /* Copy everything we need: the originals live in loader memory that
      * is not mapped by our page tables. */
     g_boot = *info;
@@ -315,6 +364,14 @@ void kernel_main(const tushi_boot_info *info)
            (size_t)info->memmap_size);
     g_boot.memmap_addr = 0; /* use g_memmap_copy from here on */
     klog(LOG_INFO, "kernel", "boot info v%u ok", (uint64_t)info->version);
+
+    /* Own GDT/IDT from the start (trampoline maps the stubs): a fault
+     * or NMI before phase 2 must land in our handler with a dump, not
+     * in the firmware IDT at an unmapped identity address. rsp0/IST
+     * point at a temporary trampoline-mapped stack for now. */
+    gdt_init((uint64_t)(uintptr_t)(g_early_stack + sizeof(g_early_stack)),
+             (uint64_t)(uintptr_t)(g_early_stack + sizeof(g_early_stack)));
+    idt_init();
 
     memmap_stats st = memmap_analyze(g_memmap_copy, info->memmap_size,
                                      info->memmap_desc_size);
@@ -350,13 +407,13 @@ void kernel_main(const tushi_boot_info *info)
 
     pmm_setup(info);
     vmm_build(info);
-    cpu_enable_protections();
+    cpu_enable_nxe();
     klog(LOG_INFO, "vmm", "page tables built, switching to higher-half");
 
     /* Load CR3, switch to the guarded kernel stack, jump higher-half.
      * Absolute symbol address = higher-half VA (linked there). */
     register uint64_t r_cr3 __asm__("rax") = g_vmm.pml4_phys;
-    register uint64_t r_stack __asm__("rcx") = STACK_TOP;
+    register uint64_t r_stack __asm__("rcx") = STACK_TOP - 8;
     register uint64_t r_entry __asm__("rbx") =
         (uint64_t)(uintptr_t)kernel_main_high;
     __asm__ volatile("mov %%rax, %%cr3\n\t"
@@ -392,7 +449,7 @@ static void selftest_pmm(void)
     CHECK(pmm_free_frame(&g_pmm, f) == 0, "PMM FREE FAILED");
     CHECK(pmm_free_frame(&g_pmm, f) == -1, "PMM DOUBLE FREE NOT DETECTED");
     CHECK(g_pmm.free_frames == before, "PMM ACCOUNTING DRIFT");
-    marker_u64("PMM_TOTAL_PAGES=", g_pmm.usable_frames);
+    marker_u64("PMM_USABLE_PAGES=", g_pmm.usable_frames);
     marker_u64("PMM_FREE_PAGES=", g_pmm.free_frames);
     serial_puts("PMM-OK\n");
 }
@@ -522,6 +579,9 @@ static void trigger_fault(void)
 #elif FAULT_MODE == 5
     volatile uint64_t *p = (volatile uint64_t *)(uintptr_t)STACK_VBASE;
     *p = 1;
+#elif FAULT_MODE == 6
+    volatile uint64_t *p = (volatile uint64_t *)(uintptr_t)KERNEL_PBASE;
+    (void)*p;
 #endif
     panic("INDUCED FAULT DID NOT FAULT");
 }
@@ -576,7 +636,7 @@ static void draw_screen(void)
     pos = buf_putu(line, pos, g_pmm.free_frames * PAGE / (1024 * 1024));
     pos = buf_puts(line, pos, " MIB  TICKS ");
     pos = buf_putu(line, pos, pit_ticks());
-    pos = buf_puts(line, pos, "  W+X ON");
+    pos = buf_puts(line, pos, "  W-X ON");
     int32_t lw = fb_text_width(line, 2);
     fb_draw_text(&g_fb, (w - lw) / 2, py + ph - 56, line, 0xd7e6f5, 2);
     klog(LOG_INFO, "fb", "identity screen drawn");
@@ -588,23 +648,33 @@ void kernel_main_high(void)
     g_vmm.phys_to_virt = p2v_direct;
     g_vmm.alloc_frame = alloc_frame_cb;
     g_pmm.bitmap = (uint8_t *)(uintptr_t)(DIRECT_BASE + g_bitmap_phys);
+    g_pmm.usable_bitmap = g_pmm.bitmap +
+                          pmm_bitmap_bytes_needed(g_max_phys) / 2;
     if (g_fb_ok)
         g_fb.pixels = (volatile uint32_t *)(uintptr_t)(
             FB_VBASE + (g_boot.fb_base & (HUGE - 1)));
 
-    /* Drop the temporary identity map. */
+    cpu_enable_protections();
+
+    /* Drop the temporary identity map. Reloading CR3 does not flush
+     * global TLB entries, so invlpg each identity VA explicitly
+     * (review M1; proven by FAULT_MODE 6). */
     uint64_t *pml4 = (uint64_t *)(uintptr_t)(DIRECT_BASE + g_vmm.pml4_phys);
     pml4[0] = 0;
-    hal_write_cr3(g_vmm.pml4_phys); /* flush non-global TLB entries */
+    hal_write_cr3(g_vmm.pml4_phys);
+    for (uint64_t va = 0; va < 16ULL * 1024 * 1024; va += HUGE)
+        hal_invlpg(va);
     klog(LOG_INFO, "vmm", "higher-half active, identity map removed");
 
-    gdt_init(STACK_TOP, IST_TOP);
+    /* GDT/IDT were loaded in phase 1; now point rsp0/IST1 at the
+     * guarded stacks. */
+    gdt_set_rsp0(STACK_TOP);
+    gdt_set_ist1(IST_TOP);
     uint16_t cs;
     __asm__ volatile("mov %%cs, %0" : "=r"(cs));
     CHECK(cs == GDT_KERNEL_CS, "GDT CS RELOAD FAILED");
     serial_puts("GDT-OK\n");
 
-    idt_init();
     pic_remap();
     pit_init(100);
     hal_sti();

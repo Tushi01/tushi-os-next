@@ -121,7 +121,8 @@ int vmm_map(vmm_t *v, uint64_t va, uint64_t pa, uint64_t flags)
     uint64_t *entry = &pt[vmm_index(va, 1)];
     if ((*entry & VMM_PRESENT) != 0)
         return -3;
-    *entry = vmm_pte_encode(pa, flags | VMM_PRESENT);
+    /* PAT_PDE (bit 12) in a 4 KiB PTE would corrupt the address. */
+    *entry = vmm_pte_encode(pa, (flags & ~VMM_PAT_PDE) | VMM_PRESENT);
     return 0;
 }
 
@@ -142,6 +143,7 @@ int vmm_map_2m(vmm_t *v, uint64_t va, uint64_t pa, uint64_t flags)
     uint64_t *entry = &pd[vmm_index(va, 2)];
     if ((*entry & VMM_PRESENT) != 0)
         return -3; /* huge page or a PT already lives here */
+    /* PAT_PTE (bit 7) is the PS bit here; PAT for 2 MiB is bit 12. */
     *entry = vmm_pte_encode(pa, flags | VMM_PRESENT | VMM_HUGE);
     return 0;
 }

@@ -53,12 +53,11 @@ eccezioni gestite e il primo tick.
 
 - PIT programmato a 100 Hz: IRQ0 incrementa il contatore di tick
   del kernel (10 ms per tick).
-- Primitive basate sul tick: lettura del tempo trascorso in tick e
-  sleep in millisecondi/tick (attesa con `hlt` tra un tick e
-  l'altro, non busy-wait puro).
+- In M2 il tick e' solo un contatore (`pit_ticks`): il self-test
+  attende 30 tick con `hlt` tra un IRQ e l'altro. Una primitiva
+  sleep vera arriva con lo scheduler M3.
 - Il tick e' la base per lo scheduler di M3; in M2 non c'e' ancora
-  preemption ne' context switch: il timer conta e sveglia gli
-  sleep, nient'altro.
+  preemption ne' context switch.
 
 ## Limiti onesti (M2)
 

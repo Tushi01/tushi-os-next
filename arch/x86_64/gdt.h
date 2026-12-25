@@ -58,5 +58,6 @@ void gdt_init(uint64_t rsp0, uint64_t ist1_top);
 
 /* Update the ring-0 stack pointer in the TSS (per-task in M3+). */
 void gdt_set_rsp0(uint64_t rsp0);
+void gdt_set_ist1(uint64_t ist1_top);
 
 #endif /* TUSHI_ARCH_X86_64_GDT_H */

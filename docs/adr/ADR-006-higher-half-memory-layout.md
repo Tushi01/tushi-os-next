@@ -26,7 +26,7 @@ test M2 registrati in TESTING.md.
 |---|---|---|---|
 | Direct map RAM fisica | `0xFFFF800000000000` | pagine 2 MiB | tutta la RAM fisica mappata 1:1 con offset |
 | Framebuffer GOP | `0xFFFF900000000000` | pagine 2 MiB | PAT write-combining programmato |
-| Heap kernel | `0xFFFFA00000000000` | pagine 4 KiB on-demand | arena espansa su richiesta |
+| Heap kernel | `0xFFFFA00000000000` | arena fissa 1 MiB (M2) | crescita dinamica rimandata a M3 |
 | Stack kernel + IST | VA dedicati | pagine 4 KiB | guard page non mappata sotto ciascuno stack |
 | Kernel (text/rodata/data/bss) | `0xFFFFFFFF80000000` | per segmento | ultimi 2 GiB, `mcmodel=kernel` |
 
@@ -52,7 +52,7 @@ Dettagli operativi in `docs/MEMORY.md`; eccezioni e interrupt in
 - VMM (virtual memory manager) proprio a 4 livelli (PML4/PDPT/PD/PT),
   senza dipendere dalle page table lasciate da UEFI.
 - Heap kernel: free-list con coalescing dei blocchi adiacenti liberi,
-  sopra un'arena a pagine 4 KiB mappate on-demand nella finestra heap.
+  sopra un'arena fissa da 1 MiB pre-mappata a pagine 4 KiB (M2).
 
 ### Interrupt e timer
 

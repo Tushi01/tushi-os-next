@@ -28,6 +28,11 @@ void gdt_set_rsp0(uint64_t rsp0)
     g_tss.rsp[0] = rsp0;
 }
 
+void gdt_set_ist1(uint64_t ist1_top)
+{
+    g_tss.ist[0] = ist1_top;
+}
+
 void gdt_init(uint64_t rsp0, uint64_t ist1_top)
 {
     /* Zero the TSS first so every reserved field and unused stack

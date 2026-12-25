@@ -32,7 +32,7 @@ Prove registrate in TESTING.md; screenshot docs/m2-boot.png.
 - Heap kernel kmalloc/kfree: free-list con coalescing su arena
   fissa da 1 MiB mappata a pagine 4 KiB (crescita dinamica: M3).
 - PIC 8259 rimappato (APIC/SMP rimandati, ADR-006), PIT 100 Hz con
-  tick e sleep.
+  tick (sleep con lo scheduler M3).
 - Logging strutturato, HAL arch/x86_64.
 Limiti dichiarati fin da ora: niente user space (M3), niente swap,
 niente APIC/SMP, hardware reale e Secure Boot NOT TESTED.

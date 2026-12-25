@@ -168,7 +168,7 @@ def main():
         check(f"m2 marker {marker} exactly once",
               serial.count(marker + "\n") + serial.count(marker + "\r") == 1,
               f"count={serial.count(marker)}")
-    mt = re.search(r"PMM_TOTAL_PAGES=(\d+)", serial)
+    mt = re.search(r"PMM_USABLE_PAGES=(\d+)", serial)
     mf = re.search(r"PMM_FREE_PAGES=(\d+)", serial)
     check("pmm accounting coherent (256 MiB)",
           bool(mt and mf) and 0 < int(mf.group(1)) <= int(mt.group(1))
@@ -188,6 +188,10 @@ def main():
               f"{nonblack}/{samples}")
         # Top-left pixel is the signature gradient top (dark blue 0x0b1e4b).
         r, g, b = px[0], px[1], px[2]
+        ci = ((h // 2) * w + w // 2) * 3
+        check("screendump panel centre is panel colour",
+              abs(px[ci] - 0x10) < 24 and abs(px[ci + 2] - 0x3f) < 32,
+              f"rgb=({px[ci]},{px[ci+1]},{px[ci+2]})")
         check("screendump gradient corner is dark blue",
               b > 40 and b > r and r < 60, f"rgb=({r},{g},{b})")
         try:
@@ -248,6 +252,7 @@ def main():
         ("pf-nx", None, lambda e: e & 0b10001 == 0b10001),    # present+ifetch
         ("div0", None, None),
         ("pf-guard", "0xffffb00000000000", lambda e: e & 1 == 0),
+        ("pf-identity", "0x100000", lambda e: e & 1 == 0),
     ]
     for name, want_cr2, err_pred in fault_expect:
         img = os.path.join(BUILD, f"esp-fault-{name}.img")
@@ -271,6 +276,8 @@ def main():
             check(f"fault {name}: CR2/error bits",
                   bool(mc and me)
                   and (want_cr2 is None or mc.group(1) == want_cr2)
+                  and (name != "pf-ro" or mc.group(1).startswith("0xffffffff8000"))
+                  and (name != "pf-nx" or mc.group(1).startswith("0xffffa000"))
                   and err_pred(int(me.group(1), 16)),
                   f"cr2={mc.group(1) if mc else '?'} err={me.group(1) if me else '?'}")
 

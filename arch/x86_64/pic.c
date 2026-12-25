@@ -56,6 +56,8 @@ void pic_remap(void)
 
 void pic_eoi(uint8_t irq)
 {
+    if (irq >= 16)
+        return;
     if (irq >= 8)
         hal_outb(PIC2_COMMAND, PIC_EOI);
     hal_outb(PIC1_COMMAND, PIC_EOI);

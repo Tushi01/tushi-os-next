@@ -47,22 +47,32 @@ SimpleFS/FileInfo errati (0x8e3f invece di 0x8e39) scoperti dal boot test.
 Suite estesa: host test con PMM/VMM/heap/descriptor encoding ed ELF
 higher-half; boot test con marker M2 contati esattamente una volta
 (`GDT-OK IDT-OK PMM-OK VMM-OK HEAP-OK TIMER-OK TUSHI-NEXT-M2-OK`),
-accounting PMM a 128/256/512 MiB, e 5 kernel a fault indotto
+accounting PMM a 128/256/512 MiB, e 6 kernel a fault indotto
 (`FAULT_MODE` in kernel/main.c) ciascuno in boot separato con assert
 su `FAULT-CR2`/`FAULT-ERR` e panic controllato senza BOOT-OK:
 lettura non mappata (CR2 esatto, P=0), scrittura su .rodata (P+W),
 esecuzione da heap NX (P+IFETCH), divide-by-zero (#DE), scrittura su
-guard page dello stack (CR2 esatto, P=0). Negativi M1 invariati.
+guard page dello stack (CR2 esatto, P=0), lettura dell'identity
+map rimossa (CR2=0x100000, P=0). Negativi M1 invariati.
 
 Run `make clean && make test` (QEMU/OVMF, VM q35):
 
-- Host: `HOST-TESTS PASS=72 FAIL=0 SKIP=0` (ASan/UBSan)
-- Boot: `BOOT-TESTS PASS=35 FAIL=0 SKIP=0`
-- Marker 256 MiB: `PMM_TOTAL_PAGES=52517`, `PMM_FREE_PAGES=52217`,
+- Host: `HOST-TESTS PASS=77 FAIL=0 SKIP=0` (ASan/UBSan)
+- Boot: `BOOT-TESTS PASS=38 FAIL=0 SKIP=0`
+- Marker 256 MiB: `PMM_USABLE_PAGES=52526`, `PMM_FREE_PAGES=52215`,
   `TIMER_TICKS=30` (sleep 300 ms a 100 Hz), `TUSHI-NEXT-M2-OK`,
   `TUSHI-NEXT-BOOT-OK` una sola volta
 - Screendump M2 verificato a pixel e visivamente: `docs/m2-boot.png`
   (lo screenshot storico M1 `docs/first-boot.png` e' conservato)
+
+Revisione avversaria indipendente M2: trovati e corretti TLB globale
+residua dopo rimozione identity (invlpg espliciti + fault test
+dedicato), WP/PGE/PAT attivati troppo presto su tabelle firmware,
+finestra senza IDT propria (GDT/IDT ora caricate in fase 1), PMM che
+liberava frame riservati (bitmap usable aggiunta), direct map che
+copriva buchi MMIO in write-back (ora solo regioni RAM descritte),
+claim docs su heap on-demand/sleep, allineamento stack fase 2,
+validazione descrittori memmap e layout kernel nel bootloader.
 
 ## CI
 
