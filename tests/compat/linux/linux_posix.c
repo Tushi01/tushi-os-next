@@ -401,8 +401,20 @@ void _start(void)
                    LX_O_WRONLY | LX_O_CREAT, 0);
     CHECK(fd >= 0, 75);
     CHECK(lx_write(fd, "secret", 6) == 6, 76);
-    CHECK(lx_sys6(LX_SYS_PREAD64, fd, (lx_long)buf, 6, 0, 0, 0) ==
-          -9 /* EBADF */, 77);
+    {
+        long rc = lx_sys6(LX_SYS_PREAD64, fd, (lx_long)buf, 6, 0, 0, 0);
+        if (rc != -9 /* EBADF */) {
+            char msg[24] = "PREAD-RC ";
+            int i = 9;
+            long v = rc;
+            if (v < 0) { msg[i++] = '-'; v = -v; }
+            if (v >= 10) msg[i++] = (char)('0' + v / 10);
+            msg[i++] = (char)('0' + v % 10);
+            msg[i++] = '\n';
+            lx_write(1, msg, (lx_ulong)i);
+            fail(77);
+        }
+    }
     {
         long m = lx_mmap(0, 4096, LX_PROT_READ, LX_MAP_PRIVATE,
                          fd, 0);
