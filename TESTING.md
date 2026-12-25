@@ -42,6 +42,28 @@ overlap, paddr minimo, ET_EXEC), validazione framebuffer, falsi positivi
 nel boot test (screendump stantio, marker contati, -no-reboot), GUID
 SimpleFS/FileInfo errati (0x8e3f invece di 0x8e39) scoperti dal boot test.
 
+## Risultati M2 (2026-12-25)
+
+Suite estesa: host test con PMM/VMM/heap/descriptor encoding ed ELF
+higher-half; boot test con marker M2 contati esattamente una volta
+(`GDT-OK IDT-OK PMM-OK VMM-OK HEAP-OK TIMER-OK TUSHI-NEXT-M2-OK`),
+accounting PMM a 128/256/512 MiB, e 5 kernel a fault indotto
+(`FAULT_MODE` in kernel/main.c) ciascuno in boot separato con assert
+su `FAULT-CR2`/`FAULT-ERR` e panic controllato senza BOOT-OK:
+lettura non mappata (CR2 esatto, P=0), scrittura su .rodata (P+W),
+esecuzione da heap NX (P+IFETCH), divide-by-zero (#DE), scrittura su
+guard page dello stack (CR2 esatto, P=0). Negativi M1 invariati.
+
+Run `make clean && make test` (QEMU/OVMF, VM q35):
+
+- Host: `HOST-TESTS PASS=72 FAIL=0 SKIP=0` (ASan/UBSan)
+- Boot: `BOOT-TESTS PASS=35 FAIL=0 SKIP=0`
+- Marker 256 MiB: `PMM_TOTAL_PAGES=52517`, `PMM_FREE_PAGES=52217`,
+  `TIMER_TICKS=30` (sleep 300 ms a 100 Hz), `TUSHI-NEXT-M2-OK`,
+  `TUSHI-NEXT-BOOT-OK` una sola volta
+- Screendump M2 verificato a pixel e visivamente: `docs/m2-boot.png`
+  (lo screenshot storico M1 `docs/first-boot.png` e' conservato)
+
 ## CI
 
 `.github/workflows/ci.yml`: build + host test. Il boot test QEMU in CI
@@ -49,5 +71,6 @@ e' **NOT TESTED** finche' una run CI reale non lo esegue verde.
 
 ## NOT TESTED (dichiarati)
 
-Hardware reale, Secure Boot, SMP, risoluzioni GOP diverse da quella
-di default OVMF/QEMU, dischi fisici. Vedi ROADMAP per quando arrivano.
+Hardware reale, Secure Boot, SMP/APIC, user mode (M3), risoluzioni
+GOP diverse da quella di default OVMF/QEMU, dischi fisici, boot QEMU
+in CI. Vedi ROADMAP per quando arrivano.

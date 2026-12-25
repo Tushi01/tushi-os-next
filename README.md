@@ -15,7 +15,7 @@ Windows e non e' una simulazione web.
 |---|---|
 | M0 — Fondazione (repo, docs, build, CI) | IMPLEMENTATO |
 | M1 — Primo boot UEFI in QEMU | IMPLEMENTATO + TESTATO (prove in TESTING.md, screenshot docs/first-boot.png) |
-| M2 — Kernel foundation (GDT/IDT/PMM/VMM/heap/timer) | PIANIFICATO |
+| M2 — Kernel foundation (GDT/IDT/PMM/VMM/heap/timer) | IMPLEMENTATO + TESTATO |
 | M3 — Multitasking | PIANIFICATO |
 | M4 — Storage + TushiFS | PIANIFICATO |
 | M5 — Userspace + fondamenta compat | PIANIFICATO |

@@ -19,9 +19,23 @@ Test: unit host + boot QEMU con marker seriali e screendump + negativi
 Limiti onesti: niente W^X per-segmento (M2), niente Secure Boot,
 hardware reale NOT TESTED.
 
-## M2 — Kernel foundation — PIANIFICATO
-GDT, IDT, eccezioni/interrupt, PMM, VMM higher-half con W^X/NX, heap
-kernel, timer (PIT/APIC), logging strutturato, HAL arch/x86_64.
+## M2 — Kernel foundation — IMPLEMENTATO + TESTATO (prove in TESTING.md)
+Prove registrate in TESTING.md; screenshot docs/m2-boot.png.
+- Kernel higher-half a 0xFFFFFFFF80000000 (mcmodel=kernel), caricato
+  fisicamente a 1 MiB, entry tradotta VA->PA dai PT_LOAD (ADR-006).
+- GDT propria (segmenti user preparati, non usati) + TSS/IST1 per
+  double fault; IDT con stub eccezioni 0-31, dump registri, #BP
+  riprendibile (docs/INTERRUPTS.md).
+- PMM bitmap dalla memory map UEFI; VMM 4 livelli proprio: direct
+  map RAM, framebuffer con PAT write-combining, W^X per segmento,
+  EFER.NXE + CR0.WP, guard page sugli stack (docs/MEMORY.md).
+- Heap kernel kmalloc/kfree: free-list con coalescing su arena
+  fissa da 1 MiB mappata a pagine 4 KiB (crescita dinamica: M3).
+- PIC 8259 rimappato (APIC/SMP rimandati, ADR-006), PIT 100 Hz con
+  tick e sleep.
+- Logging strutturato, HAL arch/x86_64.
+Limiti dichiarati fin da ora: niente user space (M3), niente swap,
+niente APIC/SMP, hardware reale e Secure Boot NOT TESTED.
 
 ## M3 — Multitasking — PIANIFICATO
 Scheduler, context switch, thread, processi, separazione kernel/user,
