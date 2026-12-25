@@ -727,6 +727,11 @@ test-host: | $(BUILD)
 	    kernel/sha256.c \
 	    -o $(BUILD)/host-tests-security
 	./$(BUILD)/host-tests-security
+	$(HOST_CC) -std=c11 $(WARN) -fsanitize=address,undefined \
+	    -Iexec -Ifs -Idrivers \
+	    tests/host/test_fuzz.c exec/elf64.c exec/pe32.c fs/tushifs.c \
+	    -o $(BUILD)/host-tests-fuzz
+	./$(BUILD)/host-tests-fuzz
 
 test-boot: $(ESP) $(FAULT_ELFS) $(BUILD)/disk.img $(BUILD)/disk-m5.img $(BUILD)/tushi-gpt.img
 	$(PYTHON) tests/boot_test.py
