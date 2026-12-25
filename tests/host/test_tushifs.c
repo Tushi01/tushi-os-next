@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "tushifs.h"
+#include "path_resolve.h"
 
 static int passed, failed;
 #define CHECK(name, cond) do { \
@@ -22,6 +23,8 @@ typedef struct {
     uint8_t *data;
     uint64_t sectors;
     int flushes;
+    long writes;   /* write calls since arming */
+    long fail_at;  /* fail the write with this index, -1 = never */
 } ramdisk_t;
 
 static int ram_read(void *ctx, uint64_t lba, uint32_t count, void *buf)
@@ -36,6 +39,8 @@ static int ram_read(void *ctx, uint64_t lba, uint32_t count, void *buf)
 static int ram_write(void *ctx, uint64_t lba, uint32_t count, const void *buf)
 {
     ramdisk_t *r = (ramdisk_t *)ctx;
+    if (r->fail_at >= 0 && r->writes++ == r->fail_at)
+        return -1; /* fault injection (rename crash windows) */
     if (lba + count > r->sectors)
         return -1;
     memcpy(r->data + lba * 512u, buf, (size_t)count * 512u);
@@ -54,6 +59,8 @@ static blockdev_t make_dev(ramdisk_t *r, uint64_t bytes)
     r->data = (uint8_t *)calloc(1, (size_t)bytes);
     r->sectors = bytes / 512u;
     r->flushes = 0;
+    r->writes = 0;
+    r->fail_at = -1;
     dev.ctx = r;
     dev.sector_count = r->sectors;
     dev.read = ram_read;
@@ -509,6 +516,196 @@ int main(void)
               tushifs_write(&fs7, "/sparse", 0, blk, 4096, &n) == 0
               && n == 4096);
         free(r7.data);
+    }
+
+    {
+        /* M12: path resolution (pure logic, exact kernel header). */
+        char out[128];
+        CHECK("path absolute",
+              tushi_path_resolve("/home", "/etc/motd", out, 128) == 0 &&
+              strcmp(out, "/etc/motd") == 0);
+        CHECK("path relative",
+              tushi_path_resolve("/home/m12", "f1", out, 128) == 0 &&
+              strcmp(out, "/home/m12/f1") == 0);
+        CHECK("path dotdot",
+              tushi_path_resolve("/home/m12", "../other/./f", out,
+                                 128) == 0 &&
+              strcmp(out, "/home/other/f") == 0);
+        CHECK("path dotdot clamp root",
+              tushi_path_resolve("/home", "../../etc", out, 128) == 0 &&
+              strcmp(out, "/etc") == 0);
+        CHECK("path slashes",
+              tushi_path_resolve("/", "//a///b//", out, 128) == 0 &&
+              strcmp(out, "/a/b") == 0);
+        CHECK("path root",
+              tushi_path_resolve("/home", "/", out, 128) == 0 &&
+              strcmp(out, "/") == 0);
+        CHECK("path empty invalid",
+              tushi_path_resolve("/home", "", out, 128) != 0);
+        CHECK("path too long",
+              tushi_path_resolve("/home", "abcdefghij", out, 8) != 0);
+    }
+    {
+        /* M12: rename semantics + sync. */
+        ramdisk_t r8;
+        blockdev_t d8 = make_dev(&r8, 4u * 1024u * 1024u);
+        tushifs_t fs8;
+        tushifs_stat_t st8;
+        uint64_t n8 = 0;
+        char buf8[16];
+        CHECK("rename setup format", tushifs_format(&d8) == 0);
+        CHECK("rename setup mount", tushifs_mount(&fs8, &d8) == 0);
+        CHECK("rename create dir",
+              tushifs_create(&fs8, "/d", 1) == 0);
+        CHECK("rename create file",
+              tushifs_create(&fs8, "/d/a", 0) == 0);
+        CHECK("rename write",
+              tushifs_write(&fs8, "/d/a", 0, "data", 4, &n8) == 0);
+        CHECK("rename same dir",
+              tushifs_rename(&fs8, "/d/a", "/d/b") == 0);
+        CHECK("rename old gone",
+              tushifs_stat(&fs8, "/d/a", &st8) == TUSHIFS_ERR_NOENT);
+        CHECK("rename content kept",
+              tushifs_read(&fs8, "/d/b", 0, buf8, 4, &n8) == 0 &&
+              n8 == 4 && memcmp(buf8, "data", 4) == 0);
+        CHECK("rename cross dir",
+              tushifs_rename(&fs8, "/d/b", "/c") == 0);
+        CHECK("rename replace file setup",
+              tushifs_create(&fs8, "/e", 0) == 0 &&
+              tushifs_write(&fs8, "/e", 0, "new!", 4, &n8) == 0);
+        CHECK("rename replace file",
+              tushifs_rename(&fs8, "/e", "/c") == 0 &&
+              tushifs_read(&fs8, "/c", 0, buf8, 4, &n8) == 0 &&
+              memcmp(buf8, "new!", 4) == 0);
+        CHECK("rename file onto dir",
+              tushifs_rename(&fs8, "/c", "/d") == TUSHIFS_ERR_ISDIR);
+        CHECK("rename dir onto file",
+              tushifs_rename(&fs8, "/d", "/c") == TUSHIFS_ERR_NOTDIR);
+        CHECK("rename dir into subtree",
+              tushifs_rename(&fs8, "/d", "/d/sub") == TUSHIFS_ERR_INVAL);
+        CHECK("rename missing",
+              tushifs_rename(&fs8, "/nope", "/x") == TUSHIFS_ERR_NOENT);
+        CHECK("rename same path ok",
+              tushifs_rename(&fs8, "/c", "/c") == 0);
+        CHECK("rename empty dir replace setup",
+              tushifs_create(&fs8, "/d2", 1) == 0);
+        CHECK("rename empty dir replace",
+              tushifs_rename(&fs8, "/d", "/d2") == 0);
+        CHECK("sync flushes", tushifs_sync(&fs8) == 0 &&
+              r8.flushes > 0);
+        /* Persistence: remount and see the renamed tree. */
+        tushifs_t fs8b;
+        CHECK("rename remount", tushifs_mount(&fs8b, &d8) == 0);
+        CHECK("rename persisted",
+              tushifs_stat(&fs8b, "/c", &st8) == 0 &&
+              tushifs_stat(&fs8b, "/d2", &st8) == 0 && st8.is_dir);
+        free(r8.data);
+    }
+
+    {
+        /* Review M3: rename replace fault injection. Fail each
+         * write of the rename in turn; after remount the
+         * destination must exist with either the old or the
+         * new content, the source must exist whenever the
+         * destination is still old, and the fs must mount.
+         * (Both-names / leaked-inode windows are declared.) */
+        for (long k = 0; k < 14; k++) {
+            ramdisk_t r9;
+            blockdev_t d9 = make_dev(&r9, 4u * 1024u * 1024u);
+            tushifs_t fs9, fs9b;
+            tushifs_stat_t st9;
+            uint64_t n9 = 0;
+            char buf9[8] = {0};
+            int setup = tushifs_format(&d9) == 0 &&
+                        tushifs_mount(&fs9, &d9) == 0 &&
+                        tushifs_create(&fs9, "/src", 0) == 0 &&
+                        tushifs_write(&fs9, "/src", 0, "new!", 4,
+                                      &n9) == 0 &&
+                        tushifs_create(&fs9, "/dst", 0) == 0 &&
+                        tushifs_write(&fs9, "/dst", 8192, "old!",
+                                      4, &n9) == 0;
+            CHECK("rename fault setup", setup);
+            r9.writes = 0;
+            r9.fail_at = k;
+            (void)tushifs_rename(&fs9, "/src", "/dst");
+            r9.fail_at = -1;
+            int mounted = tushifs_mount(&fs9b, &d9) == 0;
+            CHECK("rename fault remounts", mounted);
+            int dst_ok = mounted &&
+                         tushifs_stat(&fs9b, "/dst", &st9) == 0;
+            CHECK("rename fault dst exists", dst_ok);
+            int is_new = 0, is_old = 0;
+            if (dst_ok) {
+                if (tushifs_read(&fs9b, "/dst", 0, buf9, 4,
+                                 &n9) == 0 &&
+                    n9 == 4 && memcmp(buf9, "new!", 4) == 0)
+                    is_new = 1;
+                memset(buf9, 0, sizeof(buf9));
+                if (tushifs_read(&fs9b, "/dst", 8192, buf9, 4,
+                                 &n9) == 0 &&
+                    n9 == 4 && memcmp(buf9, "old!", 4) == 0)
+                    is_old = 1;
+            }
+            CHECK("rename fault dst old-or-new", is_new || is_old);
+            if (is_old && !is_new)
+                CHECK("rename fault src kept when dst old",
+                      tushifs_stat(&fs9b, "/src", &st9) == 0);
+            free(r9.data);
+        }
+    }
+    {
+        /* Review M3: NOSPC pre-check. A full directory (64
+         * entries, one block) on a full fs: rename to a new
+         * name in it fails NOSPC with the source intact, while
+         * rename replacing an existing entry succeeds in
+         * place despite zero free blocks. */
+        ramdisk_t r10;
+        blockdev_t d10 = make_dev(&r10, 2u * 1024u * 1024u);
+        tushifs_t fs10;
+        tushifs_stat_t st10;
+        uint64_t n10 = 0;
+        char name10[32];
+        int setup = tushifs_format(&d10) == 0 &&
+                    tushifs_mount(&fs10, &d10) == 0 &&
+                    tushifs_create(&fs10, "/d", 1) == 0;
+        for (int i = 0; setup && i < 64; i++) {
+            snprintf(name10, sizeof(name10), "/d/f%02d", i);
+            setup = tushifs_create(&fs10, name10, 0) == 0;
+        }
+        setup = setup && tushifs_create(&fs10, "/src", 0) == 0 &&
+                tushifs_write(&fs10, "/src", 0, "data", 4,
+                              &n10) == 0 &&
+                tushifs_create(&fs10, "/fill", 0) == 0;
+        static uint8_t fillbuf[65536];
+        memset(fillbuf, 0x5a, sizeof(fillbuf));
+        uint64_t off = 0;
+        while (setup && tushifs_free_blocks(&fs10) > 0) {
+            int rc = tushifs_write(&fs10, "/fill", off, fillbuf,
+                                   sizeof(fillbuf), &n10);
+            off += n10;
+            if (rc != 0)
+                break;
+            if (n10 == 0)
+                break;
+        }
+        CHECK("rename nospc setup full", setup &&
+                  tushifs_free_blocks(&fs10) == 0);
+        CHECK("rename nospc new name refused",
+              tushifs_rename(&fs10, "/src", "/d/newname") ==
+                  TUSHIFS_ERR_NOSPC);
+        CHECK("rename nospc src intact",
+              tushifs_stat(&fs10, "/src", &st10) == 0);
+        CHECK("rename nospc no partial dst",
+              tushifs_stat(&fs10, "/d/newname", &st10) ==
+                  TUSHIFS_ERR_NOENT);
+        CHECK("rename replace on full fs in place",
+              tushifs_rename(&fs10, "/src", "/d/f00") == 0);
+        char buf10[8] = {0};
+        CHECK("rename replace full content",
+              tushifs_read(&fs10, "/d/f00", 0, buf10, 4, &n10) ==
+                      0 &&
+                  n10 == 4 && memcmp(buf10, "data", 4) == 0);
+        free(r10.data);
     }
 
     printf("SUMMARY pass=%d fail=%d\n", passed, failed);

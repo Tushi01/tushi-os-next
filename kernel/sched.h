@@ -91,6 +91,9 @@ typedef struct task {
     void *proc; /* process_t when is_user */
     uint64_t syscall_count;
     uint64_t cpu_ticks; /* PIT ticks run (M7 task manager) */
+    uint64_t children_cpu_ticks; /* exited children's cpu_ticks,
+                                    accumulated at zombie time for
+                                    getrusage(RUSAGE_CHILDREN) */
     ipc_ring_t mailbox;
     struct task *ipc_send_waiters;
     struct task *ipc_recv_waiters;
@@ -104,6 +107,26 @@ typedef struct task {
     uint64_t clear_tid_addr;   /* CLONE_CHILD_CLEARTID / set_tid_address */
     int group_exit_code;       /* exit_group propagation to threads */
     int group_exit_pending;
+    char cwd[128];         /* cwd, absolute normalized (M12).
+                              Shared by all threads of the process:
+                              chdir/umask update every task with
+                              the same tgid+proc (CLONE_FS semantics
+                              always on, declared). */
+    uint32_t cwd_inode;    /* identity of the cwd directory:
+                              inode+generation captured at chdir
+                              and revalidated on resolve/getcwd,
+                              so a replaced/removed+recreated cwd
+                              is an honest ENOENT, never a silent
+                              redirect to another directory.
+                              0 = default "/" not yet captured. */
+    uint32_t cwd_generation;
+    int cwd_valid;         /* 0 = explicitly invalidated (rename
+                              could not rewrite it within 128
+                              bytes, or identity mismatch) */
+    int umask;             /* file creation mask (M12), shared
+                              across threads like cwd */
+    int dumpable;          /* prctl PR_SET_DUMPABLE (M12) */
+    int no_new_privs;      /* prctl PR_SET_NO_NEW_PRIVS (M12) */
     int in_kernel;         /* inside syscall_dispatch: signal_tick
                               must not force-terminate here, the task
                               may hold a kernel mutex (review) */
@@ -139,6 +162,9 @@ void sem_post(sem_t *s);
 void sched_init(uint64_t init_kstack_top);
 task_t *task_current(void);
 task_t *task_by_pid(int pid);
+/* Slot i in [0,TASK_MAX): task or NULL when free (M12 execve
+ * de-exec thread scan). Caller must tolerate state changes. */
+task_t *task_by_index(int i);
 int task_count_active(void);
 uint64_t sched_total_syscalls(void);
 void sched_count_syscall(void);
@@ -176,6 +202,17 @@ void task_group_exit(task_t *t, int code);
  * but none is a zombie, -1 when there is no such child. */
 int task_wait_child(int parent_pid, int pid, int *child_pid,
                     int *code_out, int *signal_out);
+/* Claim variant (review): like task_wait_child but a zombie
+ * child is only claimed (TASK_REAPING), not reaped, so the
+ * caller can copy the status to user first; on copy failure
+ * task_wait_child_unclaim makes it waitable again (status not
+ * lost), on success task_wait_child_finish reaps it. Also
+ * reports the child's uid (waitid si_uid). */
+int task_wait_child_claim(int parent_pid, int pid, int *child_pid,
+                          int *code_out, int *signal_out,
+                          int *uid_out);
+void task_wait_child_unclaim(int child_pid);
+void task_wait_child_finish(int child_pid);
 /* Snapshot up to max tasks into out (M7 task manager). Returns
  * the number of entries written. */
 int sched_snapshot(tushi_proc_info_t *out, int max);

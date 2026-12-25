@@ -1,6 +1,8 @@
-# Compatibilita' Linux — copertura (M11 fase 5, verificata)
+# Compatibilita' Linux — copertura (M12 Linux Foundation, verificata)
 
-> Stati aggiornati **dopo** i test QEMU M11 fase 5 (2026-12-25).
+> Stati aggiornati **dopo** i test QEMU M12 (2026-12-25).
+> Tabella syscall completa: docs/LINUX_SYSCALL_STATUS.md;
+> stato generale: docs/LINUX_COMPATIBILITY_STATUS.md.
 > `SUPPORTATA+TESTATA` = esercitata da un'app nominata qui sotto
 > in QEMU. `IMPLEMENTATA NON TESTATA` = codice presente, nessuna
 > app l'ha ancora esercitata. `ERRORE ONESTO` = ritorna un errore
@@ -14,6 +16,7 @@
 | `linux-hello` (`/bin/linux-hello`) | ELF64 statico nostdlib, syscall grezze | Marker `LINUX-HELLO/AUXV-OK/FILE-OK/BRK-OK/MMAPP-OK/ENOSYS-OK/APP-OK`, exit 7 |
 | `linux-posix` (`/bin/linux-posix`) | ELF64 statico nostdlib, syscall grezze | Marker `LINUX-SIGNAL/PIPE/SIGPIPE/FORK/SIGSEGV/EINTR/CLONE-FUTEX/DIRENT-MPROTECT/POSIX-APP-OK`, exit 11; 67 check interni, `POSIX-FAIL n` se uno cade |
 | `linux-dynamic` (`/bin/linux-dynamic`) | ET_DYN, `PT_INTERP=/lib/ld-tushi.so.1`, linkata a `libtushilinux.so.1` (nostra) | `LD-TUSHI-OK`, `LINUX-DYNAMIC-OK`, exit 12 |
+| `linux-m12` (`/bin/linux-m12`) | ELF64 statico nostdlib, syscall grezze | Marker `M12-EXEC-*/FS/PRCTL/MEM/SIGNAL/THREAD/APP-OK`, exit 13; check numerati, `M12-FAIL n` |
 
 Nessun binario con libc vera (glibc/musl) e' stato eseguito:
 **musl/glibc NOT TESTED**. L'interp accettato e' solo il nostro
@@ -77,22 +80,30 @@ PLT, dato esportato via GLOB_DAT, contatore mutato dalla lib).
   per console. `getdents64` (max 64 entry per listing, dichiarato).
 - **mmap** anonima e file-backed privata (copia, niente
   write-back; `MAP_SHARED` = `ENOSYS`), **mprotect** reale
-  incl. `PROT_NONE` e ritorno a RW (W+X rifiutata).
+  incl. `PROT_NONE` e ritorno a RW (W+X rifiutata),
+  **madvise** DONTNEED reale, **mremap** arena.
+- **execve vera (M12)**: rollback su errore, argv/envp/auxv,
+  PT_INTERP, CLOEXEC, handler reset/SIG_IGN, caps azzerate,
+  de-exec thread con gate clone/fork.
+- **cwd/dirfd reali (M12)** con identita inode+generation,
+  rename replace in-place, truncate/ftruncate,
+  fsync/fdatasync, umask+mode, statx, readlink EINVAL,
+  waitid, prctl minimo. Symlink/hardlink: EPERM onesto.
 
 ## Tabella syscall (estratto; default = `-ENOSYS`)
 
 | N. | Syscall | Stato | Note |
 |----|---------|-------|-------|
 | 0/1/3 | read/write/close | SUPPORTATA+TESTATA | console, file, pipe |
-| 2/257 | open/openat | SUPPORTATA+TESTATA | solo AT_FDCWD per openat |
+| 2/257 | open/openat | SUPPORTATA+TESTATA | dirfd reali + AT_FDCWD, mode/umask |
 | 4/5/6/262 | stat/fstat/lstat/newfstatat | SUPPORTATA+TESTATA (fstat) | struct stat 144 B |
 | 7/271 | poll/ppoll | SUPPORTATA+TESTATA (poll) | ppoll con sigmask |
 | 8 | lseek | SUPPORTATA+TESTATA | pipe = ESPIPE |
 | 9/10/11/12 | mmap/mprotect/munmap/brk | SUPPORTATA+TESTATA | vedi sopra |
-| 13/14/15/127/130 | rt_sig* | SUPPORTATA+TESTATA | sigsuspend implementata non testata |
+| 13/14/15/127/130 | rt_sig* | SUPPORTATA+TESTATA | sigsuspend testata linux-m12 |
 | 16 | ioctl | SUPPORTATA+TESTATA | TIOCGWINSZ 80x24 su console, FIONREAD; resto ENOTTY |
-| 17/18/19/20 | pread/pwrite/readv/writev | IMPLEMENTATA NON TESTATA | iovec validati |
-| 21/269 | access/faccessat | IMPLEMENTATA NON TESTATA | |
+| 17/18/19/20 | pread/pwrite/readv/writev | SUPPORTATA+TESTATA (pread/pwrite) | readv/writev implementati non testati; fd ostile EBADF, pipe ESPIPE |
+| 21/269/439 | access/faccessat/faccessat2 | SUPPORTATA+TESTATA | mode verificato, dirfd |
 | 22/293 | pipe/pipe2 | SUPPORTATA+TESTATA | |
 | 24 | sched_yield | IMPLEMENTATA NON TESTATA | |
 | 32/33/292 | dup/dup2/dup3 | SUPPORTATA+TESTATA | |
@@ -101,25 +112,25 @@ PLT, dato esportato via GLOB_DAT, contatore mutato dalla lib).
 | 39/110/186 | getpid/getppid/gettid | SUPPORTATA+TESTATA | getpid = tgid |
 | 41 | socket | NON IMPLEMENTATA | ENOSYS provato da linux-posix |
 | 56 | clone | SUPPORTATA+TESTATA | thread; senza VM+stack = fork |
-| 57/58 | fork/vfork | SUPPORTATA+TESTATA | vfork = fork, padre non sospeso |
-| 59 | execve | NON IMPLEMENTATA | ENOSYS provato |
+| 57/58 | fork/vfork | SUPPORTATA+TESTATA | vfork = fork, padre non sospeso (linux-m12); durante exec EAGAIN |
+| 59 | execve | SUPPORTATA+TESTATA | rollback/CLOEXEC/de-exec, linux-m12 |
 | 60/231 | exit/exit_group | SUPPORTATA+TESTATA | exit = solo thread |
 | 61 | wait4 | SUPPORTATA+TESTATA | stato exit e segnale |
 | 62/200/234 | kill/tkill/tgkill | SUPPORTATA+TESTATA (kill) | niente process group (pid<=0 ENOSYS) |
 | 63 | uname | SUPPORTATA+TESTATA | `TushiOS`/`x86_64` |
 | 72 | fcntl | SUPPORTATA+TESTATA | vedi fd |
-| 79/80 | getcwd/chdir | IMPLEMENTATA NON TESTATA | cwd solo `/`, altre dir ENOSYS |
-| 83/84/87/258/263 | mkdir/rmdir/unlink(+at) | IMPLEMENTATA NON TESTATA | solo AT_FDCWD |
+| 79/80/81 | getcwd/chdir/fchdir | SUPPORTATA+TESTATA | cwd condivisa tra thread con identita inode+generation, ENOENT se sostituita/rimossa |
+| 83/84/87/258/263 | mkdir/rmdir/unlink(+at) | SUPPORTATA+TESTATA | dirfd reali, mode/umask |
 | 102/104/105/106/107/108 | get/set uid/gid | IMPLEMENTATA NON TESTATA | setuid root-only |
 | 158 | arch_prctl | SUPPORTATA+TESTATA | SET_FS/GET_FS (TLS clone) |
 | 202 | futex | SUPPORTATA+TESTATA | wait/wake privati |
 | 217 | getdents64 | SUPPORTATA+TESTATA | /bin elencato |
-| 218 | set_tid_address | IMPLEMENTATA NON TESTATA | |
+| 218 | set_tid_address | SUPPORTATA+TESTATA | linux-m12 |
 | 228 | clock_gettime | SUPPORTATA+TESTATA | realtime da RTC, monotonic da tick |
 | 273 | set_robust_list | IMPLEMENTATA NON TESTATA | no-op dichiarato |
-| 302 | prlimit64 | ERRORE ONESTO ENOSYS | |
+| 302 | prlimit64 | SUPPORTATA+TESTATA (get) | limiti reali, set ENOSYS dichiarato |
 | 318 | getrandom | SUPPORTATA+TESTATA | **non crittografico**, dichiarato |
 | altro | — | NON IMPLEMENTATA | `-ENOSYS` (provato con 999) |
 
-Path assoluti TushiFS; niente `/proc`, `/dev`, symlink. Socket
+Path relativi/cwd/dirfd TushiFS; niente `/proc`, `/dev`, symlink. Socket
 Linux: **non implementati** (lo stack di rete M9 resta nativo).

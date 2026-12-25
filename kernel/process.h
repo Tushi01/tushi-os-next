@@ -79,6 +79,12 @@ typedef struct process {
      * space are freed only when it reaches 0. */
     int refcount;
     int leader_pid;
+    int exec_busy; /* an execve load/de-exec is in flight (M12) */
+    int gate_users; /* fork/clone/win-thread creations in flight:
+                       execve refuses EAGAIN while > 0 and they
+                       refuse EAGAIN while exec_busy, so a thread
+                       can never be created into (or copy) an
+                       image being replaced (review H3) */
     sigaction_t sigactions[PROCESS_MAX_SIGNALS];
     uint64_t sig_restorer_va; /* kernel-provided rt_sigreturn stub */
     win_module_t win_modules[PROCESS_MAX_WIN_MODULES];
@@ -110,6 +116,29 @@ typedef struct {
 } spawn_opts_t;
 int process_spawn(const spawn_opts_t *opts);
 
+/* Replace the calling task's image (Linux execve, M12). path,
+ * argv and envp are kernel copies, path absolute normalized.
+ * On success never returns (enters ring 3 in the new image,
+ * same pid/tgid, fds minus FD_CLOEXEC, cwd/umask/uid/gid and
+ * blocked/pending signals preserved, caught handlers reset
+ * to SIG_DFL, SIG_IGN kept). Capabilities are CLEARED at
+ * commit (review M1: caps are spawn grants, never carried
+ * across exec; uid 0 keeps its implicit root caps, and
+ * PR_SET_NO_NEW_PRIVS is therefore always respected). On
+ * failure returns negative TUSHI_E* with the original image
+ * and every thread fully intact: the only EAGAIN paths are
+ * before the load (another exec, or a fork/clone creation in
+ * flight). After a successful load, sibling threads are
+ * SIGKILLed (re-scanned every tick) and de-exec waits until
+ * they have all exited -- no timeout that could report
+ * failure after killing some of them. Clone/fork during the
+ * exec get EAGAIN. Exec from a non-leader thread and exec
+ * with fb/shm mappings are honest ENOSYS. No setuid bit
+ * exists in TushiFS perms, so no privilege escalation is
+ * possible through exec. */
+int process_execve(const char *path, int argc,
+                   const char *const *argv, int envc,
+                   const char *const *envp);
 /* Pre-create kernel page-table levels for the exec scratch
  * windows so frame accounting around spawns is stable. */
 void process_exec_warmup(void);
@@ -165,6 +194,14 @@ int64_t process_mmap_file(int fd, uint64_t offset, uint64_t len,
 /* Read/write bytes in the current process address space through
  * page-table walks (validates USER pages; write needs WRITE).
  * Used for clear_tid, TLS setup and module registry parsing. */
+/* Linux madvise (M12): DONTNEED zeroes anonymous arena pages
+ * for real; NORMAL/RANDOM/SEQUENTIAL/WILLNEED are advisory
+ * no-ops; anything else EINVAL. */
+int process_madvise(uint64_t addr, uint64_t len, uint64_t advice);
+/* Linux mremap (M12) for mmap-arena ranges: shrink in place,
+ * grow by move+copy (MREMAP_MAYMOVE required to grow). */
+int64_t process_mremap(uint64_t addr, uint64_t old_len,
+                       uint64_t new_len, uint64_t flags);
 int process_rw_current(uint64_t va, void *buf, uint64_t len, int write);
 /* Windows module registry runtime (LoadLibrary & friends):
  * implemented in process.c next to the PE loader. All return

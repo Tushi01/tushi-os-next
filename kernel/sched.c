@@ -199,10 +199,24 @@ static void task_clear(task_t *t)
         t->fds[i] = i < 3 ? FD_CONSOLE_BASE - i : FD_CLOSED;
         t->fd_flags[i] = 0;
     }
+    t->cwd[0] = '/';
+    t->cwd[1] = '\0';
+    t->cwd_inode = 0; /* capture on first validated use */
+    t->cwd_generation = 0;
+    t->cwd_valid = 1;
+    t->umask = 022;
+    t->dumpable = 1;
     ipc_ring_init(&t->mailbox);
 }
 
 task_t *task_current(void) { return g_current; }
+
+task_t *task_by_index(int i)
+{
+    if (i < 0 || i >= TASK_MAX || g_tasks[i].state == TASK_FREE)
+        return NULL;
+    return &g_tasks[i];
+}
 
 task_t *task_by_pid(int pid)
 {
@@ -534,6 +548,14 @@ static void task_become_zombie(task_t *t, int code, int sig)
     t->exit_code = code;
     t->exit_signal = sig;
     t->state = TASK_ZOMBIE;
+    /* RUSAGE_CHILDREN accounting: credit the parent (threads
+     * are not waitable children and do not count). */
+    if (!t->is_thread && t->parent_pid > 0 &&
+        t->parent_pid != t->id) {
+        task_t *par = task_by_pid(t->parent_pid);
+        if (par)
+            par->children_cpu_ticks += t->cpu_ticks;
+    }
     /* Children become orphans: reparent to init, idle reaps. */
     for (int i = 0; i < TASK_MAX; i++) {
         if (g_tasks[i].parent_pid == t->id && g_tasks[i].id != t->id) {
@@ -693,10 +715,13 @@ int sched_snapshot(tushi_proc_info_t *out, int max)
     return n;
 }
 
-int task_wait_child(int parent_pid, int pid, int *child_pid,
-                    int *code_out, int *signal_out)
+int task_wait_child_claim(int parent_pid, int pid, int *child_pid,
+                          int *code_out, int *signal_out,
+                          int *uid_out)
 {
     int found = 0;
+    uint64_t flags = hal_read_rflags();
+    hal_cli();
     for (int i = 0; i < TASK_MAX; i++) {
         task_t *t = &g_tasks[i];
         if (t->state == TASK_FREE || t->parent_pid != parent_pid ||
@@ -706,13 +731,48 @@ int task_wait_child(int parent_pid, int pid, int *child_pid,
             continue;
         found = 1;
         if (t->state == TASK_ZOMBIE) {
-            int id = t->id;
-            int rc = task_wait_nohang_ex(id, code_out, signal_out);
-            if (rc == 1) {
-                *child_pid = id;
-                return 1;
-            }
+            t->state = TASK_REAPING; /* claim under cli */
+            *child_pid = t->id;
+            if (code_out)
+                *code_out = t->exit_code;
+            if (signal_out)
+                *signal_out = t->exit_signal;
+            if (uid_out)
+                *uid_out = t->uid;
+            if (flags & (1ULL << 9))
+                hal_sti();
+            return 1;
         }
     }
+    if (flags & (1ULL << 9))
+        hal_sti();
     return found ? 0 : -1;
+}
+
+void task_wait_child_unclaim(int child_pid)
+{
+    uint64_t flags = hal_read_rflags();
+    hal_cli();
+    task_t *t = task_by_pid(child_pid);
+    if (t && t->state == TASK_REAPING)
+        t->state = TASK_ZOMBIE; /* waitable again, status kept */
+    if (flags & (1ULL << 9))
+        hal_sti();
+}
+
+void task_wait_child_finish(int child_pid)
+{
+    task_t *t = task_by_pid(child_pid);
+    if (t && t->state == TASK_REAPING)
+        task_reap(t);
+}
+
+int task_wait_child(int parent_pid, int pid, int *child_pid,
+                    int *code_out, int *signal_out)
+{
+    int rc = task_wait_child_claim(parent_pid, pid, child_pid,
+                                   code_out, signal_out, NULL);
+    if (rc == 1)
+        task_wait_child_finish(*child_pid);
+    return rc;
 }

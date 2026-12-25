@@ -14,6 +14,28 @@
 #include "vfs.h"
 #include "tushi/syscall.h"
 
+static int spawn_wait_caps(const char *path, const char *argv0,
+                           const char *argv1, uint32_t caps,
+                           int *code_out)
+{
+    const char *argv[] = {argv0, argv1};
+    spawn_opts_t opts;
+    memset(&opts, 0, sizeof(opts));
+    opts.path = path;
+    opts.argc = argv1 ? 2 : 1;
+    opts.argv = argv;
+    opts.uid = 1000;
+    opts.gid = 1000;
+    opts.caps = caps;
+    opts.parent_pid = task_current()->id;
+    int pid = process_spawn(&opts);
+    if (pid < 0)
+        return pid;
+    if (task_wait(pid, code_out) != 0)
+        return -TUSHI_ESRCH;
+    return 0;
+}
+
 static int spawn_wait(const char *path, const char *argv0,
                       uint64_t force_base, int *code_out)
 {
@@ -105,6 +127,29 @@ int m6_selftest(int level)
         return level;
     }
     serial_puts("COMPAT-LINUX-DYNAMIC-OK\n");
+
+    /* M12 Linux Foundation app: execve/cwd/dirfd/fs/mem/signals/
+     * threads, exit 13. */
+    if (spawn_wait("/bin/linux-m12", "linux-m12", 0, &code) != 0 ||
+        code != 13) {
+        klog(LOG_ERROR, "m6", "linux-m12 failed code=%d",
+             (int64_t)code);
+        serial_puts("M6-SELFTEST-FAIL\n");
+        return level;
+    }
+    serial_puts("COMPAT-LINUX-M12-OK\n");
+
+    /* Review M1: spawn linux-m12 with uid 1000 + ALL caps; its
+     * caps-exec mode execs native permtest, which only passes
+     * if exec cleared the caps (caps==0, disk/fb/net denied). */
+    if (spawn_wait_caps("/bin/linux-m12", "linux-m12", "caps-exec",
+                        TUSHI_CAP_ALL, &code) != 0 || code != 0) {
+        klog(LOG_ERROR, "m6", "caps-exec failed code=%d",
+             (int64_t)code);
+        serial_puts("M6-SELFTEST-FAIL\n");
+        return level;
+    }
+    serial_puts("COMPAT-LINUX-CAPS-EXEC-OK\n");
     task_sleep(2);
     klog(LOG_INFO, "m6", "frames after COMPAT-LINUX-DYNAMIC-OK: %u",
          frames_free_count());

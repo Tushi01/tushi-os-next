@@ -169,7 +169,19 @@ dichiarata da misura QEMU/TCG, desktop reliability riverificata
 (crash client + BYE pulito). Matrici solo app nominate:
 docs/COMPAT-LINUX.md, docs/COMPAT-WINDOWS.md.
 
-## Oltre M11 (non fatto, dichiarato)
+## M12 — Linux Foundation (Linux-first) — IMPLEMENTATO + TESTATO (QEMU)
+Fix regressione CI shell session (run 51831626310, driver
+marker-driven, assert invariati). execve vera con rollback/
+CLOEXEC/de-exec, cwd per-processo + dirfd reali, rename,
+truncate/ftruncate, fsync/fdatasync, umask+mode, statx,
+readlink EINVAL, waitid, prctl minimo, arch_prctl GS,
+madvise DONTNEED, mremap. App nominata linux-m12 (exit 13) +
+host test path/rename. Docs: LINUX_COMPATIBILITY_STATUS,
+LINUX_SYSCALL_STATUS, LINUX_RUNTIME, LINUX_APPLICATION_MATRIX,
+DEVELOPMENT_STATUS. musl/glibc NOT TESTED (M13), MAP_SHARED/
+socket/symlink dichiarati non fatti.
+
+## Oltre M12 (non fatto, dichiarato)
 Hardware reale con Tushi (boot su ASUS/Acer, HCL vera),
 compatibilita' app terze Linux/Windows oltre le app nominate,
 scheduler multi-core (runqueue per-CPU), xHCI/HDA, journaling

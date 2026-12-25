@@ -15,6 +15,7 @@
 #include "gpt.h"
 #include "tushi/syscall.h"
 #include "cred.h"
+#include "path_resolve.h"
 
 #define OPEN_MAX 32
 #define PATH_MAX 128
@@ -440,6 +441,30 @@ static int copy_path(char *dst, uint64_t user_path)
     return -TUSHI_EINVAL; /* too long */
 }
 
+/* Copy a user path and resolve it against the task cwd (M12):
+ * relative paths and "." / ".." become absolute normalized. */
+int vfs_cwd_base(task_t *t, char *out, int cap); /* below */
+
+static int resolve_user_path(task_t *t, uint64_t user_path, char *out)
+{
+    char raw[PATH_MAX];
+    int rc = copy_path(raw, user_path);
+    if (rc != 0)
+        return rc;
+    char base[PATH_MAX];
+    if (raw[0] == '/') {
+        base[0] = '/';
+        base[1] = '\0';
+    } else {
+        rc = vfs_cwd_base(t, base, sizeof(base));
+        if (rc != 0)
+            return rc; /* cwd identity lost: honest ENOENT */
+    }
+    if (tushi_path_resolve(base, raw, out, PATH_MAX) != 0)
+        return -TUSHI_EINVAL;
+    return 0;
+}
+
 static open_file_t *fd_lookup(task_t *t, int fd)
 {
     if (fd < 0 || fd >= TASK_FD_MAX)
@@ -452,12 +477,30 @@ static open_file_t *fd_lookup(task_t *t, int fd)
 
 int64_t vfs_open(task_t *t, uint64_t user_path, uint64_t flags)
 {
+    char path[PATH_MAX];
+    int rc = resolve_user_path(t, user_path, path);
+    if (rc != 0)
+        return rc;
+    return vfs_open_path(t, path, flags, -1);
+}
+
+/* Kernel-path open (M12): path is absolute normalized. mode >= 0
+ * is the creation mode, masked by the task umask; -1 keeps the
+ * historical default perms. */
+int64_t vfs_open_path(task_t *t, const char *path_in, uint64_t flags,
+                      int mode)
+{
     if (!g_mounted)
         return -TUSHI_ENOENT;
     char path[PATH_MAX];
-    int rc = copy_path(path, user_path);
-    if (rc != 0)
-        return rc;
+    int rc = 0;
+    for (int i = 0; i < PATH_MAX; i++) {
+        path[i] = path_in[i];
+        if (!path[i])
+            break;
+        if (i == PATH_MAX - 1)
+            return -TUSHI_EINVAL;
+    }
     int slot = -1;
     for (int i = 0; i < TASK_FD_MAX; i++)
         if (t->fds[i] == FD_CLOSED) {
@@ -501,8 +544,10 @@ int64_t vfs_open(task_t *t, uint64_t user_path, uint64_t flags)
         return rc;
     }
     tushifs_stat_t st;
+    int just_created = 0;
     rc = tushifs_stat(&g_fs, path, &st);
     if (rc == TUSHIFS_ERR_NOENT && (flags & TUSHI_OPEN_CREATE)) {
+        just_created = 1;
         int prc = parent_write_ok(t, path);
         if (prc != 0) {
             g_open[idx].used = 0;
@@ -512,10 +557,15 @@ int64_t vfs_open(task_t *t, uint64_t user_path, uint64_t flags)
         }
         rc = tushifs_create_owner_gid(&g_fs, path, 0, (uint32_t)t->uid,
                                  (uint32_t)t->gid);
+        if (rc == 0 && mode >= 0)
+            rc = tushifs_chmod(&g_fs, path,
+                               (uint16_t)(mode & ~t->umask & 0777));
         if (rc == 0)
             rc = tushifs_stat(&g_fs, path, &st);
     }
-    if (rc == 0 && !st.is_dir) {
+    /* Linux: a just-created file is opened without the inode
+     * permission check (mode 0 + O_CREAT|O_WRONLY succeeds). */
+    if (rc == 0 && !st.is_dir && !just_created) {
         uint32_t need = (can_read ? 4u : 0u) | (can_write ? 2u : 0u);
         if (!perm_ok(t, &st, need)) {
             g_open[idx].used = 0;
@@ -748,7 +798,7 @@ int64_t vfs_stat(task_t *t, uint64_t user_path, uint64_t user_buf)
     if (!g_mounted)
         return -TUSHI_ENOENT;
     char path[PATH_MAX];
-    int rc = copy_path(path, user_path);
+    int rc = resolve_user_path(t, user_path, path);
     if (rc != 0)
         return rc;
     mutex_lock(&g_fs_mutex);
@@ -802,7 +852,7 @@ int64_t vfs_listdir(task_t *t, uint64_t user_path, uint64_t user_buf,
     if (len > TUSHI_SYSCALL_MAX_TRANSFER)
         return -TUSHI_EINVAL;
     char path[PATH_MAX];
-    int rc = copy_path(path, user_path);
+    int rc = resolve_user_path(t, user_path, path);
     if (rc != 0)
         return rc;
     char buf[4096]; /* per-call: no cross-process race */
@@ -844,7 +894,7 @@ int64_t vfs_chmod(task_t *t, uint64_t user_path, uint64_t perms)
     if (g_read_only)
         return -TUSHI_EROFS;
     char path[PATH_MAX];
-    int rc = copy_path(path, user_path);
+    int rc = resolve_user_path(t, user_path, path);
     if (rc != 0)
         return rc;
     mutex_lock(&g_fs_mutex);
@@ -879,7 +929,7 @@ int64_t vfs_mkdir(task_t *t, uint64_t user_path)
     if (g_read_only)
         return -TUSHI_EROFS;
     char path[PATH_MAX];
-    int rc = copy_path(path, user_path);
+    int rc = resolve_user_path(t, user_path, path);
     if (rc != 0)
         return rc;
     mutex_lock(&g_fs_mutex);
@@ -900,7 +950,7 @@ int64_t vfs_unlink(task_t *t, uint64_t user_path)
     if (g_read_only)
         return -TUSHI_EROFS;
     char path[PATH_MAX];
-    int rc = copy_path(path, user_path);
+    int rc = resolve_user_path(t, user_path, path);
     if (rc != 0)
         return rc;
     mutex_lock(&g_fs_mutex);
@@ -1086,7 +1136,9 @@ int64_t vfs_getdents64(task_t *t, int fd, uint64_t user_buf, uint64_t len)
     /* Collect entries (dirs here are small; cap declared: a
      * directory with >64 entries returns the first 64 then EOF,
      * which the compat matrix documents). */
-    static struct dent_ctx dc;
+    struct dent_ctx dc; /* stack: entries are copied to user
+                           after g_fs_mutex is dropped, a static
+                           here raced with the next getdents */
     dc.count = 0;
     dc.overflow = 0;
     char path[PATH_MAX];
@@ -1131,4 +1183,466 @@ int64_t vfs_getdents64(task_t *t, int fd, uint64_t user_buf, uint64_t len)
         of->offset = idx;
     mutex_unlock(&g_fs_mutex);
     return (int64_t)done;
+}
+
+/* ---------------- M12: kernel-path operations ----------------
+ * Paths are absolute normalized (resolve_user_path / dirfd join
+ * in the syscall layer). Permission rules match the user-path
+ * entry points: ancestors execute, parent write+execute for
+ * create/unlink/rename, owner bits for access/truncate. */
+
+int vfs_stat_path(task_t *t, const char *path, tushi_stat_t *out)
+{
+    if (!g_mounted)
+        return -TUSHI_ENOENT;
+    mutex_lock(&g_fs_mutex);
+    int rc = ancestors_ok(t, path);
+    tushifs_stat_t st;
+    if (rc == 0) {
+        int trc = tushifs_stat(&g_fs, path, &st);
+        rc = trc == 0 ? 0 : map_err(trc);
+    }
+    mutex_unlock(&g_fs_mutex);
+    if (rc != 0)
+        return rc;
+    out->size = st.size;
+    out->inode = st.inode;
+    out->is_dir = st.is_dir;
+    out->perms = st.perms;
+    out->owner_uid = st.owner_uid;
+    out->owner_gid = st.owner_gid;
+    return 0;
+}
+
+int64_t vfs_access_path(task_t *t, const char *path, uint32_t need)
+{
+    if (!g_mounted)
+        return -TUSHI_ENOENT;
+    mutex_lock(&g_fs_mutex);
+    int rc = ancestors_ok(t, path);
+    tushifs_stat_t st;
+    if (rc == 0) {
+        int trc = tushifs_stat(&g_fs, path, &st);
+        rc = trc == 0 ? 0 : map_err(trc);
+    }
+    if (rc == 0 && need && !perm_ok(t, &st, need))
+        rc = -TUSHI_EACCES;
+    mutex_unlock(&g_fs_mutex);
+    return rc;
+}
+
+int64_t vfs_mkdir_path(task_t *t, const char *path, int mode)
+{
+    if (!g_mounted)
+        return -TUSHI_ENOENT;
+    if (g_read_only)
+        return -TUSHI_EROFS;
+    mutex_lock(&g_fs_mutex);
+    int rc = parent_write_ok(t, path);
+    if (rc == 0) {
+        int trc = tushifs_create_owner_gid(&g_fs, path, 1,
+                                           (uint32_t)t->uid,
+                                           (uint32_t)t->gid);
+        rc = trc == 0 ? 0 : map_err(trc);
+        if (rc == 0 && mode >= 0) {
+            trc = tushifs_chmod(&g_fs, path,
+                                (uint16_t)(mode & ~t->umask & 0777));
+            rc = trc == 0 ? 0 : map_err(trc);
+        }
+    }
+    mutex_unlock(&g_fs_mutex);
+    return rc;
+}
+
+/* want_dir: 1 = rmdir semantics (target must be a directory),
+ * 0 = unlink semantics (directory target is EISDIR), -1 = legacy
+ * native behaviour (either). */
+int64_t vfs_unlink_path(task_t *t, const char *path, int want_dir)
+{
+    if (!g_mounted)
+        return -TUSHI_ENOENT;
+    if (g_read_only)
+        return -TUSHI_EROFS;
+    mutex_lock(&g_fs_mutex);
+    int rc = parent_write_ok(t, path);
+    tushifs_stat_t st;
+    if (rc == 0) {
+        int trc = tushifs_stat(&g_fs, path, &st);
+        rc = trc == 0 ? 0 : map_err(trc);
+    }
+    if (rc == 0 && want_dir == 1 && !st.is_dir)
+        rc = -TUSHI_ENOTDIR;
+    if (rc == 0 && want_dir == 0 && st.is_dir)
+        rc = -TUSHI_EISDIR;
+    if (rc == 0) {
+        int trc = tushifs_unlink(&g_fs, path);
+        rc = trc == 0 ? 0 : map_err(trc);
+    }
+    mutex_unlock(&g_fs_mutex);
+    return rc;
+}
+
+/* Rewrite a stored path under a renamed prefix (open files and
+ * task cwds follow the inode's new name, like Linux). Returns
+ * 0 when the path matched the prefix but the rewritten name
+ * does not fit: callers must invalidate explicitly (cwd) or
+ * rely on the identity check (open fd -> EBADF), never leave a
+ * silently stale path in use (review M2). */
+static int rename_rewrite(char *path, const char *old_path,
+                          const char *new_path)
+{
+    int olen = 0;
+    while (old_path[olen])
+        olen++;
+    int i = 0;
+    while (i < olen && path[i] == old_path[i])
+        i++;
+    if (i != olen || (path[olen] != '\0' && path[olen] != '/'))
+        return 1; /* not under the renamed prefix */
+    char tmp[PATH_MAX];
+    int nlen = 0;
+    while (new_path[nlen])
+        nlen++;
+    int suffix = 0;
+    while (path[olen + suffix])
+        suffix++;
+    if (nlen + suffix >= PATH_MAX)
+        return 0; /* overflow: caller invalidates */
+    for (i = 0; i < nlen; i++)
+        tmp[i] = new_path[i];
+    for (i = 0; i < suffix; i++)
+        tmp[nlen + i] = path[olen + i];
+    tmp[nlen + suffix] = '\0';
+    for (i = 0; i <= nlen + suffix; i++)
+        path[i] = tmp[i];
+    return 1;
+}
+
+int64_t vfs_rename_path(task_t *t, const char *old_path,
+                        const char *new_path)
+{
+    if (!g_mounted)
+        return -TUSHI_ENOENT;
+    if (g_read_only)
+        return -TUSHI_EROFS;
+    mutex_lock(&g_fs_mutex);
+    int rc = parent_write_ok(t, old_path);
+    if (rc == 0)
+        rc = parent_write_ok(t, new_path);
+    if (rc == 0) {
+        int trc = tushifs_rename(&g_fs, old_path, new_path);
+        rc = trc == 0 ? 0 : map_err(trc);
+    }
+    if (rc == 0) {
+        for (int i = 0; i < OPEN_MAX; i++)
+            if (g_open[i].used)
+                rename_rewrite(g_open[i].path, old_path, new_path);
+        for (int i = 0; i < TASK_MAX; i++) {
+            task_t *o = task_by_index(i);
+            if (o && o->cwd[0] &&
+                !rename_rewrite(o->cwd, old_path, new_path))
+                o->cwd_valid = 0; /* explicit, under fs mutex:
+                                     no torn/stale cwd string */ 
+        }
+    }
+    mutex_unlock(&g_fs_mutex);
+    return rc;
+}
+
+int64_t vfs_truncate_path(task_t *t, const char *path, uint64_t len)
+{
+    if (!g_mounted)
+        return -TUSHI_ENOENT;
+    if (g_read_only)
+        return -TUSHI_EROFS;
+    mutex_lock(&g_fs_mutex);
+    int rc = ancestors_ok(t, path);
+    tushifs_stat_t st;
+    if (rc == 0) {
+        int trc = tushifs_stat(&g_fs, path, &st);
+        rc = trc == 0 ? 0 : map_err(trc);
+    }
+    if (rc == 0 && st.is_dir)
+        rc = -TUSHI_EISDIR;
+    if (rc == 0 && !perm_ok(t, &st, 2))
+        rc = -TUSHI_EACCES;
+    if (rc == 0) {
+        int trc = tushifs_truncate(&g_fs, path, len);
+        rc = trc == 0 ? 0 : map_err(trc);
+    }
+    mutex_unlock(&g_fs_mutex);
+    return rc;
+}
+
+int64_t vfs_ftruncate(task_t *t, int fd, uint64_t len)
+{
+    if (g_read_only)
+        return -TUSHI_EROFS;
+    mutex_lock(&g_fs_mutex);
+    open_file_t *of = fd_lookup(t, fd);
+    if (!of) {
+        mutex_unlock(&g_fs_mutex);
+        return -TUSHI_EBADF;
+    }
+    if (of->is_dir) {
+        mutex_unlock(&g_fs_mutex);
+        return -TUSHI_EINVAL; /* Linux ftruncate on dir fd */
+    }
+    if (!of->can_write) {
+        mutex_unlock(&g_fs_mutex);
+        return -TUSHI_EINVAL; /* Linux: not opened for writing */
+    }
+    if (!fd_identity_ok(of)) {
+        mutex_unlock(&g_fs_mutex);
+        return -TUSHI_EBADF;
+    }
+    int trc = tushifs_truncate(&g_fs, of->path, len);
+    mutex_unlock(&g_fs_mutex);
+    return trc == 0 ? 0 : map_err(trc);
+}
+
+/* fsync/fdatasync on a file fd: mutations already flush, this
+ * flushes the device cache again and reports real errors. */
+int64_t vfs_fsync(task_t *t, int fd)
+{
+    mutex_lock(&g_fs_mutex);
+    open_file_t *of = fd_lookup(t, fd);
+    if (!of) {
+        mutex_unlock(&g_fs_mutex);
+        return -TUSHI_EBADF;
+    }
+    int trc = tushifs_sync(&g_fs);
+    mutex_unlock(&g_fs_mutex);
+    return trc == 0 ? 0 : map_err(trc);
+}
+
+/* Path of an open directory fd (dirfd base, M12). The open file
+ * is path-based with identity checks, so the stored path is the
+ * directory the fd names; a renamed directory keeps resolving
+ * through its new name only if the caller reopens it (declared:
+ * dirfd follows the path captured at open, identity-checked on
+ * use through the resolved path's ancestors). */
+static int fd_path_common(task_t *t, int fd, char *out, int cap,
+                          int want_dir)
+{
+    mutex_lock(&g_fs_mutex);
+    open_file_t *of = fd_lookup(t, fd);
+    if (!of) {
+        mutex_unlock(&g_fs_mutex);
+        return -TUSHI_EBADF;
+    }
+    if (want_dir && !of->is_dir) {
+        mutex_unlock(&g_fs_mutex);
+        return -TUSHI_ENOTDIR;
+    }
+    if (!fd_identity_ok(of)) {
+        mutex_unlock(&g_fs_mutex);
+        return -TUSHI_EBADF;
+    }
+    int i = 0;
+    while (of->path[i] && i < cap - 1) {
+        out[i] = of->path[i];
+        i++;
+    }
+    out[i] = '\0';
+    mutex_unlock(&g_fs_mutex);
+    return of->path[i] ? -TUSHI_EINVAL : 0;
+}
+
+/* pwrite without moving the fd offset (M12: fixes the declared
+ * seek+write pwrite64). Kernel buffer in, bytes out. */
+int64_t vfs_pwrite_kernel(task_t *t, int fd, const void *buf,
+                          uint64_t len, uint64_t offset)
+{
+    if (g_read_only)
+        return -TUSHI_EROFS;
+    mutex_lock(&g_fs_mutex);
+    open_file_t *of = fd_lookup(t, fd);
+    if (!of) {
+        mutex_unlock(&g_fs_mutex);
+        return -TUSHI_EBADF;
+    }
+    if (of->is_dir) {
+        mutex_unlock(&g_fs_mutex);
+        return -TUSHI_EISDIR;
+    }
+    if (!of->can_write) {
+        mutex_unlock(&g_fs_mutex);
+        return -TUSHI_EBADF;
+    }
+    if (!fd_identity_ok(of)) {
+        mutex_unlock(&g_fs_mutex);
+        return -TUSHI_EBADF;
+    }
+    uint64_t wrote = 0;
+    int rc = tushifs_write(&g_fs, of->path, offset, buf, len, &wrote);
+    mutex_unlock(&g_fs_mutex);
+    if (rc != 0 && wrote == 0)
+        return map_err(rc);
+    return (int64_t)wrote;
+}
+
+int64_t vfs_chmod_path(task_t *t, const char *path, uint32_t perms)
+{
+    if (!g_mounted)
+        return -TUSHI_ENOENT;
+    if (g_read_only)
+        return -TUSHI_EROFS;
+    mutex_lock(&g_fs_mutex);
+    int rc = ancestors_ok(t, path);
+    tushifs_stat_t st;
+    if (rc == 0) {
+        int trc = tushifs_stat(&g_fs, path, &st);
+        rc = trc == 0 ? 0 : map_err(trc);
+    }
+    if (rc == 0 && t->uid != 0 && (uint32_t)t->uid != st.owner_uid)
+        rc = -TUSHI_EPERM;
+    if (rc == 0) {
+        int trc = tushifs_chmod(&g_fs, path, (uint16_t)(perms & 0777u));
+        rc = trc == 0 ? 0 : map_err(trc);
+    }
+    mutex_unlock(&g_fs_mutex);
+    return rc;
+}
+
+int64_t vfs_chown_path(task_t *t, const char *path, int uid, int gid)
+{
+    if (!g_mounted)
+        return -TUSHI_ENOENT;
+    if (g_read_only)
+        return -TUSHI_EROFS;
+    if (t->uid != 0)
+        return -TUSHI_EPERM; /* no chown privilege for users */
+    mutex_lock(&g_fs_mutex);
+    int rc = ancestors_ok(t, path);
+    tushifs_stat_t st;
+    if (rc == 0) {
+        int trc = tushifs_stat(&g_fs, path, &st);
+        rc = trc == 0 ? 0 : map_err(trc);
+    }
+    if (rc == 0) {
+        int trc = tushifs_chown(&g_fs, path,
+                                uid < 0 ? st.owner_uid : (uint32_t)uid,
+                                gid < 0 ? st.owner_gid : (uint32_t)gid);
+        rc = trc == 0 ? 0 : map_err(trc);
+    }
+    mutex_unlock(&g_fs_mutex);
+    return rc;
+}
+
+int vfs_fd_path(task_t *t, int fd, char *out, int cap)
+{
+    return fd_path_common(t, fd, out, cap, 1);
+}
+int vfs_fd_path_any(task_t *t, int fd, char *out, int cap)
+{
+    return fd_path_common(t, fd, out, cap, 0);
+}
+
+/* ---------------- cwd identity (review M2) ----------------
+ * All cwd reads/writes that matter happen under g_fs_mutex, the
+ * same lock rename holds while rewriting cwds, so a cwd string
+ * is never observed torn. Identity (inode+generation) is
+ * captured at chdir and revalidated on every relative resolve
+ * and getcwd. */
+
+static int cwd_same_process(task_t *a, task_t *b)
+{
+    return a == b ||
+           (a->is_user && b->is_user && a->tgid == b->tgid &&
+            a->proc == b->proc);
+}
+
+int vfs_cwd_set(task_t *t, const char *path)
+{
+    if (!g_mounted)
+        return -TUSHI_ENOENT;
+    mutex_lock(&g_fs_mutex);
+    int rc = ancestors_ok(t, path);
+    tushifs_stat_t st;
+    if (rc == 0) {
+        int trc = tushifs_stat(&g_fs, path, &st);
+        rc = trc == 0 ? 0 : map_err(trc);
+    }
+    if (rc == 0 && !st.is_dir)
+        rc = -TUSHI_ENOTDIR;
+    if (rc == 0 && !perm_ok(t, &st, 1))
+        rc = -TUSHI_EACCES;
+    if (rc == 0) {
+        /* Share with every thread of the process (CLONE_FS
+         * semantics): a chdir from any thread moves them all. */
+        for (int i = 0; i < TASK_MAX; i++) {
+            task_t *o = task_by_index(i);
+            if (!o || !cwd_same_process(t, o))
+                continue;
+            int j = 0;
+            while (path[j] && j < PATH_MAX - 1) {
+                o->cwd[j] = path[j];
+                j++;
+            }
+            o->cwd[j] = '\0';
+            o->cwd_inode = st.inode;
+            o->cwd_generation = st.generation;
+            o->cwd_valid = 1;
+        }
+    }
+    mutex_unlock(&g_fs_mutex);
+    return rc;
+}
+
+int vfs_cwd_base(task_t *t, char *out, int cap)
+{
+    if (!g_mounted)
+        return -TUSHI_ENOENT;
+    mutex_lock(&g_fs_mutex);
+    if (!t->cwd_valid || !t->cwd[0]) {
+        mutex_unlock(&g_fs_mutex);
+        return -TUSHI_ENOENT; /* invalidated: honest, not stale */
+    }
+    char cwd[PATH_MAX];
+    int i = 0;
+    while (t->cwd[i] && i < PATH_MAX - 1) {
+        cwd[i] = t->cwd[i];
+        i++;
+    }
+    cwd[i] = '\0';
+    int rc = ancestors_ok(t, cwd);
+    tushifs_stat_t st;
+    if (rc == 0) {
+        int trc = tushifs_stat(&g_fs, cwd, &st);
+        rc = trc == 0 ? 0 : map_err(trc);
+    }
+    if (rc == 0 && !st.is_dir)
+        rc = -TUSHI_ENOENT;
+    if (rc == 0 && t->cwd_inode == 0) {
+        /* Default "/" from task_clear: capture identity now. */
+        for (int k = 0; k < TASK_MAX; k++) {
+            task_t *o = task_by_index(k);
+            if (o && cwd_same_process(t, o) && o->cwd_inode == 0) {
+                o->cwd_inode = st.inode;
+                o->cwd_generation = st.generation;
+            }
+        }
+    } else if (rc == 0 &&
+               (st.inode != t->cwd_inode ||
+                st.generation != t->cwd_generation)) {
+        /* The path now names a different directory (replaced,
+         * or removed and recreated): invalidate explicitly. */
+        for (int k = 0; k < TASK_MAX; k++) {
+            task_t *o = task_by_index(k);
+            if (o && cwd_same_process(t, o))
+                o->cwd_valid = 0;
+        }
+        rc = -TUSHI_ENOENT;
+    }
+    if (rc == 0) {
+        if (i + 1 > cap)
+            rc = -TUSHI_EINVAL;
+        else {
+            for (int j = 0; j <= i; j++)
+                out[j] = cwd[j];
+        }
+    }
+    mutex_unlock(&g_fs_mutex);
+    return rc;
 }

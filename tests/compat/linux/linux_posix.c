@@ -355,8 +355,10 @@ void _start(void)
 
     /* --- honest negatives --- */
     CHECK(lx3(LX_SYS_SOCKET, 2, 1, 0) == -LX_ENOSYS, 64);
-    CHECK(lx_sys6(LX_SYS_EXECVE, (lx_long)"/bin/linux-hello", 0, 0,
-                  0, 0, 0) == -LX_ENOSYS, 65);
+    /* M12: execve exists; a missing target is ENOENT and the
+     * process survives (full execve proof in linux-m12). */
+    CHECK(lx_sys6(LX_SYS_EXECVE, (lx_long)"/bin/non-esiste", 0, 0,
+                  0, 0, 0) == -2 /* ENOENT */, 65);
     CHECK(lx3(999, 0, 0, 0) == -LX_ENOSYS, 66);
     CHECK(lx3(LX_SYS_CLONE, LX_CLONE_FILES, 0, 0) == -LX_ENOSYS, 67);
 
