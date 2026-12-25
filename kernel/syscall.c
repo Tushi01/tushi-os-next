@@ -3062,10 +3062,15 @@ static int64_t linux_dispatch(syscall_frame_t *f)
                 rc = -L_EFAULT;
             else if (off_in < 0 || off_out < 0)
                 rc = -L_EINVAL;
-            else if (st_in.inode == st_out.inode &&
-                     off_in < off_out + (int64_t)a5 &&
-                     off_out < off_in + (int64_t)a5 &&
-                     a5 != 0)
+            else if (off_in > (int64_t)1 << 30 ||
+                     off_out > (int64_t)1 << 30)
+                rc = -27; /* EFBIG: beyond any TushiFS file
+                             (also keeps off+done overflow-free) */
+            else if (st_in.inode == st_out.inode && a5 != 0 &&
+                     (unsigned __int128)(uint64_t)off_in <
+                         (unsigned __int128)(uint64_t)off_out + a5 &&
+                     (unsigned __int128)(uint64_t)off_out <
+                         (unsigned __int128)(uint64_t)off_in + a5)
                 rc = -L_EINVAL; /* overlapping same-file copy */
             else {
                 uint64_t want = a5;
