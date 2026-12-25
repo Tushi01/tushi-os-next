@@ -1126,7 +1126,9 @@ int64_t vfs_getdents64(task_t *t, int fd, uint64_t user_buf, uint64_t len)
     /* Collect entries (dirs here are small; cap declared: a
      * directory with >64 entries returns the first 64 then EOF,
      * which the compat matrix documents). */
-    static struct dent_ctx dc;
+    struct dent_ctx dc; /* stack: entries are copied to user
+                           after g_fs_mutex is dropped, a static
+                           here raced with the next getdents */
     dc.count = 0;
     dc.overflow = 0;
     char path[PATH_MAX];

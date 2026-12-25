@@ -602,12 +602,18 @@ static int64_t linux_getrandom(uint64_t user_buf, uint64_t len)
         uint64_t chunk = len - done;
         if (chunk > sizeof(buf))
             chunk = sizeof(buf);
+        /* Generate under cli: the shared state must not be
+         * interleaved by a preempted second caller. */
+        uint64_t fl = hal_read_rflags();
+        hal_cli();
         for (uint64_t i = 0; i < chunk; i++) {
             g_random_state ^= g_random_state << 13;
             g_random_state ^= g_random_state >> 7;
             g_random_state ^= g_random_state << 17;
             buf[i] = (uint8_t)(g_random_state >> 32);
         }
+        if (fl & (1ULL << 9))
+            hal_sti();
         if (copy_to_user(user_buf + done, buf, chunk) != 0)
             return -L_EFAULT;
         done += chunk;
@@ -801,6 +807,9 @@ static int64_t linux_execve(task_t *t, uint64_t user_path,
     if (rc != 0)
         return rc;
     mutex_lock(&g_linux_exec_mutex);
+    /* Static staging is safe ONLY because every use is under
+     * g_linux_exec_mutex and the loader consumes the strings
+     * before the mutex is released (review H1 audit). */
     static char strbuf[8192];
     static const char *argv_ptrs[33];
     static const char *envp_ptrs[33];
@@ -1128,7 +1137,9 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         if (num == 17) {
             if (!user_range_writable(a2, a3))
                 return -L_EFAULT;
-            static uint8_t buf[4096];
+            uint8_t buf[4096]; /* kernel stack (64 KiB): a static
+                                  buffer here was shared unlocked
+                                  across processes (review H1) */
             uint64_t done = 0;
             while (done < a3) {
                 uint64_t chunk = a3 - done;
@@ -1151,7 +1162,7 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         /* pwrite (M12): offset does not move. */
         if ((int64_t)a4 < 0)
             return -L_EINVAL;
-        static uint8_t wbuf[4096];
+        uint8_t wbuf[4096]; /* kernel stack, see pread above */
         uint64_t done = 0;
         while (done < a3) {
             uint64_t chunk = a3 - done;
@@ -2190,7 +2201,7 @@ static int64_t native_dispatch(syscall_frame_t *f)
     case TUSHI_SYS_WIN_GET_TID:
         return t->id;
     case TUSHI_SYS_HWINFO: {
-        static tushi_hwinfo_t hw;
+        tushi_hwinfo_t hw; /* stack: no shared static */
         hwinfo_fill(&hw);
         if (copy_to_user(a1, &hw, sizeof(hw)) != 0)
             return -TUSHI_EFAULT;

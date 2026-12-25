@@ -252,6 +252,8 @@ static uint64_t build_user_stack(process_t *p, int argc,
                                  uint64_t entry, uint64_t interp_base,
                                  const char *execfn)
 {
+    /* Static, but only ever called from load_program_image
+     * under g_exec_mutex (review H1 audit). */
     static uint8_t buf[8192];
     uint64_t top = USER_STACK_TOP;
     uint64_t sp = top;
@@ -777,6 +779,7 @@ static int win_setup_tls(process_t *p, win_module_t *m,
     if (rc != 0)
         return rc;
     if (end > start) {
+        /* Static, but PE load runs under g_exec_mutex. */
         static uint8_t tmp[4096];
         uint64_t done = 0;
         while (done < end - start) {
@@ -2519,7 +2522,8 @@ int process_win_thread(uint64_t entry, uint64_t start, uint64_t param,
         if (block < 0)
             return (int)block;
         if (m->tls_template_size) {
-            static uint8_t tmp[4096];
+            uint8_t tmp[4096]; /* stack: CreateThread has no
+                                  lock serialising callers */
             uint64_t done = 0;
             while (done < m->tls_template_size) {
                 uint64_t chunk = m->tls_template_size - done;
@@ -2779,7 +2783,9 @@ int64_t process_mremap(uint64_t addr, uint64_t old_len,
     int64_t nva = process_mmap(new_span, prot);
     if (nva < 0)
         return nva;
-    static uint8_t bounce[4096];
+    uint8_t bounce[4096]; /* kernel stack: a static bounce was
+                             shared unlocked across processes
+                             under preemption (review H1) */
     uint64_t done = 0;
     while (done < old_len) {
         uint64_t chunk = old_len - done;

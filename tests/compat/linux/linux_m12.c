@@ -705,6 +705,74 @@ int m12_main(long *sp)
     CHECK(lx_brk((void *)brk0) == brk0, 126);
     put("M12-MEM-OK\n");
 
+    /* ---------- concurrent pwrite/pread/mremap (review H1) -- */
+    {
+        /* Two processes hammer pwrite/pread/mremap with distinct
+         * patterns: a shared unlocked kernel bounce buffer would
+         * cross-contaminate bytes under preemption. */
+        long kids[2];
+        for (int k = 0; k < 2; k++) {
+            kids[k] = S(LX_SYS_FORK, 0, 0, 0);
+            CHECK(kids[k] >= 0, 370);
+            if (kids[k] == 0) {
+                unsigned char *b = (unsigned char *)lx_mmap(
+                    0, 16384, LX_PROT_READ | LX_PROT_WRITE,
+                    LX_MAP_PRIVATE | LX_MAP_ANONYMOUS, -1, 0);
+                if ((long)b <= 0)
+                    lx_exit_group(71);
+                long cfd = lx_openat(
+                    LX_AT_FDCWD,
+                    k ? "/home/m12conc1" : "/home/m12conc0",
+                    LX_O_RDWR | LX_O_CREAT | LX_O_TRUNC, 0644);
+                if (cfd < 0)
+                    lx_exit_group(72);
+                for (int it = 0; it < 60; it++) {
+                    unsigned char pat =
+                        (unsigned char)(0x41 + k * 0x40 + (it & 0x1f));
+                    for (int i = 0; i < 4096; i++)
+                        b[i] = (unsigned char)(pat + (i & 7));
+                    if (S6(LX_SYS_PWRITE64, cfd, (long)b, 4096, 0,
+                           0, 0) != 4096)
+                        lx_exit_group(73);
+                    S(24, 0, 0, 0); /* sched_yield */
+                    for (int i = 0; i < 4096; i++)
+                        b[8192 + i] = 0;
+                    if (S6(LX_SYS_PREAD64, cfd, (long)(b + 8192),
+                           4096, 0, 0, 0) != 4096)
+                        lx_exit_group(74);
+                    for (int i = 0; i < 4096; i++)
+                        if (b[8192 + i] !=
+                            (unsigned char)(pat + (i & 7)))
+                            lx_exit_group(75); /* crossed bytes */
+                    /* mremap grow must copy this process's bytes */
+                    unsigned char *m = (unsigned char *)lx_mmap(
+                        0, 8192, LX_PROT_READ | LX_PROT_WRITE,
+                        LX_MAP_PRIVATE | LX_MAP_ANONYMOUS, -1, 0);
+                    if ((long)m <= 0)
+                        lx_exit_group(76);
+                    for (int i = 0; i < 8192; i++)
+                        m[i] = (unsigned char)(pat ^ (i >> 4));
+                    unsigned char *g = (unsigned char *)S6(
+                        LX_SYS_MREMAP, (long)m, 8192, 16384,
+                        LX_MREMAP_MAYMOVE, 0, 0);
+                    if ((long)g <= 0)
+                        lx_exit_group(77);
+                    S(24, 0, 0, 0);
+                    for (int i = 0; i < 8192; i++)
+                        if (g[i] !=
+                            (unsigned char)(pat ^ (i >> 4)))
+                            lx_exit_group(78);
+                    lx_munmap(g, 16384);
+                }
+                lx_close((int)cfd);
+                lx_exit_group(0);
+            }
+        }
+        CHECK(wait_code(kids[0]) == 0, 371);
+        CHECK(wait_code(kids[1]) == 0, 372);
+        put("M12-CONC-OK\n");
+    }
+
     /* ---------- signals --------------------------------------- */
     install(LX_SIGINT, (void *)h_int);
     install(LX_SIGTERM, (void *)h_term);
