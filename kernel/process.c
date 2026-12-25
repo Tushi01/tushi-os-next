@@ -2170,10 +2170,14 @@ int process_munmap(uint64_t addr, uint64_t len)
         return -TUSHI_EPERM;
     if (len == 0 || (addr & (PAGE - 1)) != 0)
         return -TUSHI_EINVAL;
-    if (addr < MMAP_BASE || addr >= MMAP_LIMIT ||
-        len > MMAP_LIMIT - addr)
-        return -TUSHI_EINVAL;
     process_t *p = t->proc;
+    int in_arena = addr >= MMAP_BASE && addr < MMAP_LIMIT &&
+                   len <= MMAP_LIMIT - addr;
+    int in_brk = p->brk_base && addr >= p->brk_base &&
+                 addr < p->brk_base + 16ULL * 1024 * 1024 &&
+                 len <= p->brk_base + 16ULL * 1024 * 1024 - addr;
+    if (!in_arena && !in_brk)
+        return -TUSHI_EINVAL;
     /* Refuse to munmap shared-memory / framebuffer ranges: their
      * frames are not owned by this process and freeing them here
      * would corrupt the owner (M7). Use SHM_UNMAP instead. */
@@ -2878,8 +2882,16 @@ int64_t process_mmap_linux(uint64_t addr, uint64_t len, uint64_t prot,
                              : process_mmap(len, prot);
         return va;
     }
-    if ((addr & (PAGE - 1)) != 0 || addr < MMAP_BASE ||
-        addr >= MMAP_LIMIT || len > MMAP_LIMIT - addr)
+    /* Fixed target: mmap arena, or the brk growth window
+     * (musl mallocng maps a PROT_NONE guard page there with
+     * MAP_FIXED; a later brk growth into it fails cleanly
+     * with the old break, like a collision on Linux). */
+    int in_arena = addr >= MMAP_BASE && addr < MMAP_LIMIT &&
+                   len <= MMAP_LIMIT - addr;
+    int in_brk = p->brk_base && addr >= p->brk_base &&
+                 addr < p->brk_base + 16ULL * 1024 * 1024 &&
+                 len <= p->brk_base + 16ULL * 1024 * 1024 - addr;
+    if ((addr & (PAGE - 1)) != 0 || (!in_arena && !in_brk))
         return -TUSHI_EINVAL;
     uint64_t span = align_up(len, PAGE);
     if (span > 64ULL * 1024 * 1024)

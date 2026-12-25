@@ -116,6 +116,9 @@ typedef struct task {
                                   (declared: robust mutex owner
                                   death is not recovered) */
     uint64_t robust_list_len;
+    uint64_t itimer_deadline;  /* ITIMER_REAL/alarm deadline tick,
+                                  0 = disarmed (M13) */
+    uint64_t itimer_interval;  /* repeat interval ticks, 0 = once */
     int group_exit_code;       /* exit_group propagation to threads */
     int group_exit_pending;
     char cwd[128];         /* cwd, absolute normalized (M12).

@@ -756,6 +756,12 @@ void signal_tick(task_t *t, int is_current)
     }
     if (t->personality != PERSONALITY_LINUX)
         return;
+    if (t->itimer_deadline && pit_ticks() >= t->itimer_deadline) {
+        t->pending_signals |= 1ULL << (14 - 1); /* SIGALRM */
+        t->itimer_deadline = t->itimer_interval
+                                 ? pit_ticks() + t->itimer_interval
+                                 : 0;
+    }
     uint64_t pending = t->pending_signals & ~t->blocked_signals;
     pending |= t->pending_signals & SIG_UNBLOCKABLE;
     for (int sig = 1; sig <= 31; sig++) {

@@ -1107,6 +1107,11 @@ static int64_t linux_dispatch(syscall_frame_t *f)
                                        (flags & 0x10) != 0,
                                        (flags & 0x100000) != 0,
                                        fd, a6);
+        if (r < 0)
+            klog(LOG_WARN, "linux",
+                 "mmap fail pid=%u addr=%x len=%u prot=%u "
+                 "flags=%x rc=%d",
+                 (uint64_t)t->id, a1, len, prot, flags, r);
         return r < 0 ? linux_err(r) : r;
     }
     case 10: { /* mprotect */
@@ -1426,6 +1431,64 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         }
         return 0;
     }
+    case 36:   /* getitimer */
+    case 38: { /* setitimer: ITIMER_REAL only, declared */
+        if (a1 != 0)
+            return -L_EINVAL; /* VIRTUAL/PROF not modelled */
+        if (num == 38 && a3) {
+            uint64_t old[4] = {0, 0, 0, 0};
+            if (t->itimer_deadline) {
+                uint64_t left = t->itimer_deadline > pit_ticks()
+                                    ? t->itimer_deadline -
+                                          pit_ticks()
+                                    : 0;
+                old[2] = left / 100;
+                old[3] = (left % 100) * 10000;
+            }
+            old[0] = t->itimer_interval / 100;
+            old[1] = (t->itimer_interval % 100) * 10000;
+            if (copy_to_user(a3, old, sizeof(old)) != 0)
+                return -L_EFAULT;
+        }
+        if (num == 36) {
+            uint64_t out[4] = {0, 0, 0, 0};
+            if (t->itimer_deadline) {
+                uint64_t left = t->itimer_deadline > pit_ticks()
+                                    ? t->itimer_deadline -
+                                          pit_ticks()
+                                    : 0;
+                out[2] = left / 100;
+                out[3] = (left % 100) * 10000;
+            }
+            out[0] = t->itimer_interval / 100;
+            out[1] = (t->itimer_interval % 100) * 10000;
+            if (copy_to_user(a2, out, sizeof(out)) != 0)
+                return -L_EFAULT;
+            return 0;
+        }
+        if (!a2)
+            return -L_EFAULT;
+        uint64_t in[4];
+        if (copy_from_user(in, a2, sizeof(in)) != 0)
+            return -L_EFAULT;
+        if (in[1] >= 1000000 || in[3] >= 1000000)
+            return -L_EINVAL;
+        uint64_t interval = in[0] * 100 + in[1] / 10000;
+        uint64_t value = in[2] * 100 + in[3] / 10000;
+        if ((in[2] || in[3]) && value == 0)
+            value = 1;
+        t->itimer_interval = interval;
+        t->itimer_deadline = value ? pit_ticks() + value : 0;
+        return 0;
+    }
+    case 37: { /* alarm */
+        uint64_t prev = 0;
+        if (t->itimer_deadline && t->itimer_deadline > pit_ticks())
+            prev = (t->itimer_deadline - pit_ticks() + 99) / 100;
+        t->itimer_interval = 0;
+        t->itimer_deadline = a1 ? pit_ticks() + a1 * 100 : 0;
+        return (int64_t)prev;
+    }
     case 39: /* getpid */
         return t->tgid;
     case 56: { /* clone */
@@ -1446,16 +1509,27 @@ static int64_t linux_dispatch(syscall_frame_t *f)
                              0x00080000ULL | /* SETTLS */
                              0x00100000ULL | /* PARENT_SETTID */
                              0x00200000ULL | /* CHILD_CLEARTID */
+                             0x00400000ULL | /* DETACHED: no-op
+                                                in Linux, musl
+                                                pthread sets it */
                              0x01000000ULL;  /* CHILD_SETTID */
-            if (flags & ~known & ~0xffULL)
+            if (flags & ~known & ~0xffULL) {
+                klog(LOG_WARN, "linux",
+                     "clone thread flags=%x unsupported pid=%u",
+                     flags, (uint64_t)t->id);
                 return -L_ENOSYS;
+            }
             if (!a2)
                 return -L_EINVAL;
             int pid = process_clone_thread(
                 f, a2, (flags & 0x00080000ULL) ? a5 : t->fs_base,
                 (flags & 0x00200000ULL) ? a4 : 0);
-            if (pid < 0)
+            if (pid < 0) {
+                klog(LOG_WARN, "linux",
+                     "clone thread fail pid=%u flags=%x rc=%d",
+                     (uint64_t)t->id, flags, (int64_t)pid);
                 return linux_err(pid);
+            }
             if (flags & 0x00100000ULL) { /* PARENT_SETTID */
                 int32_t v = pid;
                 if (copy_to_user(a3, &v, 4) != 0)

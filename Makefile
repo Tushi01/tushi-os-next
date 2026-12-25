@@ -308,6 +308,101 @@ $(BUILD)/compat/linux-dynamic: tests/compat/linux/linux_dyn.c \
 	    -Wl,--hash-style=sysv -Wl,-z,norelro -Wl,--build-id=none \
 	    -o $@ tests/compat/linux/linux_dyn.c \
 	    -L$(BUILD)/compat -l:libtushilinux.so.1
+# --- M13 Linux runtime: real musl apps (static + dynamic) ---
+# Built with the host musl toolchain (Debian/Ubuntu: musl-tools).
+# No musl binaries are committed: ld-musl/libc.so are copied from
+# the toolchain into build/ and the disk image at build time.
+# Missing toolchain = loud build failure with instructions,
+# never a silent skip (CI installs musl-tools the same way).
+MUSL_CC   ?= musl-gcc
+MUSL_LIBC ?= /usr/lib/x86_64-linux-musl/libc.so
+MUSL_SRC  := tests/compat/linux/musl
+MUSL_CFLAGS := -O2 -Wall -Wextra -Werror
+MUSL_STATIC := musl-hello musl-fileio musl-stress \
+    musl-time-signal musl-proc musl-pthread musl-syscall
+MUSL_DYN := musl-dyn-hello musl-dyn-lib musl-dlopen musl-dyn-tls
+MUSL_BADINTERP := musl-badinterp-foreign musl-badinterp-malformed \
+    musl-badinterp-nonexec musl-badinterp-relative
+MUSL_APPS := $(addprefix $(BUILD)/compat/,$(MUSL_STATIC) \
+    $(MUSL_DYN) $(MUSL_BADINTERP))
+
+.PHONY: musl-toolchain-check
+musl-toolchain-check:
+	@command -v $(MUSL_CC) >/dev/null 2>&1 || { \
+	    echo "ERROR: $(MUSL_CC) not found. M13 musl apps need" \
+	         "the musl toolchain:"; \
+	    echo "  sudo apt-get install -y musl-tools"; \
+	    echo "(or set MUSL_CC=/path/to/musl-gcc and" \
+	         "MUSL_LIBC=/path/to/libc.so)"; \
+	    exit 1; }
+	@test -f "$(MUSL_LIBC)" || { \
+	    echo "ERROR: musl libc not found at $(MUSL_LIBC)."; \
+	    echo "  sudo apt-get install -y musl-tools"; \
+	    echo "(or set MUSL_LIBC=/path/to/libc.so)"; \
+	    exit 1; }
+
+define MUSL_STATIC_RULE
+$(BUILD)/compat/$(1): $(MUSL_SRC)/$(2).c $(MUSL_SRC)/musl_common.h \
+    | musl-toolchain-check $(BUILD)
+	mkdir -p $$(dir $$@)
+	$(MUSL_CC) $(MUSL_CFLAGS) -static -o $$@ $(MUSL_SRC)/$(2).c
+endef
+$(eval $(call MUSL_STATIC_RULE,musl-hello,musl_hello))
+$(eval $(call MUSL_STATIC_RULE,musl-fileio,musl_fileio))
+$(eval $(call MUSL_STATIC_RULE,musl-stress,musl_stress))
+$(eval $(call MUSL_STATIC_RULE,musl-time-signal,musl_time_signal))
+$(eval $(call MUSL_STATIC_RULE,musl-proc,musl_proc))
+$(eval $(call MUSL_STATIC_RULE,musl-pthread,musl_pthread))
+$(eval $(call MUSL_STATIC_RULE,musl-syscall,musl_syscall))
+
+$(BUILD)/compat/libmusltest.so: $(MUSL_SRC)/libmusltest.c \
+    | musl-toolchain-check $(BUILD)
+	mkdir -p $(dir $@)
+	$(MUSL_CC) $(MUSL_CFLAGS) -shared -fPIC \
+	    -Wl,-soname,libmusltest.so -o $@ $(MUSL_SRC)/libmusltest.c
+$(BUILD)/compat/musl-dyn-hello: $(MUSL_SRC)/musl_dyn_hello.c \
+    $(MUSL_SRC)/musl_common.h | musl-toolchain-check $(BUILD)
+	mkdir -p $(dir $@)
+	$(MUSL_CC) $(MUSL_CFLAGS) -o $@ $(MUSL_SRC)/musl_dyn_hello.c
+$(BUILD)/compat/musl-dyn-lib: $(MUSL_SRC)/musl_dyn_lib.c \
+    $(MUSL_SRC)/musl_common.h $(BUILD)/compat/libmusltest.so \
+    | musl-toolchain-check $(BUILD)
+	mkdir -p $(dir $@)
+	$(MUSL_CC) $(MUSL_CFLAGS) -o $@ $(MUSL_SRC)/musl_dyn_lib.c \
+	    -L$(BUILD)/compat -lmusltest -Wl,-rpath,/lib
+$(BUILD)/compat/musl-dlopen: $(MUSL_SRC)/musl_dlopen.c \
+    $(MUSL_SRC)/musl_common.h | musl-toolchain-check $(BUILD)
+	mkdir -p $(dir $@)
+	$(MUSL_CC) $(MUSL_CFLAGS) -o $@ $(MUSL_SRC)/musl_dlopen.c
+$(BUILD)/compat/musl-dyn-tls: $(MUSL_SRC)/musl_dyn_tls.c \
+    $(MUSL_SRC)/musl_common.h $(BUILD)/compat/libmusltest.so \
+    | musl-toolchain-check $(BUILD)
+	mkdir -p $(dir $@)
+	$(MUSL_CC) $(MUSL_CFLAGS) -o $@ $(MUSL_SRC)/musl_dyn_tls.c \
+	    -L$(BUILD)/compat -lmusltest -Wl,-rpath,/lib
+# Negative PT_INTERP fixtures: foreign/malformed/non-executable/
+# relative interpreter paths must fail exec with ENOENT/ENOEXEC/
+# EACCES/ENOEXEC in the M6 self-test, never run.
+define MUSL_BADINTERP_RULE
+$(BUILD)/compat/$(1): $(MUSL_SRC)/musl_dyn_hello.c \
+    $(MUSL_SRC)/musl_common.h | musl-toolchain-check $(BUILD)
+	mkdir -p $$(dir $$@)
+	$(MUSL_CC) $(MUSL_CFLAGS) -o $$@ $(MUSL_SRC)/musl_dyn_hello.c \
+	    -Wl,--dynamic-linker,$(2)
+endef
+$(eval $(call MUSL_BADINTERP_RULE,musl-badinterp-foreign,/lib/ld-linux-x86-64.so.2))
+$(eval $(call MUSL_BADINTERP_RULE,musl-badinterp-malformed,/bin/bad-elf))
+$(eval $(call MUSL_BADINTERP_RULE,musl-badinterp-nonexec,/etc/motd))
+$(eval $(call MUSL_BADINTERP_RULE,musl-badinterp-relative,lib/ld.so))
+# Real ld-musl + libc.so from the toolchain (same bytes: the
+# interpreter IS libc; DT_NEEDED of dynamic apps is libc.so).
+$(BUILD)/compat/ld-musl-x86_64.so.1: | musl-toolchain-check $(BUILD)
+	mkdir -p $(dir $@)
+	cp "$(MUSL_LIBC)" $@
+$(BUILD)/compat/libc.so: | musl-toolchain-check $(BUILD)
+	mkdir -p $(dir $@)
+	cp "$(MUSL_LIBC)" $@
+
 $(BUILD)/compat/user32.obj: compat/windows/user32.c \
     compat/windows/user32.h compat/windows/win32.h | $(BUILD)
 	mkdir -p $(dir $@)
@@ -421,7 +516,9 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(BUILD)/compat/libtushilinux.so.1 \
     $(BUILD)/compat/win-posix.exe $(BUILD)/compat/win-gui.exe \
     $(BUILD)/compat/user32.dll $(BUILD)/compat/testdll.dll \
-    $(BUILD)/compat/bad-elf
+    $(BUILD)/compat/bad-elf $(MUSL_APPS) \
+    $(BUILD)/compat/ld-musl-x86_64.so.1 \
+    $(BUILD)/compat/libc.so $(BUILD)/compat/libmusltest.so
 	./$(BUILD)/mkimage $@ \
 	    $(BUILD)/apps/hello:/bin/hello \
 	    $(BUILD)/apps/sh:/bin/sh \
@@ -440,6 +537,24 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
 	    $(BUILD)/compat/user32.dll:/lib/user32.dll \
 	    $(BUILD)/compat/testdll.dll:/lib/testdll.dll \
 	    $(BUILD)/compat/bad-elf:/bin/bad-elf \
+    $(BUILD)/compat/musl-hello:/bin/musl-hello \
+    $(BUILD)/compat/musl-fileio:/bin/musl-fileio \
+    $(BUILD)/compat/musl-stress:/bin/musl-stress \
+    $(BUILD)/compat/musl-time-signal:/bin/musl-time-signal \
+    $(BUILD)/compat/musl-proc:/bin/musl-proc \
+    $(BUILD)/compat/musl-pthread:/bin/musl-pthread \
+    $(BUILD)/compat/musl-syscall:/bin/musl-syscall \
+    $(BUILD)/compat/musl-dyn-hello:/bin/musl-dyn-hello \
+    $(BUILD)/compat/musl-dyn-lib:/bin/musl-dyn-lib \
+    $(BUILD)/compat/musl-dlopen:/bin/musl-dlopen \
+    $(BUILD)/compat/musl-dyn-tls:/bin/musl-dyn-tls \
+    $(BUILD)/compat/musl-badinterp-foreign:/bin/musl-badinterp-foreign \
+    $(BUILD)/compat/musl-badinterp-malformed:/bin/musl-badinterp-malformed \
+    $(BUILD)/compat/musl-badinterp-nonexec:/bin/musl-badinterp-nonexec \
+    $(BUILD)/compat/musl-badinterp-relative:/bin/musl-badinterp-relative \
+    $(BUILD)/compat/ld-musl-x86_64.so.1:/lib/ld-musl-x86_64.so.1 \
+    $(BUILD)/compat/libc.so:/lib/libc.so \
+    $(BUILD)/compat/libmusltest.so:/lib/libmusltest.so \
     $(BUILD)/apps/desktop:/bin/desktop \
     $(BUILD)/apps/welcome:/bin/welcome \
     $(BUILD)/apps/demo:/bin/demo \
