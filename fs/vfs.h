@@ -51,6 +51,26 @@ uint64_t vfs_root_esp_sectors(void);
 uint64_t vfs_root_part_lba(void); /* 0 = whole-disk root */
 int vfs_read_only(void);
 void vfs_close_all(task_t *t);
+/* M11 fase 5 fd-object helpers: open files are refcounted so
+ * dup/fork share one offset. vfs_fd_ref/unref take the encoded
+ * slot value (>= 0). */
+void vfs_fd_ref(int idx);
+void vfs_fd_unref(int idx);
+/* fstat by fd; 0 ok, negative TUSHI_E*. */
+int vfs_fstat_fd(task_t *t, int fd, tushi_stat_t *out);
+/* Access mode / kind of an open fd: bit0 can_read, bit1
+ * can_write, bit2 is_dir, bit3 append. -1 when not a file fd. */
+int vfs_fd_info(task_t *t, int fd);
+/* pread into a kernel buffer (mmap file-backed, getdents):
+ * does not move the fd offset. Returns bytes or negative. */
+int64_t vfs_pread_kernel(task_t *t, int fd, void *buf, uint64_t len,
+                         uint64_t offset);
+/* Linux getdents64 records for a directory fd, using the fd
+ * offset as the entry cookie. Writes linux_dirent64 records
+ * {u64 ino, i64 off, u16 reclen, u8 type, char name[]} to user
+ * memory. Returns bytes written (0 = end) or negative. */
+int64_t vfs_getdents64(task_t *t, int fd, uint64_t user_buf,
+                       uint64_t len);
 struct tushifs;
 struct tushifs *vfs_root_fs(void);
 void vfs_lock(void);

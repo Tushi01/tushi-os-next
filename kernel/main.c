@@ -566,6 +566,14 @@ size_t kstrlen(const char *s)
         n++;
     return n;
 }
+int kstrcmp(const char *a, const char *b)
+{
+    while (*a && *a == *b) {
+        a++;
+        b++;
+    }
+    return (int)(uint8_t)*a - (int)(uint8_t)*b;
+}
 
 static void selftest_pmm(void)
 {

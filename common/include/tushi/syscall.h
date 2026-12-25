@@ -70,6 +70,31 @@
 #define TUSHI_SYS_HWINFO  45 /* (out tushi_hwinfo_t) -> 0 (M11 fase 4):
                                 CPU/RAM/ACPI/PCI hardware report */
 
+/* Windows compat runtime services (M11 fase 5): implemented by the
+ * kernel loader registry, called only by our kernel32.dll.
+ * WIN_LOAD_LIBRARY(name_ptr, out tushi_win_module_info_t) -> base
+ * WIN_FREE_LIBRARY(base, phase, out) phase 0=prepare 1=commit
+ * WIN_GET_MODULE(name_ptr_or_0, out) -> base
+ * WIN_GET_PROC(base, name_ptr_or_ordinal, out_addr) -> 0
+ * WIN_CREATE_THREAD(start, param, out_tid) -> handle(tid)
+ * WIN_WAIT_THREAD(tid, timeout_ticks, out_code) -> 1 done/0 timeout
+ * WIN_EXIT_THREAD(code) noreturn; WIN_GET_TID() -> tid */
+#define TUSHI_SYS_WIN_LOAD_LIBRARY 46
+#define TUSHI_SYS_WIN_FREE_LIBRARY 47
+#define TUSHI_SYS_WIN_GET_MODULE   48
+#define TUSHI_SYS_WIN_GET_PROC     49
+#define TUSHI_SYS_WIN_CREATE_THREAD 50
+#define TUSHI_SYS_WIN_WAIT_THREAD  51
+#define TUSHI_SYS_WIN_EXIT_THREAD  52
+#define TUSHI_SYS_WIN_GET_TID      53
+typedef struct {
+    uint64_t base;
+    uint64_t entry;       /* DllMain VA, 0 if none */
+    uint64_t tls_callbacks; /* VA of callback array, 0 if none */
+    uint32_t newly_loaded;
+    uint32_t refcount;
+} tushi_win_module_info_t;
+
 /* Capabilities (M11, ADR-010): granted explicitly at spawn by
  * init/root only, never inherited by ordinary spawn, never
  * delegable by a non-root parent. uid 0 implicitly holds all. */
@@ -105,6 +130,9 @@ typedef struct {
 #define TUSHI_EPERM  17
 #define TUSHI_ENOTTY 18
 #define TUSHI_EAGAIN 19
+#define TUSHI_EPIPE 20
+#define TUSHI_EINTR 21
+#define TUSHI_ESPIPE 22
 
 #define TUSHI_IPC_DATA_MAX 56
 #define TUSHI_IPC_MSG_SIZE 64
@@ -122,6 +150,7 @@ typedef struct {
  * READ_ONLY only the read bit. Both bits together is EINVAL. */
 #define TUSHI_OPEN_WRITE_ONLY 4
 #define TUSHI_OPEN_READ_ONLY  8
+#define TUSHI_OPEN_APPEND     16 /* seek-to-end on every write */
 
 /* mmap protection bits (M5). W+X together is refused (W^X). */
 #define TUSHI_PROT_READ  1

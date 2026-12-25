@@ -11,6 +11,9 @@ extern void klog_exception(regs_t *r, int fatal);
 extern _Noreturn void panic_exception(regs_t *r);
 /* M3: ring-3 fault termination (kernel/process.c). */
 extern int handle_user_exception(regs_t *r);
+/* M11 fase 5: Linux signal delivery at the timer IRQ boundary. */
+extern int signal_irq_current_pid(void);
+extern void signal_irq_deliver(regs_t *r, int pid_before);
 
 /* Stub entry points from isr.S, vectors 0-66 and 255. */
 #define ISR_EXTERN(n) extern void isr##n(void);
@@ -136,8 +139,11 @@ void isr_dispatch(regs_t *r)
             return;
         }
 
+        int pid_before = irq == 0 ? signal_irq_current_pid() : 0;
         if (g_irq_handlers[irq])
             g_irq_handlers[irq](r);
+        if (pid_before)
+            signal_irq_deliver(r, pid_before);
         if (apic_active())
             apic_eoi();
         else
@@ -149,8 +155,11 @@ void isr_dispatch(regs_t *r)
      * NOT be EOI'd. */
     if (r->int_no == APIC_VECTOR_SPURIOUS)
         return;
+    int pid_before = r->int_no == 64 ? signal_irq_current_pid() : 0;
     if (r->int_no < 256 && g_vector_handlers[r->int_no])
         g_vector_handlers[r->int_no](r);
+    if (pid_before)
+        signal_irq_deliver(r, pid_before);
     if (apic_active())
         apic_eoi();
 }

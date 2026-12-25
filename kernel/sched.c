@@ -10,6 +10,7 @@
 #include "process.h"
 #include "vfs.h"
 #include "syscall.h"
+#include "compat.h"
 
 #define QUANTUM_TICKS 3
 #define PAGE 4096ULL
@@ -194,8 +195,10 @@ static void task_clear(task_t *t)
     for (uint64_t i = 0; i < sizeof(*t); i++)
         b[i] = 0;
     t->state = TASK_FREE;
-    for (int i = 0; i < TASK_FD_MAX; i++)
-        t->fds[i] = -1;
+    for (int i = 0; i < TASK_FD_MAX; i++) {
+        t->fds[i] = i < 3 ? FD_CONSOLE_BASE - i : FD_CLOSED;
+        t->fd_flags[i] = 0;
+    }
     ipc_ring_init(&t->mailbox);
 }
 
@@ -207,6 +210,23 @@ task_t *task_by_pid(int pid)
         if (g_tasks[i].state != TASK_FREE && g_tasks[i].id == pid)
             return &g_tasks[i];
     return NULL;
+}
+
+/* Mark every other thread of t's process for group exit
+ * (Linux exit_group / Win32 ExitProcess). Blocked threads are
+ * woken; signal_tick / syscall return performs the exit. */
+void task_group_exit(task_t *t, int code)
+{
+    for (int i = 0; i < TASK_MAX; i++) {
+        task_t *o = &g_tasks[i];
+        if (o == t || o->state == TASK_FREE ||
+            o->state == TASK_ZOMBIE || o->tgid != t->tgid)
+            continue;
+        o->group_exit_code = code;
+        o->group_exit_pending = 1;
+        if (o->state == TASK_SLEEPING)
+            o->state = TASK_RUNNABLE;
+    }
 }
 
 int task_count_active(void)
@@ -249,6 +269,7 @@ task_t *task_alloc(const char *name, int priority)
     }
     task_clear(t);
     t->id = g_next_pid++;
+    t->tgid = t->id;
     t->priority = priority < 0 ? 0 : priority > 2 ? 2 : priority;
     t->pml4_phys = kernel_pml4_phys();
     for (int i = 0; i < TASK_NAME_MAX - 1 && name[i]; i++)
@@ -354,6 +375,7 @@ void sched_init(uint64_t init_kstack_top)
         task_clear(&g_tasks[i]);
     task_t *init = &g_tasks[0];
     init->id = g_next_pid++;
+    init->tgid = init->id;
     init->priority = PRIO_NORMAL;
     init->state = TASK_RUNNING;
     init->kstack_top = init_kstack_top;
@@ -454,6 +476,12 @@ void sched_tick(void)
         if (t->state == TASK_SLEEPING && now >= t->wake_tick)
             t->state = TASK_RUNNABLE;
     }
+    /* M11 fase 5: deliverable signals wake sleepers early and
+     * fatal pending signals terminate runnable/sleeping tasks
+     * even when they never make another syscall. May not return
+     * when the current task dies (EOI sent inside). */
+    for (int i = 0; i < TASK_MAX; i++)
+        signal_tick(&g_tasks[i], &g_tasks[i] == g_current);
     if (!g_current || g_current == g_idle) {
         /* Idle: switch away as soon as anything is runnable. */
         if (g_current == g_idle && pick_next() != g_idle) {
@@ -499,13 +527,12 @@ void task_set_priority(task_t *t, int priority)
     t->priority = priority < 0 ? 0 : priority > 2 ? 2 : priority;
 }
 
-_Noreturn void task_exit(int code)
+/* Caller holds cli. Shared by task_exit and fatal-signal
+ * force-termination of a non-current task. */
+static void task_become_zombie(task_t *t, int code, int sig)
 {
-    hal_cli();
-    task_t *t = g_current;
-    if (t->id == 1)
-        panic("INIT TASK EXITED");
     t->exit_code = code;
+    t->exit_signal = sig;
     t->state = TASK_ZOMBIE;
     /* Children become orphans: reparent to init, idle reaps. */
     for (int i = 0; i < TASK_MAX; i++) {
@@ -516,15 +543,40 @@ _Noreturn void task_exit(int code)
     }
     task_wake_all(&t->join_waiters);
     task_wake_all(&t->ipc_send_waiters); /* senders get ESRCH */
-    klog(LOG_INFO, "sched", "task %s pid=%u exited code=%d",
-         t->name, (uint64_t)t->id, (int64_t)code);
+    klog(LOG_INFO, "sched", "task %s pid=%u exited code=%d sig=%u",
+         t->name, (uint64_t)t->id, (int64_t)code, (uint64_t)sig);
+}
+
+void task_force_terminate(task_t *t, int sig, int code)
+{
+    if (t->state == TASK_ZOMBIE || t->state == TASK_REAPING ||
+        t->state == TASK_FREE || t->id == 1)
+        return;
+    task_become_zombie(t, code, sig);
+}
+
+_Noreturn void task_exit(int code)
+{
+    hal_cli();
+    task_t *t = g_current;
+    if (t->id == 1)
+        panic("INIT TASK EXITED");
+    /* CLONE_CHILD_CLEARTID: zero the tid word and wake futex
+     * waiters (pthread_join) before becoming a zombie. */
+    if (t->is_user && t->clear_tid_addr) {
+        uint32_t zero = 0;
+        if (process_rw_current(t->clear_tid_addr, &zero, 4, 1) == 0)
+            futex_wake_process(t->proc, t->clear_tid_addr, 1);
+        t->clear_tid_addr = 0;
+    }
+    task_become_zombie(t, code, t->exit_signal);
     schedule(); /* zombie never resumes */
     panic("ZOMBIE RESUMED");
 }
 
 static void task_reap(task_t *t)
 {
-    vfs_close_all(t); /* fd leak fix (M4 review finding 3) */
+    fd_close_all(t); /* files + pipes + console (M4/M11) */
     if (t->is_user)
         process_reap(t);
     if (t->kstack_va) {
@@ -580,6 +632,11 @@ int task_wait(int pid, int *exit_code_out)
 
 int task_wait_nohang(int pid, int *exit_code_out)
 {
+    return task_wait_nohang_ex(pid, exit_code_out, NULL);
+}
+
+int task_wait_nohang_ex(int pid, int *exit_code_out, int *signal_out)
+{
     uint64_t flags = hal_read_rflags();
     hal_cli();
     task_t *t = task_by_pid(pid);
@@ -596,6 +653,8 @@ int task_wait_nohang(int pid, int *exit_code_out)
     t->state = TASK_REAPING;
     if (exit_code_out)
         *exit_code_out = t->exit_code;
+    if (signal_out)
+        *signal_out = t->exit_signal;
     if (flags & (1ULL << 9))
         hal_sti();
     task_reap(t);
@@ -629,4 +688,28 @@ int sched_snapshot(tushi_proc_info_t *out, int max)
     if (flags & (1ULL << 9))
         hal_sti();
     return n;
+}
+
+int task_wait_child(int parent_pid, int pid, int *child_pid,
+                    int *code_out, int *signal_out)
+{
+    int found = 0;
+    for (int i = 0; i < TASK_MAX; i++) {
+        task_t *t = &g_tasks[i];
+        if (t->state == TASK_FREE || t->parent_pid != parent_pid ||
+            t->is_thread)
+            continue; /* threads are not wait4 children */
+        if (pid > 0 && t->id != pid)
+            continue;
+        found = 1;
+        if (t->state == TASK_ZOMBIE) {
+            int id = t->id;
+            int rc = task_wait_nohang_ex(id, code_out, signal_out);
+            if (rc == 1) {
+                *child_pid = id;
+                return 1;
+            }
+        }
+    }
+    return found ? 0 : -1;
 }

@@ -17,6 +17,38 @@
                                    1920x1080 is ~4050 pages alone
                                    (M11 fase 4 multi-resolution) */
 #define PROCESS_MAX_SHM 16
+#define PROCESS_MAX_WIN_MODULES 16
+#define PROCESS_MAX_SIGNALS 32
+
+/* Linux signal disposition, shared by all threads of the process
+ * (CLONE_SIGHAND semantics are therefore always on, declared).
+ * handler: 0 = SIG_DFL, 1 = SIG_IGN, else user VA. */
+typedef struct {
+    uint64_t handler;
+    uint64_t flags;    /* SA_* */
+    uint64_t restorer; /* SA_RESTORER trampoline VA, 0 = kernel stub */
+    uint64_t mask;     /* additional blocked mask during handler */
+} sigaction_t;
+
+/* One loaded Windows module (exe or DLL) in this process (M11
+ * fase 5): the loader registry behind LoadLibrary/FreeLibrary/
+ * GetModuleHandle/GetProcAddress. refcount counts static imports
+ * plus LoadLibrary calls; a module is unmapped only when the
+ * count reaches 0 and it was not statically imported. */
+typedef struct {
+    char name[32];     /* lowercase basename, e.g. "kernel32.dll" */
+    uint64_t base;
+    uint64_t size;     /* SizeOfImage, page rounded */
+    uint64_t entry;    /* DllMain VA, 0 if none */
+    uint64_t tls_callbacks; /* VA of NULL-terminated callback array */
+    int refcount;
+    int static_import;
+    int tls_index;     /* implicit TLS index, -1 = none */
+    uint64_t tls_template_va; /* implicit TLS template in image */
+    uint64_t tls_template_size;
+    uint64_t tls_zero_fill;
+} win_module_t;
+
 
 typedef struct process {
     task_t *task;
@@ -42,6 +74,17 @@ typedef struct process {
         shm_maps[PROCESS_MAX_SHM];
     uint64_t fb_va;    /* 0 = no framebuffer mapping */
     uint64_t fb_pages;
+    /* M11 fase 5: threads share one process_t. refcount counts
+     * live tasks (leader + threads); frames/fds of the address
+     * space are freed only when it reaches 0. */
+    int refcount;
+    int leader_pid;
+    sigaction_t sigactions[PROCESS_MAX_SIGNALS];
+    uint64_t sig_restorer_va; /* kernel-provided rt_sigreturn stub */
+    win_module_t win_modules[PROCESS_MAX_WIN_MODULES];
+    int win_tls_next;         /* next implicit TLS index */
+    uint64_t win_tls_slots_va; /* TEB ThreadLocalStoragePointer array */
+    uint64_t win_stub_va;     /* DllMain/TLS callback stub page */
 } process_t;
 
 /* Create a process from an in-memory ELF64 image (M3 embedded test
@@ -90,8 +133,47 @@ int64_t process_map_frames(const uint64_t *frames, uint64_t pages,
  * frames. 0 ok. (M7) */
 int process_unmap_frames(uint64_t va, uint64_t pages);
 
-/* Free all frames owned by a zombie user task. */
+/* Free all frames owned by a zombie user task. With threads
+ * (refcount > 1) only the last task reaps the address space. */
 void process_reap(task_t *t);
+
+/* --- M11 fase 5: fork / clone / threads / mprotect / win modules --- */
+/* Eager-copy fork of the current Linux process. frame is the
+ * parent's syscall frame (child resumes with rax=0). Returns
+ * child pid or negative TUSHI_E*. Declared limits: shm/fb
+ * mappings are refused, copy is eager (no COW). */
+struct syscall_frame;
+int process_fork(struct syscall_frame *frame);
+/* Clone a thread sharing this address space (Linux clone with
+ * CLONE_VM|THREAD, or Windows CreateThread via entry/arg).
+ * For Linux, frame+child_stack+tls describe the resume point;
+ * for Windows, entry/arg are the trampoline + start routine. */
+int process_clone_thread(struct syscall_frame *frame,
+                         uint64_t child_stack, uint64_t tls_fs,
+                         uint64_t clear_tid_addr);
+int process_win_thread(uint64_t entry, uint64_t start, uint64_t param,
+                       int *tid_out);
+/* Change protections on [addr, addr+len) user pages (Linux
+ * mprotect). prot is TUSHI_PROT_*; W+X refused. Pages must be
+ * mapped USER. 0 ok. */
+int process_mprotect(uint64_t addr, uint64_t len, uint64_t prot);
+/* Map a file's bytes (private copy, declared: writes do not go
+ * back) at a fresh mmap VA with prot. fd is a VFS fd of the
+ * current task. Returns VA or negative TUSHI_E*. */
+int64_t process_mmap_file(int fd, uint64_t offset, uint64_t len,
+                          uint64_t prot);
+/* Read/write bytes in the current process address space through
+ * page-table walks (validates USER pages; write needs WRITE).
+ * Used for clear_tid, TLS setup and module registry parsing. */
+int process_rw_current(uint64_t va, void *buf, uint64_t len, int write);
+/* Windows module registry runtime (LoadLibrary & friends):
+ * implemented in process.c next to the PE loader. All return
+ * negative TUSHI_E* on failure. */
+int64_t win_load_library(uint64_t user_name, uint64_t user_out);
+int64_t win_free_library(uint64_t base, uint64_t phase, uint64_t user_out);
+int64_t win_get_module(uint64_t user_name, uint64_t user_out);
+int64_t win_get_proc(uint64_t base, uint64_t user_name_or_ord,
+                     uint64_t user_out);
 
 /* Validate + copy user memory of the current process. Every page
  * must be present + USER (plus WRITE for copy_to_user). 0 ok,
