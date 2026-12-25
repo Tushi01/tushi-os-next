@@ -1,0 +1,232 @@
+/* TushiFS v1 — native filesystem for Tushi OS NEXT (M4).
+ *
+ * Pure module: no libc, no malloc. Only <stdint.h>/<stddef.h> plus the
+ * block-device interface from "block.h" (drivers/block.h in the kernel
+ * build; include path must cover both fs/ and drivers/). All buffers are
+ * static members of tushifs_t, so one mounted filesystem costs ~12 KiB
+ * of caller-provided storage and nothing on the heap.
+ *
+ * Threading: NOT thread-safe and NOT reentrant. The kernel must
+ * serialize every call on a given tushifs_t (e.g. one mutex per mount).
+ * The list callback must not call back into this API.
+ *
+ * ---------------------------------------------------------------------
+ * On-disk format v1 (all integers little-endian, block = 4096 bytes =
+ * 8 x 512-byte sectors):
+ *
+ *   block 0                  superblock
+ *   bitmap_start ..          data-block bitmap, 1 bit per data block
+ *                            (bit i = block data_start + i; 1 = used;
+ *                            tail bits past data_blocks are set to 1)
+ *   inode_start ..           inode table, 128-byte inodes
+ *   data_start ..            data blocks (files and directories)
+ *
+ * Superblock (block 0; fields at these byte offsets, rest zero):
+ *    0  char     magic[8]      "TUSHIFS1"
+ *    8  uint32_t version       1
+ *   12  uint32_t block_size    4096
+ *   16  uint32_t total_blocks  whole device, in 4096-byte blocks
+ *   20  uint32_t bitmap_start  always 1
+ *   24  uint32_t bitmap_blocks
+ *   28  uint32_t inode_start   1 + bitmap_blocks
+ *   32  uint32_t inode_blocks
+ *   36  uint32_t inode_count
+ *   40  uint32_t data_start    inode_start + inode_blocks
+ *   44  uint32_t data_blocks   total_blocks - data_start
+ *   48  uint32_t root_inode    always 1 (inode 0 is the null inode)
+ *   52  uint32_t free_blocks   advisory; mount recounts the bitmap
+ *   56  uint32_t checksum      CRC32 of the whole 4096-byte block with
+ *                              this field zeroed
+ *
+ * Inode (128 bytes):
+ *    0  uint8_t  type          0 = free, 1 = file, 2 = directory
+ *    1  uint8_t  flags         reserved, zero
+ *    2  uint16_t perms         POSIX-style mode bits (0644 / 0755)
+ *    4  uint32_t reserved0     zero
+ *    8  uint64_t size          bytes (directories: multiple of 64)
+ *   16  uint32_t direct[12]    data block numbers, 0 = hole
+ *   64  uint32_t indirect      block of 1024 uint32_t block numbers,
+ *                              0 = none; entries 0 = hole
+ *   68  uint32_t checksum      CRC32 of the 128 bytes with this field
+ *                              zeroed; verified on every inode read,
+ *                              including free inodes (a free inode is
+ *                              all-zero plus a valid checksum)
+ *   72  uint8_t  reserved[56]  zero
+ * Max file size is therefore (12 + 1024) * 4096 = 4,243,456 bytes.
+ * There is no double-indirect block in v1.
+ *
+ * Directory: a file whose content is 64-byte dirents; no "." or ".."
+ * entries are stored. A dirent with inode == 0 is a free slot and is
+ * reused before the directory grows. Directories never shrink.
+ *   dirent: 0 uint32_t inode; 4 uint8_t type (1 file, 2 dir);
+ *           5 uint8_t name_len (1..48); 6 char name[50] (not
+ *           NUL-terminated on disk); 56 uint8_t pad[8] zero.
+ *
+ * Geometry (from device size, computed by tushifs_format and enforced
+ * exactly by tushifs_mount):
+ *   total_blocks  = sector_count / 8, supported range 256..65536
+ *                   blocks (1 MiB .. 256 MiB); format rejects devices
+ *                   outside it with TUSHIFS_ERR_INVAL.
+ *   inode_count   = clamp(total_blocks / 4, 64, 4096)
+ *                   (one inode per 16 KiB of device, capped).
+ *   inode_blocks  = inode_count * 128 / 4096
+ *   bitmap_blocks = ceil(data_blocks / 32768), solved together with
+ *                   data_start = 1 + bitmap_blocks + inode_blocks and
+ *                   data_blocks = total_blocks - data_start.
+ *
+ * Crash consistency (basic write ORDERING only, NO journaling, and
+ * no flush/barrier between the ordered steps: the ordering below is
+ * only honoured by devices that preserve write order or are
+ * write-through. On a writeback-cache device a power loss can
+ * persist the steps in any order; durability is only guaranteed
+ * for operations that completed (final superblock + flush). The
+ * mount-time fsck-lite refuses filesystems whose bitmap/inode
+ * references are inconsistent rather than corrupting further.
+ * A crash can leak blocks/inodes and lose the last operation):
+ *   - a block's bitmap bit is written before any inode references it;
+ *   - new data/indirect blocks are zeroed before being referenced;
+ *   - file data is written before the inode that exposes it (size);
+ *   - a new inode is written before the dirent that names it;
+ *   - unlink removes the dirent first, then frees the inode, then
+ *     clears bitmap bits; truncate writes the shrunk inode (and the
+ *     pruned indirect block) before clearing bitmap bits, so a block
+ *     is never both free in the bitmap and referenced by an inode;
+ *   - format zeroes the superblock first and writes it last, so an
+ *     interrupted format mounts as BLANK, never as a half-filesystem;
+ *   - the superblock free_blocks count is rewritten at the end of
+ *     each mutating operation and dev->flush (if non-NULL) is called
+ *     after it. Mount recounts the bitmap and trusts the recount over
+ *     the stored count.
+ * Limits: no journaling, no fsync granularity below whole-operation
+ * flush, no hard/symbolic links, no timestamps, no ownership, perms
+ * are stored but not enforced, one indirect level, names <= 48 bytes,
+ * no rename. Corruption is detected (checksums, range checks) and
+ * reported as TUSHIFS_ERR_CORRUPT; it is not repaired beyond the
+ * free-block recount.
+ *
+ * Paths: absolute only ("/a/b/c"), "/" is the root directory.
+ * Components are 1..48 bytes, may not be "." or ".." (rejected with
+ * TUSHIFS_ERR_INVAL, not resolved), may not contain control bytes
+ * (< 0x20 or 0x7f). Empty components ("//", trailing "/") are
+ * rejected with TUSHIFS_ERR_INVAL.
+ *
+ * Errors: every function returns 0 on success or one of the negative
+ * TUSHIFS_ERR_* codes below.
+ */
+#ifndef TUSHI_FS_TUSHIFS_H
+#define TUSHI_FS_TUSHIFS_H
+
+#include <stdint.h>
+#include <stddef.h>
+#include "block.h"
+
+#define TUSHIFS_BLOCK_SIZE   4096u
+#define TUSHIFS_NAME_MAX     48u
+#define TUSHIFS_DIRECT       12u
+#define TUSHIFS_INDIRECT     1024u
+#define TUSHIFS_MAX_FILE     ((uint64_t)(TUSHIFS_DIRECT + TUSHIFS_INDIRECT) \
+                              * TUSHIFS_BLOCK_SIZE)
+
+#define TUSHIFS_ERR_INVAL       (-1)
+#define TUSHIFS_ERR_NOENT       (-2)
+#define TUSHIFS_ERR_EXIST       (-3)
+#define TUSHIFS_ERR_NOSPC       (-4)
+#define TUSHIFS_ERR_NOTDIR      (-5)
+#define TUSHIFS_ERR_ISDIR       (-6)
+#define TUSHIFS_ERR_NOTEMPTY    (-7)
+#define TUSHIFS_ERR_BLANK       (-8)
+#define TUSHIFS_ERR_CORRUPT     (-9)
+#define TUSHIFS_ERR_IO          (-10)
+#define TUSHIFS_ERR_NAMETOOLONG (-11)
+
+/* Mounted filesystem state. Caller allocates (static storage in the
+ * kernel); tushifs_mount initializes it. Do not copy after mounting. */
+typedef struct tushifs {
+    blockdev_t *dev;
+    uint32_t total_blocks;
+    uint32_t bitmap_start;
+    uint32_t bitmap_blocks;
+    uint32_t inode_start;
+    uint32_t inode_blocks;
+    uint32_t inode_count;
+    uint32_t data_start;
+    uint32_t data_blocks;
+    uint32_t root_inode;
+    uint32_t free_blocks;
+    int mounted;
+    /* Scratch, owned by the module while a call is in flight:
+     * buf = data/directory block, aux = bitmap/inode-table/superblock
+     * block, indirect = indirect block. */
+    uint8_t buf[TUSHIFS_BLOCK_SIZE];
+    uint8_t aux[TUSHIFS_BLOCK_SIZE];
+    uint8_t indirect[TUSHIFS_BLOCK_SIZE];
+} tushifs_t;
+
+typedef struct tushifs_stat {
+    uint32_t inode;
+    uint8_t is_dir;
+    uint64_t size;
+    uint16_t perms;
+} tushifs_stat_t;
+
+/* CRC32 (IEEE 802.3, reflected, poly 0xEDB88320), exposed for tests. */
+uint32_t tushifs_crc32(const void *data, uint64_t len);
+
+/* Write a fresh empty filesystem (superblock, bitmap, inode table,
+ * empty root directory). Destructive. Data blocks are NOT zeroed
+ * (old contents remain in free blocks, never exposed via the FS).
+ * The device must hold 1 MiB..256 MiB. Does not mount. */
+int tushifs_format(blockdev_t *dev);
+
+/* Mount. TUSHIFS_ERR_BLANK only if the WHOLE device is zero
+ * (virgin disk; verified by a full scan), TUSHIFS_ERR_CORRUPT if
+ * magic/version/geometry/checksums/root inode are invalid or the
+ * fsck-lite scan finds bitmap/inode inconsistencies (referenced
+ * block with bitmap bit clear, or a block referenced twice).
+ * On failure *fs is left unmounted. */
+int tushifs_mount(tushifs_t *fs, blockdev_t *dev);
+
+int tushifs_stat(tushifs_t *fs, const char *path, tushifs_stat_t *out);
+
+/* Create a file (is_dir == 0) or directory (is_dir != 0). The parent
+ * directory must exist; TUSHIFS_ERR_EXIST if the name is taken,
+ * TUSHIFS_ERR_NOSPC if no inode (or no block to grow the parent) is
+ * available. New files get perms 0644, directories 0755. */
+int tushifs_create(tushifs_t *fs, const char *path, int is_dir);
+
+/* Remove a file or an empty directory, freeing its blocks and inode.
+ * The root directory cannot be unlinked. */
+int tushifs_unlink(tushifs_t *fs, const char *path);
+
+/* Read up to len bytes at off. Holes read as zeros. Reading at or past
+ * EOF succeeds with *out_read == 0. out_read may be NULL. */
+int tushifs_read(tushifs_t *fs, const char *path, uint64_t off,
+                 void *buf, uint64_t len, uint64_t *out_read);
+
+/* Write len bytes at off, extending the file and zero-filling any gap
+ * (sparse holes). If the disk fills (or the max file size is hit) the
+ * bytes that fit are written, *out_written reports how many, and
+ * TUSHIFS_ERR_NOSPC is returned with the filesystem left consistent.
+ * out_written may be NULL. */
+int tushifs_write(tushifs_t *fs, const char *path, uint64_t off,
+                  const void *buf, uint64_t len, uint64_t *out_written);
+
+/* Resize a file. Shrinking frees blocks and zeroes the tail of the
+ * last retained block; growing only extends size (holes read as
+ * zeros). Directories cannot be truncated. */
+int tushifs_truncate(tushifs_t *fs, const char *path, uint64_t size);
+
+/* Call cb once per live entry of the directory at path (name is
+ * NUL-terminated, valid only during the call; size is the entry's
+ * inode size). If cb returns non-zero, iteration stops and that value
+ * is returned. cb must not call into this API. */
+int tushifs_list(tushifs_t *fs, const char *path,
+                 int (*cb)(void *ctx, const char *name, int is_dir,
+                           uint64_t size),
+                 void *ctx);
+
+/* Data-block accounting of the mounted filesystem (0 if unmounted). */
+uint64_t tushifs_free_blocks(tushifs_t *fs);
+uint64_t tushifs_total_blocks(tushifs_t *fs);
+
+#endif

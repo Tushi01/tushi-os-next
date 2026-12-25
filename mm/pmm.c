@@ -204,3 +204,26 @@ int pmm_is_used(const pmm_t *p, uint64_t phys)
         return -1;
     return bit_test(p, f);
 }
+
+uint64_t pmm_alloc_contiguous(pmm_t *p, uint64_t n)
+{
+    if (p == NULL || p->bitmap == NULL || n == 0 ||
+        p->free_frames < n || p->total_frames <= 1)
+        return 0;
+    uint64_t run_start = 1, run_len = 0;
+    for (uint64_t f = 1; f < p->total_frames; f++) {
+        if (!bit_test(p, f) && usable_test(p, f)) {
+            if (run_len == 0)
+                run_start = f;
+            if (++run_len == n) {
+                for (uint64_t i = 0; i < n; i++)
+                    bit_set(p, run_start + i);
+                p->free_frames -= n;
+                return run_start * PMM_FRAME_SIZE;
+            }
+        } else {
+            run_len = 0;
+        }
+    }
+    return 0;
+}

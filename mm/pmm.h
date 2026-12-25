@@ -72,6 +72,11 @@ void pmm_reserve_region(pmm_t *p, uint64_t base, uint64_t len);
  * around, so free frames before the hint are still found. */
 uint64_t pmm_alloc_frame(pmm_t *p);
 
+/* Allocate n physically contiguous frames (DMA queues, M4).
+ * Returns the base physical address or 0 when no run fits. Free
+ * each frame individually with pmm_free_frame(). */
+uint64_t pmm_alloc_contiguous(pmm_t *p, uint64_t n);
+
 /* Free a frame previously returned by pmm_alloc_frame().
  * Returns 0 on success, -1 on double free (frame already free),
  * -2 on an invalid address (unaligned, out of range, or frame 0). */

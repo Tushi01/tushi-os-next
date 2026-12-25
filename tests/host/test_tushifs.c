@@ -1,0 +1,516 @@
+/* Host tests for TushiFS v1 (fs/tushifs.c) on an in-memory RAM disk.
+ * Standalone main; build e.g.:
+ *   gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
+ *       -I<dir-with-block.h> -Ifs tests/host/test_tushifs.c fs/tushifs.c \
+ *       -o /tmp/test_tushifs && /tmp/test_tushifs
+ * (block.h is drivers/block.h in the kernel build.)
+ * Prints PASS/FAIL counts; exit code is non-zero if anything failed. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "tushifs.h"
+
+static int passed, failed;
+#define CHECK(name, cond) do { \
+    if (cond) { passed++; printf("PASS %s\n", name); } \
+    else { failed++; printf("FAIL %s (line %d)\n", name, __LINE__); } \
+} while (0)
+
+/* ---- RAM disk ---- */
+
+typedef struct {
+    uint8_t *data;
+    uint64_t sectors;
+    int flushes;
+} ramdisk_t;
+
+static int ram_read(void *ctx, uint64_t lba, uint32_t count, void *buf)
+{
+    ramdisk_t *r = (ramdisk_t *)ctx;
+    if (lba + count > r->sectors)
+        return -1;
+    memcpy(buf, r->data + lba * 512u, (size_t)count * 512u);
+    return 0;
+}
+
+static int ram_write(void *ctx, uint64_t lba, uint32_t count, const void *buf)
+{
+    ramdisk_t *r = (ramdisk_t *)ctx;
+    if (lba + count > r->sectors)
+        return -1;
+    memcpy(r->data + lba * 512u, buf, (size_t)count * 512u);
+    return 0;
+}
+
+static int ram_flush(void *ctx)
+{
+    ((ramdisk_t *)ctx)->flushes++;
+    return 0;
+}
+
+static blockdev_t make_dev(ramdisk_t *r, uint64_t bytes)
+{
+    blockdev_t dev;
+    r->data = (uint8_t *)calloc(1, (size_t)bytes);
+    r->sectors = bytes / 512u;
+    r->flushes = 0;
+    dev.ctx = r;
+    dev.sector_count = r->sectors;
+    dev.read = ram_read;
+    dev.write = ram_write;
+    dev.flush = ram_flush;
+    return dev;
+}
+
+static uint8_t pattern_byte(uint64_t i)
+{
+    return (uint8_t)(((i * 131u) ^ (i >> 8) ^ 0x5Au) & 0xFFu);
+}
+
+static void fill_pattern(uint8_t *buf, uint64_t off, uint64_t len)
+{
+    uint64_t i;
+    for (i = 0; i < len; i++)
+        buf[i] = pattern_byte(off + i);
+}
+
+static int check_pattern(const uint8_t *buf, uint64_t off, uint64_t len)
+{
+    uint64_t i;
+    for (i = 0; i < len; i++)
+        if (buf[i] != pattern_byte(off + i))
+            return 0;
+    return 1;
+}
+
+static int all_zero(const uint8_t *buf, uint64_t len)
+{
+    uint64_t i;
+    for (i = 0; i < len; i++)
+        if (buf[i])
+            return 0;
+    return 1;
+}
+
+/* ---- list collector ---- */
+
+typedef struct {
+    int count;
+    int stop_after; /* if >0, return 7 once count reaches it */
+    char names[16][64];
+    int is_dir[16];
+    uint64_t sizes[16];
+} listing_t;
+
+static int list_cb(void *ctx, const char *name, int is_dir, uint64_t size)
+{
+    listing_t *l = (listing_t *)ctx;
+    if (l->count < 16) {
+        snprintf(l->names[l->count], sizeof(l->names[0]), "%s", name);
+        l->is_dir[l->count] = is_dir;
+        l->sizes[l->count] = size;
+    }
+    l->count++;
+    if (l->stop_after && l->count >= l->stop_after)
+        return 7;
+    return 0;
+}
+
+static int listing_has(const listing_t *l, const char *name, int is_dir)
+{
+    int i;
+    for (i = 0; i < l->count && i < 16; i++)
+        if (strcmp(l->names[i], name) == 0 && l->is_dir[i] == is_dir)
+            return 1;
+    return 0;
+}
+
+static tushifs_t fs;
+static tushifs_t fs2;
+
+int main(void)
+{
+    ramdisk_t ram;
+    blockdev_t dev = make_dev(&ram, 16u * 1024u * 1024u);
+    tushifs_stat_t st;
+    uint64_t n = 0, free_before;
+    char small[64];
+
+    /* CRC32 known vector. */
+    CHECK("crc32 vector", tushifs_crc32("123456789", 9) == 0xCBF43926u);
+    CHECK("crc32 empty", tushifs_crc32("", 0) == 0);
+
+    /* Virgin disk mounts as BLANK, garbage as CORRUPT. */
+    CHECK("blank disk", tushifs_mount(&fs, &dev) == TUSHIFS_ERR_BLANK);
+    memset(ram.data, 0xA5, 4096);
+    CHECK("garbage disk", tushifs_mount(&fs, &dev) == TUSHIFS_ERR_CORRUPT);
+    memset(ram.data, 0, 4096);
+
+    /* Format + mount. */
+    CHECK("format", tushifs_format(&dev) == 0);
+    CHECK("mount", tushifs_mount(&fs, &dev) == 0);
+    CHECK("free == total after format",
+          tushifs_free_blocks(&fs) == tushifs_total_blocks(&fs)
+          && tushifs_total_blocks(&fs) > 0);
+    CHECK("stat root", tushifs_stat(&fs, "/", &st) == 0 && st.is_dir
+          && st.inode == 1 && st.size == 0 && st.perms == 0755);
+
+    /* Small file create/write/read. */
+    CHECK("create file", tushifs_create(&fs, "/hello.txt", 0) == 0);
+    CHECK("create duplicate", tushifs_create(&fs, "/hello.txt", 0)
+          == TUSHIFS_ERR_EXIST);
+    CHECK("write small", tushifs_write(&fs, "/hello.txt", 0,
+          "ciao tushi", 10, &n) == 0 && n == 10);
+    memset(small, 0, sizeof(small));
+    CHECK("read small", tushifs_read(&fs, "/hello.txt", 0, small,
+          sizeof(small), &n) == 0 && n == 10
+          && memcmp(small, "ciao tushi", 10) == 0);
+    CHECK("stat file", tushifs_stat(&fs, "/hello.txt", &st) == 0
+          && !st.is_dir && st.size == 10 && st.perms == 0644
+          && st.inode > 1);
+    CHECK("read past EOF", tushifs_read(&fs, "/hello.txt", 100, small,
+          10, &n) == 0 && n == 0);
+    CHECK("flush called on mutation", ram.flushes > 0);
+
+    /* Error paths. */
+    CHECK("stat missing", tushifs_stat(&fs, "/nope", &st)
+          == TUSHIFS_ERR_NOENT);
+    CHECK("read missing", tushifs_read(&fs, "/nope", 0, small, 1, &n)
+          == TUSHIFS_ERR_NOENT);
+    CHECK("create in missing dir", tushifs_create(&fs, "/nope/x", 0)
+          == TUSHIFS_ERR_NOENT);
+    CHECK("create under file", tushifs_create(&fs, "/hello.txt/x", 0)
+          == TUSHIFS_ERR_NOTDIR);
+    CHECK("create dir", tushifs_create(&fs, "/dir1", 1) == 0);
+    CHECK("write to dir", tushifs_write(&fs, "/dir1", 0, "x", 1, &n)
+          == TUSHIFS_ERR_ISDIR);
+    CHECK("read dir", tushifs_read(&fs, "/dir1", 0, small, 1, &n)
+          == TUSHIFS_ERR_ISDIR);
+    {
+        listing_t l;
+        memset(&l, 0, sizeof(l));
+        CHECK("list file", tushifs_list(&fs, "/hello.txt", list_cb, &l)
+              == TUSHIFS_ERR_NOTDIR);
+    }
+
+    /* Nested directories + list. */
+    CHECK("mkdir /a", tushifs_create(&fs, "/a", 1) == 0);
+    CHECK("mkdir /a/b", tushifs_create(&fs, "/a/b", 1) == 0);
+    CHECK("create deep file", tushifs_create(&fs, "/a/b/deep.txt", 0) == 0);
+    CHECK("write deep file", tushifs_write(&fs, "/a/b/deep.txt", 0,
+          "profondo", 8, &n) == 0 && n == 8);
+    {
+        listing_t l;
+        memset(&l, 0, sizeof(l));
+        CHECK("list root", tushifs_list(&fs, "/", list_cb, &l) == 0
+              && l.count == 3 && listing_has(&l, "hello.txt", 0)
+              && listing_has(&l, "dir1", 1) && listing_has(&l, "a", 1));
+        memset(&l, 0, sizeof(l));
+        CHECK("list /a", tushifs_list(&fs, "/a", list_cb, &l) == 0
+              && l.count == 1 && listing_has(&l, "b", 1));
+        memset(&l, 0, sizeof(l));
+        l.stop_after = 1;
+        CHECK("list early stop", tushifs_list(&fs, "/", list_cb, &l) == 7
+              && l.count == 1);
+    }
+    CHECK("unlink non-empty dir", tushifs_unlink(&fs, "/a")
+          == TUSHIFS_ERR_NOTEMPTY);
+    CHECK("unlink root", tushifs_unlink(&fs, "/") == TUSHIFS_ERR_INVAL);
+
+    /* Big file through the indirect block: 200 KiB, byte-exact. */
+    {
+        uint64_t big = 200u * 1024u;
+        uint8_t *wbuf = (uint8_t *)malloc((size_t)big);
+        uint8_t *rbuf = (uint8_t *)malloc((size_t)big);
+        fill_pattern(wbuf, 0, big);
+        CHECK("create big", tushifs_create(&fs, "/big.bin", 0) == 0);
+        CHECK("write big", tushifs_write(&fs, "/big.bin", 0, wbuf, big, &n)
+              == 0 && n == big);
+        memset(rbuf, 0, (size_t)big);
+        CHECK("read big byte-exact",
+              tushifs_read(&fs, "/big.bin", 0, rbuf, big, &n) == 0
+              && n == big && check_pattern(rbuf, 0, big));
+        memset(rbuf, 0, 8192);
+        CHECK("read big at offset",
+              tushifs_read(&fs, "/big.bin", 123456, rbuf, 8192, &n) == 0
+              && n == 8192 && check_pattern(rbuf, 123456, 8192));
+        free(wbuf);
+        free(rbuf);
+    }
+
+    /* Unlink frees every block. */
+    free_before = tushifs_free_blocks(&fs);
+    {
+        uint8_t *wbuf = (uint8_t *)malloc(100u * 1024u);
+        fill_pattern(wbuf, 0, 100u * 1024u);
+        CHECK("create temp", tushifs_create(&fs, "/temp.bin", 0) == 0);
+        CHECK("write temp", tushifs_write(&fs, "/temp.bin", 0, wbuf,
+              100u * 1024u, &n) == 0 && n == 100u * 1024u);
+        free(wbuf);
+    }
+    CHECK("blocks consumed", tushifs_free_blocks(&fs) < free_before);
+    CHECK("unlink temp", tushifs_unlink(&fs, "/temp.bin") == 0);
+    CHECK("unlink frees blocks",
+          tushifs_free_blocks(&fs) == free_before);
+    CHECK("temp gone", tushifs_stat(&fs, "/temp.bin", &st)
+          == TUSHIFS_ERR_NOENT);
+
+    /* Truncate down and up (zero-fill, no stale data). */
+    free_before = tushifs_free_blocks(&fs);
+    {
+        uint8_t *buf = (uint8_t *)malloc(20000);
+        fill_pattern(buf, 0, 10000);
+        CHECK("create trunc", tushifs_create(&fs, "/trunc.bin", 0) == 0);
+        CHECK("write trunc", tushifs_write(&fs, "/trunc.bin", 0, buf,
+              10000, &n) == 0 && n == 10000);
+        CHECK("truncate down", tushifs_truncate(&fs, "/trunc.bin", 3000)
+              == 0);
+        CHECK("size after truncate down",
+              tushifs_stat(&fs, "/trunc.bin", &st) == 0 && st.size == 3000);
+        memset(buf, 0xFF, 20000);
+        CHECK("read after truncate down",
+              tushifs_read(&fs, "/trunc.bin", 0, buf, 20000, &n) == 0
+              && n == 3000 && check_pattern(buf, 0, 3000));
+        CHECK("truncate up", tushifs_truncate(&fs, "/trunc.bin", 20000)
+              == 0);
+        memset(buf, 0xFF, 20000);
+        CHECK("truncate up zero-fills",
+              tushifs_read(&fs, "/trunc.bin", 0, buf, 20000, &n) == 0
+              && n == 20000 && check_pattern(buf, 0, 3000)
+              && all_zero(buf + 3000, 17000));
+        CHECK("truncate to zero", tushifs_truncate(&fs, "/trunc.bin", 0)
+              == 0);
+        CHECK("truncate frees blocks",
+              tushifs_free_blocks(&fs) == free_before);
+        CHECK("unlink trunc", tushifs_unlink(&fs, "/trunc.bin") == 0);
+        free(buf);
+    }
+
+    /* Sparse write with a hole (past the direct blocks). */
+    {
+        uint8_t *buf = (uint8_t *)malloc(100004);
+        CHECK("create sparse", tushifs_create(&fs, "/sparse.bin", 0) == 0);
+        CHECK("write sparse tail", tushifs_write(&fs, "/sparse.bin",
+              100000, "fine", 4, &n) == 0 && n == 4);
+        CHECK("sparse size", tushifs_stat(&fs, "/sparse.bin", &st) == 0
+              && st.size == 100004);
+        memset(buf, 0xFF, 100004);
+        CHECK("sparse hole reads zero",
+              tushifs_read(&fs, "/sparse.bin", 0, buf, 100004, &n) == 0
+              && n == 100004 && all_zero(buf, 100000)
+              && memcmp(buf + 100000, "fine", 4) == 0);
+        CHECK("unlink sparse", tushifs_unlink(&fs, "/sparse.bin") == 0);
+        free(buf);
+    }
+
+    /* Name and path validation. */
+    {
+        char path[64];
+        path[0] = '/';
+        memset(path + 1, 'x', 49);
+        path[50] = '\0';
+        CHECK("name too long", tushifs_create(&fs, path, 0)
+              == TUSHIFS_ERR_NAMETOOLONG);
+        path[49] = '\0'; /* 48-char name */
+        CHECK("48-char name ok", tushifs_create(&fs, path, 0) == 0);
+        CHECK("48-char name unlink", tushifs_unlink(&fs, path) == 0);
+    }
+    CHECK("dot component", tushifs_stat(&fs, "/a/./b", &st)
+          == TUSHIFS_ERR_INVAL);
+    CHECK("dotdot component", tushifs_stat(&fs, "/a/../a", &st)
+          == TUSHIFS_ERR_INVAL);
+    CHECK("relative path", tushifs_stat(&fs, "hello.txt", &st)
+          == TUSHIFS_ERR_INVAL);
+    CHECK("trailing slash", tushifs_stat(&fs, "/a/", &st)
+          == TUSHIFS_ERR_INVAL);
+    CHECK("empty component", tushifs_stat(&fs, "//a", &st)
+          == TUSHIFS_ERR_INVAL);
+
+    /* Max file size edge: write at/past the cap is a partial NOSPC. */
+    free_before = tushifs_free_blocks(&fs);
+    CHECK("create maxfile", tushifs_create(&fs, "/max.bin", 0) == 0);
+    CHECK("truncate to max",
+          tushifs_truncate(&fs, "/max.bin", TUSHIFS_MAX_FILE) == 0);
+    CHECK("write at max", tushifs_write(&fs, "/max.bin",
+          TUSHIFS_MAX_FILE, "x", 1, &n) == TUSHIFS_ERR_NOSPC && n == 0);
+    CHECK("write straddling max", tushifs_write(&fs, "/max.bin",
+          TUSHIFS_MAX_FILE - 2, "abcd", 4, &n) == TUSHIFS_ERR_NOSPC
+          && n == 2);
+    memset(small, 0, sizeof(small));
+    CHECK("read max tail", tushifs_read(&fs, "/max.bin",
+          TUSHIFS_MAX_FILE - 2, small, 2, &n) == 0 && n == 2
+          && memcmp(small, "ab", 2) == 0);
+    CHECK("unlink maxfile", tushifs_unlink(&fs, "/max.bin") == 0);
+    CHECK("maxfile blocks freed",
+          tushifs_free_blocks(&fs) == free_before);
+
+    /* Remount persistence on the same RAM disk. */
+    CHECK("remount", tushifs_mount(&fs2, &dev) == 0);
+    memset(small, 0, sizeof(small));
+    CHECK("persist hello", tushifs_read(&fs2, "/hello.txt", 0, small,
+          10, &n) == 0 && n == 10 && memcmp(small, "ciao tushi", 10) == 0);
+    {
+        uint8_t *rbuf = (uint8_t *)malloc(200u * 1024u);
+        CHECK("persist big byte-exact",
+              tushifs_read(&fs2, "/big.bin", 0, rbuf, 200u * 1024u, &n) == 0
+              && n == 200u * 1024u && check_pattern(rbuf, 0, 200u * 1024u));
+        free(rbuf);
+    }
+    CHECK("persist free count",
+          tushifs_free_blocks(&fs2) == tushifs_free_blocks(&fs));
+    free(ram.data);
+
+    /* Corruption: flipped superblock byte, flipped magic, flipped
+     * root-inode byte all mount as CORRUPT, never crash. */
+    {
+        ramdisk_t r2;
+        blockdev_t d2 = make_dev(&r2, 1024u * 1024u);
+        CHECK("format 1MiB", tushifs_format(&d2) == 0);
+        r2.data[200] ^= 0x01u; /* reserved superblock byte */
+        CHECK("corrupt superblock byte",
+              tushifs_mount(&fs2, &d2) == TUSHIFS_ERR_CORRUPT);
+        CHECK("reformat 1MiB", tushifs_format(&d2) == 0);
+        r2.data[0] ^= 0x01u; /* magic */
+        CHECK("corrupt magic",
+              tushifs_mount(&fs2, &d2) == TUSHIFS_ERR_CORRUPT);
+        CHECK("reformat 1MiB again", tushifs_format(&d2) == 0);
+        /* Root inode: inode table starts at block 2 on 1 MiB
+         * (bitmap 1 block), root is slot 1, perms at +2. */
+        r2.data[2 * 4096 + 128 + 2] ^= 0x01u;
+        CHECK("corrupt root inode",
+              tushifs_mount(&fs2, &d2) == TUSHIFS_ERR_CORRUPT);
+        free(r2.data);
+    }
+
+    /* Disk full on 1 MiB: clean partial NOSPC, fs stays readable. */
+    {
+        ramdisk_t r3;
+        blockdev_t d3 = make_dev(&r3, 1024u * 1024u);
+        uint8_t *chunk = (uint8_t *)malloc(65536);
+        uint8_t *rbuf = (uint8_t *)malloc(65536);
+        uint64_t total_written = 0;
+        int rc = 0;
+        CHECK("format full-disk", tushifs_format(&d3) == 0);
+        CHECK("mount full-disk", tushifs_mount(&fs2, &d3) == 0);
+        CHECK("1MiB geometry", tushifs_total_blocks(&fs2) == 252);
+        CHECK("create on small disk", tushifs_create(&fs2, "/big", 0) == 0);
+        while (rc == 0) {
+            fill_pattern(chunk, total_written, 65536);
+            rc = tushifs_write(&fs2, "/big", total_written, chunk,
+                               65536, &n);
+            total_written += n;
+            if (rc == 0 && n != 65536)
+                break;
+        }
+        CHECK("disk full is NOSPC", rc == TUSHIFS_ERR_NOSPC);
+        CHECK("partial write reported", n > 0 && n < 65536);
+        CHECK("no free blocks left", tushifs_free_blocks(&fs2) == 0);
+        CHECK("size matches written",
+              tushifs_stat(&fs2, "/big", &st) == 0
+              && st.size == total_written);
+        memset(rbuf, 0, 65536);
+        CHECK("full disk still readable (head)",
+              tushifs_read(&fs2, "/big", 0, rbuf, 65536, &n) == 0
+              && n == 65536 && check_pattern(rbuf, 0, 65536));
+        memset(rbuf, 0, 4096);
+        CHECK("full disk still readable (tail)",
+              tushifs_read(&fs2, "/big", total_written - 4096, rbuf,
+                           4096, &n) == 0 && n == 4096
+              && check_pattern(rbuf, total_written - 4096, 4096));
+        {
+            listing_t l;
+            memset(&l, 0, sizeof(l));
+            CHECK("full disk listable",
+                  tushifs_list(&fs2, "/", list_cb, &l) == 0
+                  && l.count == 1 && listing_has(&l, "big", 0));
+        }
+        CHECK("create on full disk (inode only)",
+              tushifs_create(&fs2, "/second", 0) == 0);
+        CHECK("write on full disk",
+              tushifs_write(&fs2, "/second", 0, "x", 1, &n)
+              == TUSHIFS_ERR_NOSPC && n == 0);
+        CHECK("unlink big on full disk", tushifs_unlink(&fs2, "/big") == 0);
+        CHECK("space recovered", tushifs_free_blocks(&fs2) > 200);
+        CHECK("write after recovery",
+              tushifs_write(&fs2, "/second", 0, "ok", 2, &n) == 0
+              && n == 2);
+        free(chunk);
+        free(rbuf);
+        free(r3.data);
+    }
+
+    /* Out-of-range device sizes are rejected by format before any IO. */
+    {
+        ramdisk_t r4;
+        blockdev_t d4 = make_dev(&r4, 512u * 1024u);
+        CHECK("format too small", tushifs_format(&d4) == TUSHIFS_ERR_INVAL);
+        d4.sector_count = 512u * 1024u * 1024u / 512u; /* claim 512 MiB */
+        CHECK("format too big", tushifs_format(&d4) == TUSHIFS_ERR_INVAL);
+        free(r4.data);
+    }
+
+    /* ---- adversarial-review regressions (M4) ---- */
+    {
+        /* Zeroed block 0 but data after it: NOT blank. */
+        ramdisk_t r5;
+        blockdev_t d5 = make_dev(&r5, 4u * 1024u * 1024u);
+        memset(r5.data + 4096, 0xA5, 4096);
+        tushifs_t fs5;
+        CHECK("zero-superblock-with-data not blank",
+              tushifs_mount(&fs5, &d5) == TUSHIFS_ERR_CORRUPT);
+        memset(r5.data, 0, 4u * 1024u * 1024u);
+        CHECK("fully zero disk is blank",
+              tushifs_mount(&fs5, &d5) == TUSHIFS_ERR_BLANK);
+        free(r5.data);
+    }
+    {
+        /* Zeroed bitmap with live files: mount refused. */
+        ramdisk_t r6;
+        blockdev_t d6 = make_dev(&r6, 4u * 1024u * 1024u);
+        tushifs_t fs6;
+        uint64_t n = 0;
+        CHECK("fsck setup format", tushifs_format(&d6) == 0);
+        CHECK("fsck setup mount", tushifs_mount(&fs6, &d6) == 0);
+        CHECK("fsck setup create", tushifs_create(&fs6, "/victim", 0) == 0);
+        CHECK("fsck setup write",
+              tushifs_write(&fs6, "/victim", 0, "data", 4, &n) == 0);
+        memset(r6.data + 4096, 0, 4096); /* bitmap block = block 1 */
+        tushifs_t fs6b;
+        CHECK("zeroed bitmap refused at mount",
+              tushifs_mount(&fs6b, &d6) == TUSHIFS_ERR_CORRUPT);
+        free(r6.data);
+    }
+    {
+        /* Indirect-block leak on ENOSPC: fill to 1 free block, then
+         * sparse write into indirect range must fail without
+         * consuming the last block. */
+        ramdisk_t r7;
+        blockdev_t d7 = make_dev(&r7, 1024u * 1024u);
+        tushifs_t fs7;
+        uint64_t n = 0;
+        static uint8_t blk[4096];
+        memset(blk, 0x5a, sizeof(blk));
+        CHECK("enospc setup format", tushifs_format(&d7) == 0);
+        CHECK("enospc setup mount", tushifs_mount(&fs7, &d7) == 0);
+        CHECK("enospc create filler", tushifs_create(&fs7, "/fill", 0) == 0);
+        uint64_t off = 0;
+        while (tushifs_free_blocks(&fs7) > 1) {
+            if (tushifs_write(&fs7, "/fill", off, blk, 4096, &n) != 0)
+                break;
+            off += 4096;
+        }
+        CHECK("enospc one block free", tushifs_free_blocks(&fs7) == 1);
+        CHECK("enospc create sparse", tushifs_create(&fs7, "/sparse", 0) == 0);
+        int rc7 = tushifs_write(&fs7, "/sparse", 12u * 4096u, "x", 1, &n);
+        CHECK("sparse write NOSPC", rc7 == TUSHIFS_ERR_NOSPC);
+        CHECK("indirect block not leaked",
+              tushifs_free_blocks(&fs7) == 1);
+        CHECK("direct write still fits",
+              tushifs_write(&fs7, "/sparse", 0, blk, 4096, &n) == 0
+              && n == 4096);
+        free(r7.data);
+    }
+
+    printf("SUMMARY pass=%d fail=%d\n", passed, failed);
+    return failed ? 1 : 0;
+}
