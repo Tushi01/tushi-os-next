@@ -1971,20 +1971,50 @@ int user_range_writable(uint64_t addr, uint64_t len)
     return user_pages_ok(addr, len, 1);
 }
 
+/* Review: validate+memcpy was not atomic against a sibling
+ * thread munmap/mprotect-ing the buffer while this task was
+ * preempted mid-copy: the kernel then faulted in ring 0 (panic)
+ * or wrote a remapped page. Tasks run only on the BSP, so copy
+ * one page-chunk at a time with interrupts off (no preemption,
+ * sibling cannot run) and revalidate every chunk. */
+static int copy_user_chunked(uint64_t user, void *kern, uint64_t len,
+                             int to_user)
+{
+    uint64_t done = 0;
+    while (done < len) {
+        uint64_t cur = user + done;
+        uint64_t chunk = PAGE - (cur & (PAGE - 1));
+        if (chunk > len - done)
+            chunk = len - done;
+        if (!user_pages_ok(cur, chunk, to_user))
+            return -TUSHI_EFAULT;
+        uint64_t flags = hal_read_rflags();
+        hal_cli();
+        if (to_user)
+            memcpy((void *)(uintptr_t)cur,
+                   (const uint8_t *)kern + done, (size_t)chunk);
+        else
+            memcpy((uint8_t *)kern + done,
+                   (const void *)(uintptr_t)cur, (size_t)chunk);
+        if (flags & (1ULL << 9))
+            hal_sti();
+        done += chunk;
+    }
+    return 0;
+}
+
 int copy_from_user(void *dst, uint64_t user_src, uint64_t len)
 {
-    if (!user_pages_ok(user_src, len, 0))
+    if (!tushi_user_range_ok(user_src, len))
         return -TUSHI_EFAULT;
-    memcpy(dst, (const void *)(uintptr_t)user_src, (size_t)len);
-    return 0;
+    return copy_user_chunked(user_src, dst, len, 0);
 }
 
 int copy_to_user(uint64_t user_dst, const void *src, uint64_t len)
 {
-    if (!user_pages_ok(user_dst, len, 1))
+    if (!tushi_user_range_ok(user_dst, len))
         return -TUSHI_EFAULT;
-    memcpy((void *)(uintptr_t)user_dst, src, (size_t)len);
-    return 0;
+    return copy_user_chunked(user_dst, (void *)src, len, 1);
 }
 
 /* ---------------- user fault termination ---------------- */
