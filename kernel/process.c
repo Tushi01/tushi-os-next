@@ -1461,6 +1461,17 @@ static process_t *proc_begin_stack(const char *name, int uid, int gid,
     }
     p->task = t;
     p->refcount = 1;
+    for (int i = 0; i < TASK_FD_MAX; i++) {
+        p->fds[i] = i < 3 ? FD_CONSOLE_BASE - i : FD_CLOSED;
+        p->fd_flags[i] = 0;
+    }
+    t->fds = p->fds;
+    t->fd_flags = p->fd_flags;
+    for (int i = 0; i < 16; i++)
+        p->rlim[i][0] = p->rlim[i][1] = UINT64_MAX;
+    p->rlim[3][0] = p->rlim[3][1] = USER_STACK_PAGES * PAGE;
+    p->rlim[7][0] = p->rlim[7][1] = TASK_FD_MAX;
+    p->rlim[9][0] = p->rlim[9][1] = 64ULL * 1024 * 1024;
     p->leader_pid = t->id;
     t->is_user = 1;
     t->proc = p;
@@ -2041,6 +2052,11 @@ int process_execve(const char *path, int argc,
         if (t->fds[fd] != FD_CLOSED &&
             (t->fd_flags[fd] & FD_FLAG_CLOEXEC))
             fd_close(t, fd);
+    memcpy(np->rlim, op->rlim, sizeof(np->rlim));
+    memcpy(np->fds, op->fds, sizeof(np->fds));
+    memcpy(np->fd_flags, op->fd_flags, sizeof(np->fd_flags));
+    t->fds = np->fds;
+    t->fd_flags = np->fd_flags;
     np->task = t;
     t->proc = np;
     t->pml4_phys = np->pml4_phys;
@@ -2094,6 +2110,7 @@ void process_reap(task_t *t)
     t->proc = NULL;
     if (--p->refcount > 0)
         return; /* other threads still own the address space */
+    fd_close_all(t); /* shared table: last thread closes (M13) */
     display_process_exit(p); /* release FB claim + shm refs (M7) */
     for (int i = 0; i < p->frame_count; i++)
         if (p->frames[i])
@@ -2479,6 +2496,11 @@ static int fork_copy_level(process_t *child, uint64_t table_phys,
 
 int process_fork(syscall_frame_t *frame)
 {
+    return process_fork_stack(frame, 0);
+}
+
+int process_fork_stack(syscall_frame_t *frame, uint64_t child_stack)
+{
     task_t *parent = task_current();
     if (!parent->is_user)
         return -TUSHI_EPERM;
@@ -2521,6 +2543,7 @@ int process_fork(syscall_frame_t *frame)
     child->sig_restorer_va = pp->sig_restorer_va;
     child->win_tls_next = pp->win_tls_next;
     child->win_tls_slots_va = pp->win_tls_slots_va;
+    memcpy(child->rlim, pp->rlim, sizeof(child->rlim));
     memcpy(child->sigactions, pp->sigactions, sizeof(pp->sigactions));
     memcpy(child->win_modules, pp->win_modules, sizeof(pp->win_modules));
     fd_table_copy(ct, parent);
@@ -2531,6 +2554,8 @@ int process_fork(syscall_frame_t *frame)
         return rc;
     }
     frame_from_syscall(&ct->resume, frame, 0);
+    if (child_stack)
+        ct->resume.rsp = child_stack;
     rc = proc_start(child);
     proc_gate_leave(pp);
     return rc;
@@ -2562,7 +2587,8 @@ static task_t *thread_task_alloc(task_t *parent, process_t *p)
     t->umask = parent->umask;
     t->dumpable = parent->dumpable;
     t->no_new_privs = parent->no_new_privs;
-    fd_table_copy(t, parent);
+    t->fds = p->fds; /* CLONE_FILES: shared table (M13) */
+    t->fd_flags = p->fd_flags;
     p->refcount++;
     return t;
 }
@@ -2750,6 +2776,33 @@ int process_mprotect(uint64_t addr, uint64_t len, uint64_t prot)
     return 0;
 }
 
+/* Fill [va, va+len) from file fd at offset (private copy). */
+static int mmap_fill_file(task_t *t, uint64_t va, int fd,
+                          uint64_t offset, uint64_t len)
+{
+    uint8_t buf[4096];
+    uint64_t done = 0;
+    while (done < len) {
+        uint64_t chunk = len - done;
+        if (chunk > sizeof(buf))
+            chunk = sizeof(buf);
+        int64_t got = vfs_pread_kernel(t, fd, buf, chunk,
+                                       offset + done);
+        if (got < 0)
+            return (int)got;
+        if (got == 0)
+            break;
+        /* The mapping may be RX: write through the page tables. */
+        if (proc_write_bytes(t->proc, va + done, buf,
+                             (uint64_t)got) != 0)
+            return -TUSHI_EIO;
+        done += (uint64_t)got;
+        if ((uint64_t)got < chunk)
+            break;
+    }
+    return 0;
+}
+
 int64_t process_mmap_file(int fd, uint64_t offset, uint64_t len,
                           uint64_t prot)
 {
@@ -2767,31 +2820,140 @@ int64_t process_mmap_file(int fd, uint64_t offset, uint64_t len,
     /* Private copy: fill from the file, zero past EOF (the
      * anonymous pages are already zero). Writes never go back
      * to the file and MAP_SHARED is refused by the caller. */
-    uint8_t buf[4096];
-    uint64_t done = 0;
-    while (done < len) {
-        uint64_t chunk = len - done;
-        if (chunk > sizeof(buf))
-            chunk = sizeof(buf);
-        int64_t got = vfs_pread_kernel(t, fd, buf, chunk,
-                                       offset + done);
-        if (got < 0) {
-            process_munmap((uint64_t)va, len);
-            return got;
-        }
-        if (got == 0)
-            break;
-        /* The mapping may be RX: write through the page tables. */
-        if (proc_write_bytes(t->proc, (uint64_t)va + done, buf,
-                             (uint64_t)got) != 0) {
-            process_munmap((uint64_t)va, len);
-            return -TUSHI_EIO;
-        }
-        done += (uint64_t)got;
-        if ((uint64_t)got < chunk)
-            break;
+    int rc = mmap_fill_file(t, (uint64_t)va, fd, offset, len);
+    if (rc != 0) {
+        process_munmap((uint64_t)va, len);
+        return rc;
     }
     return va;
+}
+
+int process_fd_limit(task_t *t)
+{
+    if (!t || !t->is_user || !t->proc)
+        return TASK_FD_MAX;
+    uint64_t lim = ((process_t *)t->proc)->rlim[7][0];
+    if (lim > TASK_FD_MAX)
+        lim = TASK_FD_MAX;
+    return (int)lim;
+}
+
+/* Linux mmap with MAP_FIXED / MAP_FIXED_NOREPLACE (M13): the
+ * dynamic linker reserves a range with PROT_NONE, then maps
+ * each PT_LOAD segment over it with MAP_FIXED. Fixed targets
+ * are restricted to the mmap arena (declared: Linux allows
+ * replacing any mapping in the own address space; replacing
+ * stack/image/restorer here would break kernel invariants, so
+ * those are EINVAL, never silently honoured). Existing pages
+ * in the fixed range are unmapped and their frames freed
+ * (shm/fb ranges refused like munmap). NOREPLACE fails EEXIST
+ * if any page in range is already mapped, PROT_NONE
+ * reservations included. */
+int64_t process_mmap_linux(uint64_t addr, uint64_t len, uint64_t prot,
+                           int fixed, int noreplace, int fd,
+                           uint64_t offset)
+{
+    task_t *t = task_current();
+    if (!t->is_user || len == 0)
+        return -TUSHI_EINVAL;
+    if (prot & ~(uint64_t)(TUSHI_PROT_READ | TUSHI_PROT_WRITE |
+                           TUSHI_PROT_EXEC))
+        return -TUSHI_EINVAL;
+    if ((prot & TUSHI_PROT_WRITE) && (prot & TUSHI_PROT_EXEC))
+        return -TUSHI_EINVAL; /* W^X */
+    process_t *p = t->proc;
+    if (len > p->rlim[9][0]) /* RLIMIT_AS, per-mapping declared */
+        return -TUSHI_ENOMEM;
+    if (fd >= 0) {
+        tushi_stat_t st;
+        if (vfs_fstat_fd(t, fd, &st) != 0)
+            return -TUSHI_EBADF;
+        if (st.is_dir)
+            return -TUSHI_EISDIR;
+    }
+    if (!fixed && !noreplace) {
+        /* Hint ignored (declared): bump-allocate in the arena. */
+        int64_t va = fd >= 0 ? process_mmap_file(fd, offset, len,
+                                                 prot)
+                             : process_mmap(len, prot);
+        return va;
+    }
+    if ((addr & (PAGE - 1)) != 0 || addr < MMAP_BASE ||
+        addr >= MMAP_LIMIT || len > MMAP_LIMIT - addr)
+        return -TUSHI_EINVAL;
+    uint64_t span = align_up(len, PAGE);
+    if (span > 64ULL * 1024 * 1024)
+        return -TUSHI_EINVAL;
+    for (int i = 0; i < PROCESS_MAX_SHM; i++) {
+        if (!p->shm_maps[i].va)
+            continue;
+        uint64_t s0 = p->shm_maps[i].va;
+        uint64_t s1 = s0 + p->shm_maps[i].pages * PAGE;
+        if (addr < s1 && s0 < addr + span)
+            return -TUSHI_EINVAL;
+    }
+    if (p->fb_va) {
+        uint64_t s1 = p->fb_va + p->fb_pages * PAGE;
+        if (addr < s1 && p->fb_va < addr + span)
+            return -TUSHI_EINVAL;
+    }
+    vmm_t v;
+    proc_vmm(p, &v);
+    if (noreplace) {
+        for (uint64_t a = addr; a < addr + span; a += PAGE) {
+            uint64_t pte = 0;
+            if (vmm_walk_leaf(&v, a, &pte) == 0 &&
+                (pte & VMM_USER))
+                return -TUSHI_EEXIST;
+        }
+    } else {
+        /* MAP_FIXED: drop whatever was there first. */
+        for (uint64_t a = addr; a < addr + span; a += PAGE) {
+            uint64_t old = 0;
+            if (vmm_unmap(&v, a, &old) == 0) {
+                hal_invlpg(a);
+                proc_untrack_free(p, old);
+            }
+        }
+    }
+    uint64_t flags = VMM_USER;
+    if (prot != 0)
+        flags |= VMM_PRESENT;
+    if (prot & TUSHI_PROT_WRITE)
+        flags |= VMM_WRITE;
+    if (!(prot & TUSHI_PROT_EXEC))
+        flags |= VMM_NX;
+    uint64_t mapped = 0;
+    int rc = map_user_range_n(p, &v, addr, span, flags, &mapped);
+    if (rc != 0) {
+        for (uint64_t a = addr; a < addr + mapped * PAGE;
+             a += PAGE) {
+            uint64_t old = 0;
+            if (vmm_unmap(&v, a, &old) == 0) {
+                hal_invlpg(a);
+                proc_untrack_free(p, old);
+            }
+        }
+        return rc;
+    }
+    if (addr + span > p->mmap_next)
+        p->mmap_next = addr + span;
+    if (fd >= 0) {
+        rc = mmap_fill_file(t, addr, fd, offset, len);
+        if (rc != 0) {
+            process_munmap(addr, span);
+            return rc;
+        }
+    }
+    return (int64_t)addr;
+}
+
+int process_rw_other(task_t *t, uint64_t va, void *buf, uint64_t len,
+                     int write)
+{
+    if (!t || !t->is_user || !t->proc)
+        return -1;
+    return proc_rw_bytes(t->proc, va, buf, len, write);
 }
 
 int process_rw_current(uint64_t va, void *buf, uint64_t len, int write)
@@ -2834,16 +2996,23 @@ int process_madvise(uint64_t addr, uint64_t len, uint64_t advice)
     /* Validate addr/len/advice for EVERY advice, advisory ones
      * included (review): unaligned addr, negative/huge len and
      * ranges outside user space are EINVAL, never a fake ok. */
-    if (advice > 4)
+    /* Known Linux advices (M13): 0..4, 8 FREE, 9 REMOVE,
+     * 10..25 advisory. 5/6/7 and >25 are EINVAL like Linux. */
+    if ((advice > 4 && advice < 8) || advice > 25)
         return -TUSHI_EINVAL;
     if ((addr & (PAGE - 1)) != 0 || (int64_t)len < 0)
         return -TUSHI_EINVAL;
     if (len > 0 && !tushi_user_range_ok(addr, len))
         return -TUSHI_EINVAL;
-    if (advice != 4)
-        return 0; /* NORMAL/RANDOM/SEQUENTIAL/WILLNEED: advisory
-                     no-op on a validated range (declared: page
-                     presence is not checked for advisory) */
+    if (advice == 9) /* MADV_REMOVE: punch-hole on files */
+        return -TUSHI_ENOSYS;
+    if (advice != 4 && advice != 8)
+        return 0; /* advisory no-op on a validated range
+                     (declared: page presence is not checked
+                     for advisory advices). MADV_FREE (8) falls
+                     through to the DONTNEED path: zeroing is
+                     stronger than FREE requires, and musl
+                     mallocng relies on it succeeding. */
     if (len == 0)
         return -TUSHI_EINVAL;
     if (addr < MMAP_BASE || addr >= MMAP_LIMIT ||

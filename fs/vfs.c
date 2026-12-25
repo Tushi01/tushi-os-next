@@ -502,13 +502,14 @@ int64_t vfs_open_path(task_t *t, const char *path_in, uint64_t flags,
             return -TUSHI_EINVAL;
     }
     int slot = -1;
-    for (int i = 0; i < TASK_FD_MAX; i++)
+    int fd_limit = process_fd_limit(t);
+    for (int i = 0; i < fd_limit; i++)
         if (t->fds[i] == FD_CLOSED) {
             slot = i;
             break;
         }
     if (slot < 0)
-        return -TUSHI_ENOMEM;
+        return -TUSHI_EMFILE;
     if (flags & ~(uint64_t)(TUSHI_OPEN_CREATE | TUSHI_OPEN_TRUNC |
                             TUSHI_OPEN_WRITE_ONLY | TUSHI_OPEN_READ_ONLY |
                             TUSHI_OPEN_APPEND))

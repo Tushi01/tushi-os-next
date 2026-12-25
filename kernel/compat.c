@@ -41,7 +41,8 @@ static pipe_t *pipe_of(int encoded)
 
 static int fd_alloc_slot(task_t *t, int min_fd)
 {
-    for (int i = min_fd; i < TASK_FD_MAX; i++)
+    int limit = process_fd_limit(t);
+    for (int i = min_fd; i < limit; i++)
         if (t->fds[i] == FD_CLOSED)
             return i;
     return -1;
@@ -56,13 +57,13 @@ int64_t pipe_create(task_t *t, int flags, int fds_out[2])
 {
     int rslot = fd_alloc_slot(t, 0);
     if (rslot < 0)
-        return -TUSHI_ENOMEM;
+        return -TUSHI_EMFILE;
     /* Reserve the read slot so the write slot search skips it. */
     t->fds[rslot] = FD_CONSOLE_BASE - 10; /* placeholder, not console */
     int wslot = fd_alloc_slot(t, 0);
     if (wslot < 0) {
         t->fds[rslot] = FD_CLOSED;
-        return -TUSHI_ENOMEM;
+        return -TUSHI_EMFILE;
     }
     uint64_t fl = hal_read_rflags();
     hal_cli();
@@ -379,7 +380,7 @@ int64_t fd_dup(task_t *t, int oldfd, int newfd, int min_fd, int cloexec)
     } else {
         newfd = fd_alloc_slot(t, min_fd);
         if (newfd < 0)
-            return -TUSHI_ENOMEM;
+            return -TUSHI_EMFILE;
     }
     int v = t->fds[oldfd];
     if (v >= 0)

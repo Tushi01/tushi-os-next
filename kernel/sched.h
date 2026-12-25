@@ -97,14 +97,25 @@ typedef struct task {
     ipc_ring_t mailbox;
     struct task *ipc_send_waiters;
     struct task *ipc_recv_waiters;
-    int fds[TASK_FD_MAX]; /* encoded fd objects, see above */
-    int fd_flags[TASK_FD_MAX]; /* FD_FLAG_* per slot (compat.h) */
+    /* fd table (M13): pointers, so threads of one process share
+     * the process_t table (CLONE_FILES semantics, always on for
+     * threads like CLONE_FS/SIGHAND). Kernel tasks and tasks
+     * before proc attach use their own storage. */
+    int *fds;
+    int *fd_flags;
+    int fds_own[TASK_FD_MAX];
+    int fd_flags_own[TASK_FD_MAX];
     int tgid;              /* thread-group leader pid (= id if leader) */
     int is_thread;         /* shares process_t with the leader */
     int exit_signal;       /* signal that killed it, 0 = exited */
     uint64_t pending_signals;  /* bit (sig-1), Linux personality */
     uint64_t blocked_signals;  /* sigprocmask */
     uint64_t clear_tid_addr;   /* CLONE_CHILD_CLEARTID / set_tid_address */
+    uint64_t robust_list;      /* set_robust_list head (M13):
+                                  stored/reported, never walked
+                                  (declared: robust mutex owner
+                                  death is not recovered) */
+    uint64_t robust_list_len;
     int group_exit_code;       /* exit_group propagation to threads */
     int group_exit_pending;
     char cwd[128];         /* cwd, absolute normalized (M12).

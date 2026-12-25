@@ -195,6 +195,8 @@ static void task_clear(task_t *t)
     for (uint64_t i = 0; i < sizeof(*t); i++)
         b[i] = 0;
     t->state = TASK_FREE;
+    t->fds = t->fds_own;
+    t->fd_flags = t->fd_flags_own;
     for (int i = 0; i < TASK_FD_MAX; i++) {
         t->fds[i] = i < 3 ? FD_CONSOLE_BASE - i : FD_CLOSED;
         t->fd_flags[i] = 0;
@@ -598,7 +600,11 @@ _Noreturn void task_exit(int code)
 
 static void task_reap(task_t *t)
 {
-    fd_close_all(t); /* files + pipes + console (M4/M11) */
+    /* User tasks: the shared fd table closes in process_reap
+     * when the last thread of the process is reaped (M13).
+     * Kernel tasks own their table directly. */
+    if (!t->is_user)
+        fd_close_all(t);
     if (t->is_user)
         process_reap(t);
     if (t->kstack_va) {
