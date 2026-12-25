@@ -188,6 +188,9 @@ int m6_selftest(int level)
             {"/bin/musl-pthread", 36},
             {"/bin/musl-syscall", 37},
             {"/bin/musl-review", 38},
+            {"/bin/musl-epoll", 48},
+            {"/bin/musl-unix", 49},
+            {"/bin/musl-inet", 50},
         };
         for (unsigned i = 0;
              i < sizeof(musl_static) / sizeof(musl_static[0]);
