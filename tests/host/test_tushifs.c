@@ -708,6 +708,98 @@ int main(void)
         free(r10.data);
     }
 
+
+    {
+        /* M14 symlinks: type 3 inode, target as content, never
+         * followed by this layer, persisted across remount. */
+        ramdisk_t r11;
+        blockdev_t d11 = make_dev(&r11, 4u * 1024u * 1024u);
+        tushifs_t fs11, fs11b;
+        tushifs_stat_t st11;
+        uint64_t n11 = 0;
+        char buf11[160] = {0};
+        int setup = tushifs_format(&d11) == 0 &&
+                    tushifs_mount(&fs11, &d11) == 0 &&
+                    tushifs_create(&fs11, "/real", 0) == 0 &&
+                    tushifs_write(&fs11, "/real", 0, "data", 4,
+                                  &n11) == 0 &&
+                    tushifs_create(&fs11, "/dir", 1) == 0;
+        CHECK("symlink setup", setup);
+        CHECK("symlink create",
+              tushifs_symlink(&fs11, "/link", "/real", 1000,
+                              1000) == 0);
+        CHECK("symlink stat type/perms/size/owner",
+              tushifs_stat(&fs11, "/link", &st11) == 0 &&
+              st11.type == TUSHIFS_TYPE_LINK && !st11.is_dir &&
+              st11.perms == 0777 && st11.size == 5 &&
+              st11.owner_uid == 1000);
+        CHECK("symlink readlink",
+              tushifs_readlink(&fs11, "/link", buf11,
+                               sizeof(buf11), &n11) == 0 &&
+              n11 == 5 && strcmp(buf11, "/real") == 0);
+        CHECK("symlink readlink truncated cap",
+              tushifs_readlink(&fs11, "/link", buf11, 3,
+                               &n11) == 0 && n11 == 5 &&
+              memcmp(buf11, "/re", 3) == 0);
+        CHECK("readlink non-link INVAL",
+              tushifs_readlink(&fs11, "/real", buf11,
+                               sizeof(buf11), &n11) ==
+                  TUSHIFS_ERR_INVAL);
+        CHECK("symlink existing name EXIST",
+              tushifs_symlink(&fs11, "/link", "/dir", 0, 0) ==
+                  TUSHIFS_ERR_EXIST);
+        CHECK("symlink dangling allowed",
+              tushifs_symlink(&fs11, "/dangling", "/nope", 0,
+                              0) == 0 &&
+              tushifs_stat(&fs11, "/dangling", &st11) == 0 &&
+              st11.type == TUSHIFS_TYPE_LINK);
+        CHECK("symlink empty target INVAL",
+              tushifs_symlink(&fs11, "/bad1", "", 0, 0) ==
+                  TUSHIFS_ERR_INVAL);
+        {
+            char longt[200];
+            memset(longt, 'a', sizeof(longt) - 1);
+            longt[sizeof(longt) - 1] = 0;
+            CHECK("symlink overlong target INVAL",
+                  tushifs_symlink(&fs11, "/bad2", longt, 0,
+                                  0) == TUSHIFS_ERR_INVAL);
+        }
+        CHECK("symlink intermediate NOTDIR (no follow here)",
+              tushifs_stat(&fs11, "/link/x", &st11) ==
+                  TUSHIFS_ERR_NOTDIR);
+        CHECK("symlink rename moves link",
+              tushifs_rename(&fs11, "/link", "/link2") == 0 &&
+              tushifs_readlink(&fs11, "/link2", buf11,
+                               sizeof(buf11), &n11) == 0 &&
+              strcmp(buf11, "/real") == 0);
+        CHECK("rename file over symlink replaces link",
+              tushifs_create(&fs11, "/srcf", 0) == 0 &&
+              tushifs_rename(&fs11, "/srcf", "/link2") == 0 &&
+              tushifs_stat(&fs11, "/link2", &st11) == 0 &&
+              st11.type == TUSHIFS_TYPE_FILE);
+        CHECK("rename dir over symlink NOTDIR",
+              tushifs_symlink(&fs11, "/link3", "/real", 0,
+                              0) == 0 &&
+              tushifs_rename(&fs11, "/dir", "/link3") ==
+                  TUSHIFS_ERR_NOTDIR);
+        CHECK("chmod sticky bit stored (12 bits)",
+              tushifs_chmod(&fs11, "/dir", 01777) == 0 &&
+              tushifs_stat(&fs11, "/dir", &st11) == 0 &&
+              st11.perms == 01777);
+        CHECK("symlink remount persists",
+              tushifs_mount(&fs11b, &d11) == 0 &&
+              tushifs_readlink(&fs11b, "/link3", buf11,
+                               sizeof(buf11), &n11) == 0 &&
+              strcmp(buf11, "/real") == 0 &&
+              tushifs_stat(&fs11b, "/dir", &st11) == 0 &&
+              st11.perms == 01777);
+        CHECK("symlink unlink keeps target",
+              tushifs_unlink(&fs11b, "/link3") == 0 &&
+              tushifs_stat(&fs11b, "/real", &st11) == 0 &&
+              st11.type == TUSHIFS_TYPE_FILE);
+        free(r11.data);
+    }
+
     printf("SUMMARY pass=%d fail=%d\n", passed, failed);
     return failed ? 1 : 0;
 }
