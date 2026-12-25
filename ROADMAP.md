@@ -82,12 +82,23 @@ Limiti dichiarati: nessuna app di terzi, niente libc/CRT veri,
 dynamic linking/DllMain/SEH/TLS/thread NOT TESTED, getrandom non
 crittografico, futex minimo single-thread.
 
-## M7 — Grafica e desktop — PIANIFICATO
-Rendering software, display server, compositor, window manager, input,
-Tushi Desktop (dock, top bar, notifiche, settings), light/dark.
+## M7 — Grafica e desktop — IMPLEMENTATO + TESTATO
+Display server/compositor ring 3 (il kernel fornisce solo FB claim
+esclusivo, input PS/2 IRQ1/IRQ12 e shm refcountata via syscall),
+libreria grafica SDK pura host-testata (blending, rounded rect AA,
+gradienti, testo nostro), WM con drag/resize/snap/Alt+Tab, Tushi
+Desktop (wallpaper firma, top bar con orologio RTC, dock flottante
+glass, toast, light/dark persistito). Dettagli docs/DESKTOP.md,
+screenshot docs/m7-desktop.png.
+Limiti: solo PS/2, rendering software, istanza singola per app,
+niente force-kill, hardware reale/GPU/USB HID NOT TESTED.
 
-## M8 — Applicazioni native — PIANIFICATO
-Explorer, Terminal, Settings, Task Manager, Calculator, Text, Store.
+## M8 — Applicazioni native — IMPLEMENTATO + TESTATO
+Welcome, Explorer (TushiFS vero), Terminal (shell in finestra),
+Text (salva su TushiFS, persistenza verificata al reboot),
+Calculator (7x6=42 assertito), Task Manager (proc_list reale),
+Settings (tema persistito e riletto). Screenshot
+docs/m8-desktop.png. Store/Browser/Media PIANIFICATO, non finti.
 
 ## M9 — Hardware e networking — PIANIFICATO
 AHCI/NVMe, USB HID, audio, stack di rete (Ethernet/ARP/IPv4/ICMP/UDP/

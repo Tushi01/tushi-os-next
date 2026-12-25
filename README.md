@@ -20,8 +20,8 @@ Windows e non e' una simulazione web.
 | M4 — Storage + TushiFS | IMPLEMENTATO + TESTATO |
 | M5 — Userspace + fondamenta compat | IMPLEMENTATO + TESTATO |
 | M6 — App Linux/Windows | IMPLEMENTATO + TESTATO (prime app nominate in docs/COMPAT-*.md) |
-| M7 — Grafica + Tushi Desktop | PIANIFICATO |
-| M8 — App native | PIANIFICATO |
+| M7 — Grafica + Tushi Desktop | IMPLEMENTATO + TESTATO (screenshot docs/m7-desktop.png) |
+| M8 — App native | IMPLEMENTATO + TESTATO (screenshot docs/m8-desktop.png) |
 | M9 — Hardware + networking | PIANIFICATO |
 | M10 — Release engineering | PIANIFICATO |
 

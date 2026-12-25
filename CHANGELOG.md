@@ -1,5 +1,23 @@
 # Changelog — Tushi OS NEXT
 
+## M8 — Applicazioni native (2026-12-25)
+- Explorer, Terminal, Text, Calculator, Task Manager, Settings:
+  app ring 3 vere su SDK+WM, lanciate dal dock con input PS/2
+  iniettato nei test; dati reali (TushiFS, proc_list, sysinfo).
+- Persistenza verificata al reboot: tema light da
+  /etc/desktop.conf e testo salvato da Text riletto.
+- Screenshot docs/m8-desktop.png; Store/Browser/Media PIANIFICATO.
+
+## M7 — Grafica e desktop (2026-12-25)
+- Driver PS/2 tastiera+mouse (IRQ1/IRQ12), display/shm kernel con
+  FB claim esclusivo e input solo per il display server.
+- Compositor/WM ring 3 con surface shm per client, dirty-rect
+  present, drag/resize/snap/minimizza/massimizza/Alt+Tab, F2 tema.
+- Tushi Desktop: wallpaper firma, top bar con orologio RTC, dock
+  flottante glass, toast, light/dark persistito. Frame full-screen
+  misurato ~1 tick (10 ms) in QEMU, nessun claim 60 fps.
+- Host test grafica/scancode 50; screenshot docs/m7-desktop.png.
+
 ## M6 — Prime app Linux e Windows (2026-12-25)
 - Layer syscall Linux x86-64 nel dispatcher: linux_hello statico
   nostdlib da TushiFS stampa, legge /etc/motd, crea/scrive/rilegge

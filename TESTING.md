@@ -184,6 +184,47 @@ mmap/brk esatto, cap reloc/thunk, TLS nella DLL rifiutato,
 ReadFile console a una read, prlimit64 ENOSYS onesto, drain IRQ
 seriale limitato. Regressioni host: dynamic-reported, page-overlap.
 
+## Risultati M7+M8 (2026-12-25)
+
+Suite da `make clean && make test`:
+
+- Host: 103 + 35 + 115 + `ELF64-HOST PASS=48` + `PE32-HOST PASS=57`
+  + `GFX-HOST PASS=52` (primitive grafiche, scancode PS/2 incl.
+  keypad, dimensione protocollo GUI)
+- Boot: `BOOT-TESTS PASS=82 FAIL=0 SKIP=0` (regressioni M1-M6
+  incluse; il disco principale ora autostarta il desktop)
+- Scenario GUI con input PS/2 iniettato via monitor QEMU
+  (sendkey/mouse_move/mouse_button, calibrazione cursore a passi
+  <=100px): desktop Welcome+Explorer, F2 tema light/dark con
+  assert pixel top bar, click dock per Terminal/Text/Calculator/
+  Task Manager/Settings, `TERM-ECHO ciao42`, Text salva
+  (`TEXT-SAVED bytes=75`), `CALC-RESULT=42`, Task Manager elenca
+  processi reali, Settings tema light/dark, drag finestra
+  (`WM-DRAG-OK`), chiusura (`WINDOW-CLOSED`), marker
+  `GFX-OK INPUT-OK WM-OK DESKTOP-OK TUSHI-NEXT-M7-OK
+  TUSHI-NEXT-M8-OK`
+- Reboot sullo stesso disco: tema light persistito
+  (`DESKTOP-OK theme=light`) e testo salvato riletto
+  (`TEXT-LOADED bytes>=75`)
+- Frame full-screen 1280x800 misurato: ~1 tick (10 ms) composite+
+  present in QEMU (`frame_ticks_x10=8..10`); nessun claim 60 fps
+- Screendump: `docs/m7-desktop.png`, `docs/m8-desktop.png`
+
+Revisione avversaria indipendente M7/M8: corretti dimensioni
+finestra non validate contro la shm (crash/leak desktop), desktop
+che poteva mappare shm di altri client (ora `shm_map_for` con
+owner atteso verificato dal kernel), FB claim squattabile (ora
+solo processo desktop), HELLO duplicati e identita' app da titolo
+falsificabile (ora da pid spawnato), THEME_SET/LAUNCH da pid senza
+finestra, eventi critici persi in mailbox piena (retry limitato +
+move solo a finestra focalizzata), client bloccati su send (retry
+limitato) e orfani dopo respawn desktop (re-register), IRQ PS/2
+che scartavano byte dell'altro device (drain unico con routing
+AUX), overflow ring che scartava key/button (ora solo move),
+overflow int64 Calculator, Text che troncava file grandi in save
+(ora sola lettura), Terminal `run` bloccante, RTC letto due volte,
+quota shm per processo, lock output seriale unico klog/console.
+
 ## CI
 
 `.github/workflows/ci.yml`: build + host test. Il boot test QEMU in CI
@@ -192,7 +233,8 @@ e' **NOT TESTED** finche' una run CI reale non lo esegue verde.
 ## NOT TESTED (dichiarati)
 
 Hardware reale, Secure Boot, SMP/APIC, risoluzioni GOP diverse da
-quella di default OVMF/QEMU, dischi fisici/AHCI/NVMe, durabilità
+1280x800 (desktop non provato oltre), GPU acceleration, USB HID,
+audio, rete, dischi fisici/AHCI/NVMe, durabilità
 power-loss (persistenza provata solo su restart QEMU pulito),
 boot QEMU in CI, dynamic linking ELF/PE, app Linux/Windows di
 terzi o con libc/CRT veri, DllMain/SEH/TLS, thread/fork/segnali.

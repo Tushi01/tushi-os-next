@@ -127,13 +127,15 @@ VFS sopra: TushiFS nativo (superblock, bitmap blocchi/inode, directory,
 permessi, checksum, recovery; journaling dopo la v1 affidabile) e
 FAT32 per l'ESP. Block layer con VirtIO-blk prima, AHCI/NVMe dopo.
 
-## Grafica e desktop (pianificato, M7)
+## Grafica e desktop (M7+M8, implementato)
 
-Framebuffer GOP + rendering software (M1: solo identity screen dal
-kernel). Poi: display server/compositor in userspace, window manager,
-input PS/2 poi USB HID, Tushi Desktop originale (dock flottante, top
-bar, glass controllato, light/dark). GPU acceleration solo tramite
-driver modulari successivi; niente simulazioni web, mai.
+Display server/compositor ring 3 con surface shm per client; il
+kernel fornisce solo FB claim esclusivo, coda input PS/2
+(IRQ1/IRQ12) e shm refcountata via syscall (kernel/display.c).
+Window manager con drag/resize/snap, Tushi Desktop originale
+(dock flottante glass, top bar con orologio RTC, light/dark
+persistito) e app native M8. Dettagli docs/DESKTOP.md. USB HID e
+GPU acceleration: M9+, niente simulazioni web, mai.
 
 ## Networking (pianificato, M9)
 

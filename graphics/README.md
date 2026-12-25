@@ -1,7 +1,8 @@
-# graphics/
+# graphics
 
-Stato: **PIANIFICATO** — nessun codice ancora, nessuna feature dichiarata.
+Stato: **IMPLEMENTATO + TESTATO** (M7).
 
-Stack grafico nativo (rendering software, poi GPU). PIANIFICATO: M7. In M1 il kernel disegna sul GOP framebuffer.
-
-Vedi `ROADMAP.md` e `ARCHITECTURE.md` nella root del repo.
+Stack grafico nativo software: `sdk/gfx.c` (primitive pure
+host-testate), `sdk/gui_client.c` (protocollo finestre su shm+IPC),
+display/input kernel in `kernel/display.c` + `drivers/ps2.c`.
+GPU acceleration PIANIFICATO. Dettagli docs/DESKTOP.md.
