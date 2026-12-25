@@ -51,12 +51,16 @@ _Noreturn void exit(int code)
 
 int64_t getpid(void) { return tushi_syscall0(TUSHI_SYS_GETPID); }
 int64_t getuid(void) { return tushi_syscall0(TUSHI_SYS_GETUID); }
+int64_t getgid(void) { return tushi_syscall0(TUSHI_SYS_GETGID); }
+int64_t getcaps(void) { return tushi_syscall0(TUSHI_SYS_GETCAPS); }
 int64_t setuid(uint64_t uid) { return tushi_syscall1(TUSHI_SYS_SETUID, uid); }
+int64_t setgid(uint64_t gid) { return tushi_syscall1(TUSHI_SYS_SETGID, gid); }
 void yield(void) { tushi_syscall0(TUSHI_SYS_YIELD); }
 void sleep_ticks(uint64_t t) { tushi_syscall1(TUSHI_SYS_SLEEP, t); }
 int64_t ticks(void) { return tushi_syscall0(TUSHI_SYS_TICKS); }
 
-int64_t spawn(const char *path, char *const argv[])
+static int64_t spawn_common(const char *path, char *const argv[],
+                            const tushi_spawn_cred_t *cred)
 {
     /* Blob: argv strings NUL-separated, terminated by an empty
      * string (one extra NUL). Bounded by the ABI constants. */
@@ -67,7 +71,7 @@ int64_t spawn(const char *path, char *const argv[])
         return -TUSHI_EINVAL;
     if (!argv || !argv[0]) {
         char *const fallback[2] = {(char *)path, NULL};
-        return spawn(path, fallback);
+        return spawn_common(path, fallback, cred);
     }
     for (int i = 0; argv[i]; i++) {
         uint64_t n = strlen(argv[i]) + 1;
@@ -77,8 +81,26 @@ int64_t spawn(const char *path, char *const argv[])
         len += n;
     }
     blob[len++] = '\0'; /* empty-string terminator */
-    return tushi_syscall3(TUSHI_SYS_SPAWN, (uint64_t)(uintptr_t)path,
-                          (uint64_t)(uintptr_t)blob, len);
+    if (!cred)
+        return tushi_syscall3(TUSHI_SYS_SPAWN,
+                              (uint64_t)(uintptr_t)path,
+                              (uint64_t)(uintptr_t)blob, len);
+    return tushi_syscall4(TUSHI_SYS_SPAWN_EX,
+                          (uint64_t)(uintptr_t)path,
+                          (uint64_t)(uintptr_t)blob, len,
+                          (uint64_t)(uintptr_t)cred);
+}
+
+int64_t spawn(const char *path, char *const argv[])
+{
+    return spawn_common(path, argv, NULL);
+}
+
+int64_t spawn_ex(const char *path, char *const argv[],
+                 uint32_t uid, uint32_t gid, uint32_t caps)
+{
+    tushi_spawn_cred_t cred = {uid, gid, caps, 0};
+    return spawn_common(path, argv, &cred);
 }
 
 int64_t wait(int64_t pid, int32_t *status)

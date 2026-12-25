@@ -136,7 +136,8 @@ static int parse_int(const char *s, int *out)
 static int cmd_help(void)
 {
     printf("comandi: help | ls [path] | cat <path> | echo <testo> | "
-           "run <path> [arg...] | exit [code]\n");
+           "run <path> [arg...] | admin installer|updater ... | "
+           "id | exit [code]\n");
     return 0;
 }
 
@@ -195,6 +196,55 @@ static int cmd_run(int argc, char **argv)
     return 0; /* the child code is reported, not a shell failure */
 }
 
+/* admin: ask serviced (root service broker, M11) to run the
+ * installer/updater. The shell itself is uid 1000 and cannot run
+ * them directly (raw-disk syscalls need uid 0 / CAP_DISK). */
+static int cmd_admin(int argc, char **argv)
+{
+    if (argc < 2) {
+        printf("sh: admin installer|updater ...\n");
+        return 1;
+    }
+    static tushi_proc_info_t procs[32];
+    int64_t n = proc_list(procs, 32);
+    int64_t svc = -1;
+    for (int64_t i = 0; i < n; i++)
+        if (strcmp(procs[i].name, "serviced") == 0 &&
+            procs[i].uid == 0 && procs[i].parent_pid == 1)
+            svc = procs[i].pid;
+    if (svc < 0) {
+        printf("sh: serviced non attivo\n");
+        return 1;
+    }
+    char req[56];
+    uint64_t pos = 0;
+    for (int i = 1; i < argc; i++) {
+        uint64_t w = strlen(argv[i]);
+        if (pos + w + 2 > sizeof(req)) {
+            printf("sh: admin: richiesta troppo lunga\n");
+            return 1;
+        }
+        if (pos)
+            req[pos++] = ' ';
+        memcpy(req + pos, argv[i], w);
+        pos += w;
+    }
+    req[pos] = 0;
+    if (ipc_send(svc, req, pos + 1) < 0) {
+        printf("sh: admin: invio fallito\n");
+        return 1;
+    }
+    tushi_ipc_msg_t msg;
+    if (ipc_recv(&msg) < 0 || msg.len < 4) {
+        printf("sh: admin: nessuna risposta\n");
+        return 1;
+    }
+    int32_t code;
+    memcpy(&code, msg.data, 4);
+    printf("[admin exit %d]\n", (int)code);
+    return code == 0 ? 0 : 1;
+}
+
 /* Execute one parsed command. Returns 0 ok, 1 failed, or
  * 2 + (code & 0xff) for `exit [code]` (code in *exit_code). */
 static int exec_cmd(int argc, char **argv, int *exit_code)
@@ -224,6 +274,13 @@ static int exec_cmd(int argc, char **argv, int *exit_code)
             return 1;
         }
         return cmd_run(argc, argv);
+    }
+    if (strcmp(argv[0], "admin") == 0)
+        return cmd_admin(argc, argv);
+    if (strcmp(argv[0], "id") == 0) {
+        printf("uid=%d gid=%d caps=%d\n", (int)getuid(),
+               (int)getgid(), (int)getcaps());
+        return 0;
     }
     if (strcmp(argv[0], "exit") == 0) {
         int code = 0;

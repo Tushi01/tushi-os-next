@@ -51,7 +51,10 @@
  *                              zeroed; verified on every inode read,
  *                              including free inodes (a free inode is
  *                              all-zero plus a valid checksum)
- *   72  uint8_t  reserved[56]  zero
+ *   72  uint32_t owner_uid     (M5; was reserved, old images = root)
+ *   76  uint32_t generation    bumped on unlink (fd identity)
+ *   80  uint32_t owner_gid     (M11; was reserved, old images = 0)
+ *   84  uint8_t  reserved[44]  zero
  * Max file size is therefore (12 + 1024) * 4096 = 4,243,456 bytes.
  * There is no double-indirect block in v1.
  *
@@ -98,8 +101,8 @@
  *     after it. Mount recounts the bitmap and trusts the recount over
  *     the stored count.
  * Limits: no journaling, no fsync granularity below whole-operation
- * flush, no hard/symbolic links, no timestamps, no ownership, perms
- * are stored but not enforced, one indirect level, names <= 48 bytes,
+ * flush, no hard/symbolic links, no timestamps, owner uid/gid + perms
+ * stored (enforced by the VFS layer, not here), one indirect level, names <= 48 bytes,
  * no rename. Corruption is detected (checksums, range checks) and
  * reported as TUSHIFS_ERR_CORRUPT; it is not repaired beyond the
  * free-block recount.
@@ -168,6 +171,7 @@ typedef struct tushifs_stat {
     uint64_t size;
     uint16_t perms;
     uint32_t owner_uid;  /* M5/M6 review: real owner bits */
+    uint32_t owner_gid;  /* M11 */
     uint32_t generation; /* bumped on unlink: fd identity */
 } tushifs_stat_t;
 
@@ -190,10 +194,12 @@ int tushifs_mount(tushifs_t *fs, blockdev_t *dev);
 
 int tushifs_stat(tushifs_t *fs, const char *path, tushifs_stat_t *out);
 
-/* Set permission bits (low 9 bits; M5). Single-owner model: the
- * inode stores no uid, files are owned by root and the VFS enforces
- * owner bits against the caller's uid (root bypasses). */
+/* Set permission bits (low 9 bits; M5). The VFS enforces
+ * owner/group/other bits against the caller's uid/gid. */
 int tushifs_chmod(tushifs_t *fs, const char *path, uint16_t perms);
+/* Set owner uid/gid (M11; caller enforces privilege). */
+int tushifs_chown(tushifs_t *fs, const char *path, uint32_t owner_uid,
+                  uint32_t owner_gid);
 
 /* Create a file (is_dir == 0) or directory (is_dir != 0). The parent
  * directory must exist; TUSHIFS_ERR_EXIST if the name is taken,
@@ -202,6 +208,8 @@ int tushifs_chmod(tushifs_t *fs, const char *path, uint16_t perms);
 int tushifs_create(tushifs_t *fs, const char *path, int is_dir);
 int tushifs_create_owner(tushifs_t *fs, const char *path, int is_dir,
                          uint32_t owner_uid);
+int tushifs_create_owner_gid(tushifs_t *fs, const char *path, int is_dir,
+                             uint32_t owner_uid, uint32_t owner_gid);
 
 /* Remove a file or an empty directory, freeing its blocks and inode.
  * The root directory cannot be unlinked. */

@@ -619,6 +619,8 @@ int sched_snapshot(tushi_proc_info_t *out, int max)
         e->is_user = (uint32_t)t->is_user;
         e->personality = (uint32_t)t->personality;
         e->uid = (uint32_t)t->uid;
+        e->gid = (uint32_t)t->gid;
+        e->caps = t->caps;
         e->cpu_ticks = t->cpu_ticks;
         e->syscall_count = t->syscall_count;
         for (int j = 0; j < TASK_NAME_MAX - 1 && t->name[j]; j++)

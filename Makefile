@@ -127,7 +127,8 @@ $(eval $(call NATIVE_APP,hello))
 $(eval $(call NATIVE_APP,sh))
 $(eval $(call NATIVE_APP,permtest))
 $(eval $(call NATIVE_APP,netinfo))
-NATIVE_APPS := $(BUILD)/apps/hello $(BUILD)/apps/sh $(BUILD)/apps/permtest $(BUILD)/apps/netinfo
+$(eval $(call NATIVE_APP,serviced))
+NATIVE_APPS := $(BUILD)/apps/hello $(BUILD)/apps/sh $(BUILD)/apps/permtest $(BUILD)/apps/netinfo $(BUILD)/apps/serviced
 
 # --- GUI apps (M7 desktop + clients): SDK + gfx + gui_client ---
 $(BUILD)/sdk/gfx.o: sdk/gfx.c sdk/include/gfx.h sdk/gfx_font.h | $(BUILD)
@@ -296,6 +297,7 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(BUILD)/apps/taskmgr:/bin/taskmgr \
     $(BUILD)/apps/settings:/bin/settings \
     $(BUILD)/apps/netinfo:/bin/netinfo \
+    $(BUILD)/apps/serviced:/bin/serviced \
     $(BUILD)/apps/installer:/bin/installer \
     $(BUILD)/apps/updater:/bin/updater \
     $(BUILD)/BOOTX64.EFI:/install/BOOTX64.EFI \

@@ -117,6 +117,7 @@ static const char *const system_files[] = {
     "/bin/welcome", "/bin/demo", "/bin/explorer", "/bin/terminal",
     "/bin/text", "/bin/calculator", "/bin/taskmgr", "/bin/settings",
     "/bin/netinfo", "/bin/installer", "/bin/updater",
+    "/bin/serviced",
     "/bin/linux-hello", "/bin/win-hello.exe",
     /* Hostile-image fixtures the M5/M6 self-tests require; without
      * them an installed system fails M5 and never autostarts the
@@ -275,6 +276,10 @@ int main(int argc, char **argv)
     strncpy(home + 6, username, sizeof(home) - 7);
     if (tushifs_create(&fs, home, 1) != 0)
         return fail("home mkdir");
+    /* /home + user home belong to uid/gid 1000 (M11 multiuser);
+     * everything else stays root-owned. */
+    tushifs_chown(&fs, "/home", 1000, 1000);
+    tushifs_chown(&fs, home, 1000, 1000);
     char path[96];
     strcpy(path, home);
     strcat(path, "/welcome.txt");
@@ -298,6 +303,7 @@ int main(int argc, char **argv)
                    "run /bin/hello world\n"
                    "exit\n") != 0)
         return fail("shell-script write");
+    tushifs_chown(&fs, path, 1000, 1000);
     if (write_text(&fs, "/home/note.txt",
                    "Appunti di Tushi\n\n"
                    "Benvenuto in Tushi Text.\n"
@@ -308,12 +314,16 @@ int main(int argc, char **argv)
                    "Explorer naviga il vero TushiFS.\n"
                    "Text salva su disco, Terminal esegue comandi veri.\n") != 0)
         return fail("readme write");
+    tushifs_chown(&fs, "/home/note.txt", 1000, 1000);
+    tushifs_chown(&fs, "/home/readme.txt", 1000, 1000);
     if (write_text(&fs, "/etc/motd",
                    "Tushi OS NEXT 0.1.0-rc1 - sistema installato\n") != 0)
         return fail("motd write");
     /* Desktop config + update key from live system when present. */
-    if (copy_to_tushifs(&fs, "/etc/desktop.conf", 0) != 0)
+    if (copy_to_tushifs(&fs, "/home/desktop.conf", 0) != 0)
         printf("installer: no desktop.conf on live system, skipped\n");
+    else
+        tushifs_chown(&fs, "/home/desktop.conf", 1000, 1000);
     if (with_fixtures) {
         if (copy_to_tushifs(&fs, "/etc/update.key", 0) == 0)
             tushifs_chmod(&fs, "/etc/update.key", 0600);

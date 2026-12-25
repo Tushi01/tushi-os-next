@@ -139,7 +139,7 @@ static int mode_data(uint64_t pattern)
 static int mode_file(void)
 {
     /* M4: create/write/read/seek/close through the VFS syscalls. */
-    const char *path = "/.tushi-selftest-user.txt";
+    const char *path = "/home/.tushi-selftest-user.txt";
     int64_t fd = sys3(TUSHI_SYS_OPEN, (uint64_t)(uintptr_t)path, 1, 0);
     if (fd < 0)
         return 1;

@@ -232,13 +232,14 @@ static int load_elf_image(process_t *p, const uint8_t *buf,
 #define AUXV_AT_RANDOM 25
 
 static const char *const g_env[] = {
-    "PATH=/bin", "TERM=serial", "HOME=/", NULL
+    "PATH=/bin", "TERM=serial", "HOME=/home", "USER=tushi", NULL
 };
 
 /* Build argc/argv/envp/auxv on the user stack. Returns initial
  * RSP (16-aligned, argc at [rsp]) or 0 on error. */
 static uint64_t build_user_stack(process_t *p, int argc,
                                  const char *const *argv, int uid,
+                                 int gid,
                                  const elf64_info_t *elf, uint64_t bias,
                                  uint64_t entry)
 {
@@ -309,8 +310,8 @@ static uint64_t build_user_stack(process_t *p, int argc,
     q[qi++] = AUXV_AT_ENTRY;  q[qi++] = entry;
     q[qi++] = AUXV_AT_UID;    q[qi++] = (uint64_t)uid;
     q[qi++] = AUXV_AT_EUID;   q[qi++] = (uint64_t)uid;
-    q[qi++] = AUXV_AT_GID;    q[qi++] = (uint64_t)uid;
-    q[qi++] = AUXV_AT_EGID;   q[qi++] = (uint64_t)uid;
+    q[qi++] = AUXV_AT_GID;    q[qi++] = (uint64_t)gid;
+    q[qi++] = AUXV_AT_EGID;   q[qi++] = (uint64_t)gid;
     q[qi++] = AUXV_AT_RANDOM; q[qi++] = random_va;
     q[qi++] = AUXV_AT_NULL;   q[qi++] = 0;
     /* aux_pairs recount: 10 pairs written above. */
@@ -744,8 +745,8 @@ static process_t *proc_slot_alloc(void)
 
 /* Allocate task + PML4 + user stack. On failure the zombie path
  * reaps everything and NULL is returned with *err set. */
-static process_t *proc_begin(const char *name, int uid, int parent_pid,
-                             int *err)
+static process_t *proc_begin(const char *name, int uid, int gid,
+                             uint32_t caps, int parent_pid, int *err)
 {
     process_t *p = proc_slot_alloc();
     if (!p) {
@@ -762,6 +763,8 @@ static process_t *proc_begin(const char *name, int uid, int parent_pid,
     t->is_user = 1;
     t->proc = p;
     t->uid = uid;
+    t->gid = gid;
+    t->caps = caps;
     t->parent_pid = parent_pid;
     p->mmap_next = MMAP_BASE;
 
@@ -814,9 +817,11 @@ static int proc_fail(process_t *p, int err)
 static int proc_start(process_t *p)
 {
     task_start(p->task);
-    klog(LOG_INFO, "proc", "created %s pid=%u pers=%u entry=%x",
+    klog(LOG_INFO, "proc",
+         "created %s pid=%u pers=%u uid=%u gid=%u caps=%u entry=%x",
          p->task->name, (uint64_t)p->task->id,
-         (uint64_t)p->task->personality, p->entry);
+         (uint64_t)p->task->personality, (uint64_t)p->task->uid,
+         (uint64_t)p->task->gid, (uint64_t)p->task->caps, p->entry);
     return p->task->id;
 }
 
@@ -824,7 +829,8 @@ int process_create(const uint8_t *elf, uint64_t elf_size, uint64_t arg,
                    const char *name)
 {
     int err = 0;
-    process_t *p = proc_begin(name, 0, 0, &err);
+    /* Embedded self-test programs run unprivileged (M11). */
+    process_t *p = proc_begin(name, 1000, 1000, 0, 0, &err);
     if (!p)
         return err;
     elf64_info_t info;
@@ -880,9 +886,10 @@ int process_spawn(const spawn_opts_t *opts)
         return rc;
     if (st.is_dir)
         return -TUSHI_ENOEXEC;
-    if (!vfs_exec_allowed(opts->uid, st.perms, st.owner_uid))
+    if (!vfs_exec_allowed(opts->uid, opts->gid, st.perms,
+                          st.owner_uid, st.owner_gid))
         return -TUSHI_EACCES;
-    rc = vfs_ancestors_ok_kernel(opts->path, opts->uid);
+    rc = vfs_ancestors_ok_kernel(opts->path, opts->uid, opts->gid);
     if (rc != 0)
         return rc;
 
@@ -901,7 +908,8 @@ int process_spawn(const spawn_opts_t *opts)
         tushi_stat_t st2;
         if (vfs_stat_kernel(opts->path, &st2) != 0 ||
             st2.inode != st.inode || st2.size != size ||
-            !vfs_exec_allowed(opts->uid, st2.perms, st2.owner_uid)) {
+            !vfs_exec_allowed(opts->uid, opts->gid, st2.perms,
+                              st2.owner_uid, st2.owner_gid)) {
             scratch_free(EXEC_SCRATCH, nframes);
             mutex_unlock(&g_exec_mutex);
             return -TUSHI_EACCES;
@@ -910,6 +918,7 @@ int process_spawn(const spawn_opts_t *opts)
 
     int err = 0;
     process_t *p = proc_begin(path_basename(opts->path), opts->uid,
+                              opts->gid, opts->caps,
                               opts->parent_pid, &err);
     if (!p) {
         scratch_free(EXEC_SCRATCH, nframes);
@@ -964,7 +973,7 @@ int process_spawn(const spawn_opts_t *opts)
             argc = 1;
         }
         uint64_t rsp = build_user_stack(p, argc, argv, opts->uid,
-                                        &info, bias, entry);
+                                        opts->gid, &info, bias, entry);
         if (!rsp) {
             rc = -TUSHI_ENOMEM;
             goto out_fail;

@@ -99,7 +99,10 @@ static inline int64_t tushi_syscall4(uint64_t num, uint64_t a1, uint64_t a2,
 _Noreturn void exit(int code);
 int64_t getpid(void);
 int64_t getuid(void);
-int64_t setuid(uint64_t uid); /* root only */
+int64_t getgid(void);
+int64_t getcaps(void);        /* TUSHI_CAP_* mask (M11) */
+int64_t setuid(uint64_t uid); /* root only; drop is irreversible */
+int64_t setgid(uint64_t gid); /* root only */
 void yield(void);
 void sleep_ticks(uint64_t ticks); /* 100 ticks = 1 s */
 int64_t ticks(void);              /* PIT ticks since boot */
@@ -109,6 +112,11 @@ int64_t ticks(void);              /* PIT ticks since boot */
  * TUSHI_SPAWN_BLOB_MAX blob; argv == NULL or argv[0] == NULL means
  * argv = { path }. Returns the child pid or -TUSHI_E*. */
 int64_t spawn(const char *path, char *const argv[]);
+/* Spawn with explicit child uid/gid/caps (M11). Only a root parent
+ * may differ from its own uid/gid or grant capabilities; plain
+ * spawn() inherits uid/gid and no capabilities. */
+int64_t spawn_ex(const char *path, char *const argv[],
+                 uint32_t uid, uint32_t gid, uint32_t caps);
 /* Wait for pid; on success *status (if non-NULL) gets its exit code. */
 int64_t wait(int64_t pid, int32_t *status);
 
@@ -145,7 +153,7 @@ int64_t mkdir(const char *path);
 int64_t unlink(const char *path);
 
 /* ---- display / input / shm (M7) ---- */
-int64_t fb_claim(tushi_fb_info_t *out); /* display server only */
+int64_t fb_claim(tushi_fb_info_t *out); /* CAP_DISPLAY only (M11) */
 int64_t fb_owner(void);                 /* display server pid or 0 */
 int64_t input_read(tushi_input_event_t *out, uint64_t timeout_ticks);
 int64_t shm_create(uint64_t len, tushi_shm_info_t *out);
@@ -163,7 +171,7 @@ int64_t wait_nohang(int64_t pid, int32_t *status);
 int64_t net_info(tushi_net_info_t *out);
 int64_t net_ping(uint32_t ipv4_host_order);
 int64_t disk_info(uint64_t index, tushi_disk_info_t *out);
-/* Root only; sectors <= TUSHI_DISK_MAX_SECTORS per call. */
+/* uid 0 or CAP_DISK; sectors <= TUSHI_DISK_MAX_SECTORS per call. */
 int64_t disk_read(uint64_t index, uint64_t lba, void *buf,
                   uint64_t sectors);
 int64_t disk_write(uint64_t index, uint64_t lba, const void *buf,

@@ -23,7 +23,8 @@ static int spawn_wait(const char *path, const char *argv0,
     opts.path = path;
     opts.argc = 1;
     opts.argv = argv;
-    opts.uid = 0;
+    opts.uid = 1000;
+    opts.gid = 1000;
     opts.parent_pid = task_current()->id;
     opts.force_base = force_base;
     int pid = process_spawn(&opts);

@@ -61,7 +61,10 @@ typedef struct task {
     struct task *join_waiters; /* tasks waiting for this one to exit */
     int is_user;
     int personality;   /* enum personality (M5) */
-    int uid;           /* 0 = root; file perms enforced vs this (M5) */
+    int uid;           /* 0 = root (M5); desktop/shell/apps run as
+                          uid 1000 since M11 (ADR-010) */
+    int gid;
+    uint32_t caps;     /* TUSHI_CAP_* granted at spawn (M11) */
     int parent_pid;
     int orphaned;      /* parent died: idle reaps when zombie */    /* spawner pid, 0 for kernel-created (M5) */
     uint64_t fs_base;  /* MSR_FS_BASE, Linux TLS (M6) */

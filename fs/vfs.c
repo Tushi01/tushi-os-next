@@ -13,6 +13,7 @@
 #include "tushifs.h"
 #include "gpt.h"
 #include "tushi/syscall.h"
+#include "cred.h"
 
 #define OPEN_MAX 32
 #define PATH_MAX 128
@@ -86,26 +87,25 @@ static open_file_t g_open[OPEN_MAX];
 
 static int map_err(int rc);
 
-/* Permission bits: root bypasses; owner gets owner bits, others
- * get other bits (owner uid in inode since M5/M6 review).
- * need is a 4/2/1 rwx mask. */
-static int perm_ok_uid(int uid, uint32_t perms, uint32_t owner,
-                       uint32_t need)
+/* Permission bits via cred.h: root bypasses; owner/group/other
+ * bits against the inode owner uid/gid (M11). */
+static cred_t task_cred(task_t *t)
 {
-    if (uid == 0)
-        return 1;
-    uint32_t bits = ((uint32_t)uid == owner) ? (perms >> 6) & 7u
-                                             : perms & 7u;
-    return (bits & need) == need;
+    cred_t c = {t->uid, t->gid, t->caps};
+    return c;
 }
 static int perm_ok(task_t *t, const tushifs_stat_t *st, uint32_t need)
 {
-    return perm_ok_uid(t->uid, st->perms, st->owner_uid, need);
+    cred_t c = task_cred(t);
+    return cred_perm_ok(&c, st->perms, st->owner_uid, st->owner_gid,
+                        need);
 }
 
-int vfs_exec_allowed(int uid, uint32_t perms, uint32_t owner_uid)
+int vfs_exec_allowed(int uid, int gid, uint32_t perms,
+                     uint32_t owner_uid, uint32_t owner_gid)
 {
-    return perm_ok_uid(uid, perms, owner_uid, 1);
+    cred_t c = {uid, gid, 0};
+    return cred_perm_ok(&c, perms, owner_uid, owner_gid, 1);
 }
 
 /* Caller holds g_fs_mutex. Every ancestor directory of path must
@@ -133,13 +133,14 @@ static int ancestors_ok(task_t *t, const char *path)
     return 0;
 }
 
-int vfs_ancestors_ok_kernel(const char *path, int uid)
+int vfs_ancestors_ok_kernel(const char *path, int uid, int gid)
 {
     if (!g_mounted)
         return -TUSHI_ENOENT;
     task_t fake;
     memset(&fake, 0, sizeof(fake));
     fake.uid = uid;
+    fake.gid = gid;
     mutex_lock(&g_fs_mutex);
     int rc = ancestors_ok(&fake, path);
     mutex_unlock(&g_fs_mutex);
@@ -456,7 +457,8 @@ int64_t vfs_open(task_t *t, uint64_t user_path, uint64_t flags)
             mutex_unlock(&g_fs_mutex);
             return prc; /* already a negative TUSHI_E* */
         }
-        rc = tushifs_create_owner(&g_fs, path, 0, (uint32_t)t->uid);
+        rc = tushifs_create_owner_gid(&g_fs, path, 0, (uint32_t)t->uid,
+                                 (uint32_t)t->gid);
         if (rc == 0)
             rc = tushifs_stat(&g_fs, path, &st);
     }
@@ -693,7 +695,7 @@ int64_t vfs_stat(task_t *t, uint64_t user_path, uint64_t user_buf)
     out.is_dir = st.is_dir;
     out.perms = st.perms;
     out.owner_uid = st.owner_uid;
-    out.reserved = 0;
+    out.owner_gid = st.owner_gid;
     if (copy_to_user(user_buf, &out, sizeof(out)) != 0)
         return -TUSHI_EFAULT;
     return 0;
@@ -811,7 +813,8 @@ int64_t vfs_mkdir(task_t *t, uint64_t user_path)
     mutex_lock(&g_fs_mutex);
     rc = parent_write_ok(t, path);
     if (rc == 0) {
-        int trc = tushifs_create_owner(&g_fs, path, 1, (uint32_t)t->uid);
+        int trc = tushifs_create_owner_gid(&g_fs, path, 1, (uint32_t)t->uid,
+                                 (uint32_t)t->gid);
         rc = trc == 0 ? 0 : map_err(trc);
     }
     mutex_unlock(&g_fs_mutex);
@@ -853,7 +856,7 @@ int vfs_stat_kernel(const char *path, tushi_stat_t *out)
     out->is_dir = st.is_dir;
     out->perms = st.perms;
     out->owner_uid = st.owner_uid;
-    out->reserved = 0;
+    out->owner_gid = st.owner_gid;
     return 0;
 }
 

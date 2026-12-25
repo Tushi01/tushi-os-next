@@ -20,6 +20,7 @@
 #include "display.h"
 #include "net.h"
 #include "block.h"
+#include "cred.h"
 
 /* Frame built by syscall_entry (arch/x86_64/switch.S). */
 typedef struct {
@@ -275,9 +276,19 @@ static int64_t sys_ipc_recv(uint64_t user_buf)
     return sys_ipc_recv_tmo(user_buf, 0, 1);
 }
 
-/* Spawn: path + argv blob (NUL-separated, empty-string terminated). */
-static int64_t sys_spawn(uint64_t user_path, uint64_t user_blob,
-                         uint64_t blob_len)
+static cred_t current_cred(void)
+{
+    task_t *t = task_current();
+    cred_t c = {t->uid, t->gid, t->caps};
+    return c;
+}
+
+/* Spawn: path + argv blob (NUL-separated, empty-string terminated).
+ * Plain spawn inherits uid/gid and NO capabilities. SPAWN_EX takes
+ * explicit child credentials, validated by cred_spawn_allowed:
+ * only a root parent may change uid/gid or grant capabilities. */
+static int64_t sys_spawn_ex(uint64_t user_path, uint64_t user_blob,
+                            uint64_t blob_len, uint64_t user_cred)
 {
     if (blob_len > TUSHI_SPAWN_BLOB_MAX)
         return -TUSHI_EINVAL;
@@ -311,14 +322,36 @@ static int64_t sys_spawn(uint64_t user_path, uint64_t user_blob,
         pos++; /* skip NUL */
     }
     task_t *t = task_current();
+    cred_t parent = current_cred();
+    cred_t child = {parent.uid, parent.gid, 0};
+    if (user_cred) {
+        tushi_spawn_cred_t sc;
+        if (copy_from_user(&sc, user_cred, sizeof(sc)) != 0)
+            return -TUSHI_EFAULT;
+        if (sc.reserved != 0 || sc.uid > TUSHI_ID_MAX ||
+            sc.gid > TUSHI_ID_MAX)
+            return -TUSHI_EINVAL;
+        child.uid = (int)sc.uid;
+        child.gid = (int)sc.gid;
+        child.caps = sc.caps;
+    }
+    if (!cred_spawn_allowed(&parent, &child))
+        return -TUSHI_EPERM;
     spawn_opts_t opts;
     memset(&opts, 0, sizeof(opts));
     opts.path = path;
     opts.argc = argc;
     opts.argv = argv;
-    opts.uid = t->uid;
+    opts.uid = child.uid;
+    opts.gid = child.gid;
+    opts.caps = child.caps;
     opts.parent_pid = t->id;
     return process_spawn(&opts);
+}
+static int64_t sys_spawn(uint64_t user_path, uint64_t user_blob,
+                         uint64_t blob_len)
+{
+    return sys_spawn_ex(user_path, user_blob, blob_len, 0);
 }
 
 static int64_t sys_wait(uint64_t pid, uint64_t user_status)
@@ -632,12 +665,13 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         int rc = vfs_stat_kernel(path, &st);
         if (rc != 0)
             return linux_err(rc);
-        if (t->uid != 0) {
-            if ((a2 & 4) && !(st.perms & 4))
-                return -L_EACCES;
-            if ((a2 & 2) && !(st.perms & 2))
-                return -L_EACCES;
-            if ((a2 & 1) && !(st.perms & 1))
+        {
+            cred_t c = current_cred();
+            uint32_t need = ((a2 & 4) ? 4u : 0u) |
+                            ((a2 & 2) ? 2u : 0u) |
+                            ((a2 & 1) ? 1u : 0u);
+            if (!cred_perm_ok(&c, st.perms, st.owner_uid,
+                              st.owner_gid, need))
                 return -L_EACCES;
         }
         return 0;
@@ -686,8 +720,27 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         return linux_err(vfs_mkdir(t, a1));
     case 87: /* unlink */
         return linux_err(vfs_unlink(t, a1));
-    case 102: case 104: case 107: case 108: /* gid/uid/euid/egid */
+    case 102: case 107: /* getuid/geteuid */
         return t->uid;
+    case 104: case 108: /* getgid/getegid */
+        return t->gid;
+    case 105: { /* setuid: root only, drop is irreversible */
+        if (t->uid != 0)
+            return -L_EPERM;
+        if (a1 > TUSHI_ID_MAX)
+            return -L_EINVAL;
+        t->uid = (int)a1;
+        if (t->uid != 0)
+            t->caps = 0;
+        return 0;
+    }
+    case 106: /* setgid: root only */
+        if (t->uid != 0)
+            return -L_EPERM;
+        if (a1 > TUSHI_ID_MAX)
+            return -L_EINVAL;
+        t->gid = (int)a1;
+        return 0;
     case 158: { /* arch_prctl */
         if (a1 == 0x1002) { /* ARCH_SET_FS */
             if (a2 >= TUSHI_USER_LIMIT)
@@ -774,6 +827,9 @@ static int64_t sys_net_info(uint64_t user_out)
 }
 static int64_t sys_disk_info(uint64_t idx, uint64_t user_out)
 {
+    cred_t c = current_cred();
+    if (!cred_has_cap(&c, TUSHI_CAP_DISK))
+        return -TUSHI_EPERM;
     blockdev_t *dev = vfs_disk((int)idx);
     if (!dev || idx > 1024)
         return -TUSHI_ENOENT;
@@ -790,14 +846,16 @@ static int64_t sys_disk_info(uint64_t idx, uint64_t user_out)
         return -TUSHI_EFAULT;
     return 0;
 }
-/* Raw sector I/O for installer/updater: root only, bounded, bounce
+/* Raw sector I/O for installer/updater: uid 0 or CAP_DISK,
+ * bounded, bounce
  * through a kernel buffer so user pointers are fully validated by
  * copy_from/to_user before any device write happens. */
 static int64_t sys_disk_rw(task_t *t, uint64_t idx, uint64_t lba,
                            uint64_t user_buf, uint64_t sectors,
                            int is_write)
 {
-    if (t->uid != 0)
+    cred_t c = {t->uid, t->gid, t->caps};
+    if (!cred_has_cap(&c, TUSHI_CAP_DISK))
         return -TUSHI_EPERM;
     blockdev_t *dev = vfs_disk((int)idx);
     if (!dev || idx > 1024)
@@ -891,6 +949,12 @@ static int64_t native_dispatch(syscall_frame_t *f)
         return vfs_unlink(t, a1);
     case TUSHI_SYS_GETUID:
         return t->uid;
+    case TUSHI_SYS_GETGID:
+        return t->gid;
+    case TUSHI_SYS_GETCAPS:
+        return (int64_t)t->caps;
+    case TUSHI_SYS_SPAWN_EX:
+        return sys_spawn_ex(a1, a2, a3, a4);
     case TUSHI_SYS_FB_CLAIM:
         return sys_fb_claim(a1);
     case TUSHI_SYS_FB_OWNER:
@@ -920,14 +984,28 @@ static int64_t native_dispatch(syscall_frame_t *f)
     case TUSHI_SYS_SETUID:
         if (t->uid != 0)
             return -TUSHI_EPERM;
-        if (a1 > 65535)
+        if (a1 > TUSHI_ID_MAX)
             return -TUSHI_EINVAL;
         t->uid = (int)a1;
+        if (t->uid != 0)
+            t->caps = 0; /* irreversible drop: caps gone, and
+                            setuid back needs root we no longer are */
+        return 0;
+    case TUSHI_SYS_SETGID:
+        if (t->uid != 0)
+            return -TUSHI_EPERM;
+        if (a1 > TUSHI_ID_MAX)
+            return -TUSHI_EINVAL;
+        t->gid = (int)a1;
         return 0;
     case TUSHI_SYS_NET_INFO:
         return sys_net_info(a1);
-    case TUSHI_SYS_NET_PING:
+    case TUSHI_SYS_NET_PING: {
+        cred_t c = current_cred();
+        if (!cred_has_cap(&c, TUSHI_CAP_NET_RAW))
+            return -TUSHI_EPERM;
         return net_ping((uint32_t)a1, 300) == 0 ? 0 : -TUSHI_EIO;
+    }
     case TUSHI_SYS_DISK_INFO:
         return sys_disk_info(a1, a2);
     case TUSHI_SYS_DISK_READ:

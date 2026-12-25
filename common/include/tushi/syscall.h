@@ -59,6 +59,30 @@
 #define TUSHI_SYS_DISK_INFO 38 /* (index, out tushi_disk_info_t) (M10) */
 #define TUSHI_SYS_DISK_READ 39 /* (index, lba, buf, sectors) root (M10) */
 #define TUSHI_SYS_DISK_WRITE 40 /* (index, lba, buf, sectors) root (M10) */
+#define TUSHI_SYS_GETGID  41 /* () -> gid (M11) */
+#define TUSHI_SYS_SETGID  42 /* (gid) -> 0, root only (M11) */
+#define TUSHI_SYS_SPAWN_EX 43 /* (path, argv_blob, blob_len,
+                                 tushi_spawn_cred_t*) -> pid (M11):
+                                 explicit child uid/gid/caps; only a
+                                 root parent may differ from itself
+                                 or grant capabilities */
+#define TUSHI_SYS_GETCAPS 44 /* () -> capability mask (M11) */
+
+/* Capabilities (M11, ADR-010): granted explicitly at spawn by
+ * init/root only, never inherited by ordinary spawn, never
+ * delegable by a non-root parent. uid 0 implicitly holds all. */
+#define TUSHI_CAP_DISPLAY (1u << 0) /* fb_claim + input_read + shm_map_for */
+#define TUSHI_CAP_DISK    (1u << 1) /* raw disk info/read/write */
+#define TUSHI_CAP_NET_RAW (1u << 2) /* ICMP ping (raw network) */
+#define TUSHI_CAP_ALL     (TUSHI_CAP_DISPLAY | TUSHI_CAP_DISK | \
+                           TUSHI_CAP_NET_RAW)
+
+typedef struct {
+    uint32_t uid;
+    uint32_t gid;
+    uint32_t caps;
+    uint32_t reserved;
+} tushi_spawn_cred_t;
 
 #define TUSHI_EINVAL 1
 #define TUSHI_EFAULT 2
@@ -118,7 +142,7 @@ typedef struct {
     uint32_t is_dir;
     uint32_t perms;
     uint32_t owner_uid;
-    uint32_t reserved;
+    uint32_t owner_gid;
 } tushi_stat_t;
 
 /* ---- M7 display / input / shared memory ---- */
@@ -171,7 +195,7 @@ typedef struct {
 typedef struct {
     int32_t pid, parent_pid;
     uint32_t state; /* 1 runnable 2 running 3 sleeping 4 blocked 5 zombie */
-    uint32_t is_user, personality, uid;
+    uint32_t is_user, personality, uid, gid, caps;
     uint64_t cpu_ticks, syscall_count;
     char name[16];
 } tushi_proc_info_t;
@@ -195,8 +219,9 @@ typedef struct {
     uint64_t rx_packets, tx_packets;
 } tushi_net_info_t;
 
-/* M10 raw disk access (installer/updater, root only). index counts
- * virtio-blk disks in PCI order; is_root marks the mounted root. */
+/* M10 raw disk access (installer/updater: uid 0 or CAP_DISK).
+ * index counts registered disks (virtio-blk + AHCI); is_root marks
+ * the mounted root. */
 typedef struct {
     uint64_t sectors;
     uint32_t index;

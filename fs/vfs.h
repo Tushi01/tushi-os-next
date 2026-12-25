@@ -1,8 +1,8 @@
 /* VFS layer (M4/M5): path resolution + per-process fd table over
  * TushiFS. Syscall-facing functions take user pointers and return
- * negative TUSHI_E* errors. Permission bits enforced: owner uid
- * in the inode, uid 0 bypasses, owner/other bits, execute on
- * every ancestor directory. */
+ * negative TUSHI_E* errors. Permission bits enforced: owner
+ * uid/gid in the inode, uid 0 bypasses, owner/group/other bits,
+ * execute on every ancestor directory (M11). */
 #ifndef TUSHI_FS_VFS_H
 #define TUSHI_FS_VFS_H
 
@@ -29,10 +29,11 @@ int vfs_stat_kernel(const char *path, tushi_stat_t *out);
  * negative TUSHI_E*; -TUSHI_ENOMEM when the file exceeds cap. */
 int64_t vfs_read_file_kernel(const char *path, void *buf, uint64_t cap);
 int vfs_chmod_kernel(const char *path, uint32_t perms);
-/* Permission check for exec: 0 when uid may execute perms. */
-int vfs_exec_allowed(int uid, uint32_t perms, uint32_t owner_uid);
+/* Permission check for exec: 1 when uid/gid may execute. */
+int vfs_exec_allowed(int uid, int gid, uint32_t perms,
+                     uint32_t owner_uid, uint32_t owner_gid);
 /* Execute permission on every ancestor directory of path. */
-int vfs_ancestors_ok_kernel(const char *path, int uid);
+int vfs_ancestors_ok_kernel(const char *path, int uid, int gid);
 
 /* Mount the root filesystem from the boot disk (M4). Returns 0 when
  * a filesystem is mounted (formatted first if the disk was blank),

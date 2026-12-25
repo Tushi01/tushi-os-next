@@ -864,15 +864,38 @@ void kernel_main_high(void)
     draw_screen(level);
     serial_puts("TUSHI-NEXT-BOOT-OK\n");
     if (level >= 5) {
-        /* Init (M5 shell + M7 desktop): the graphical display
-         * server and the serial shell run side by side; init
-         * respawns either if it exits. The desktop is optional:
-         * disks without /bin/desktop just get the shell. */
+        /* Init services (M11, ADR-010): only serviced runs as
+         * root (declared service broker for installer/updater,
+         * CAP_DISK). The desktop runs as uid/gid 1000 (utente
+         * tushi) with CAP_DISPLAY only; the shell and every app
+         * they spawn run as uid/gid 1000 with no capabilities.
+         * Init respawns each service if it exits. */
         tushi_stat_t dst;
         int have_desktop = vfs_stat_kernel("/bin/desktop", &dst) == 0 &&
                            !dst.is_dir;
-        int desktop_pid = -1, shell_pid = -1;
+        int have_serviced =
+            vfs_stat_kernel("/bin/serviced", &dst) == 0 && !dst.is_dir;
+        int desktop_pid = -1, shell_pid = -1, serviced_pid = -1;
         for (;;) {
+            if (have_serviced && serviced_pid < 0) {
+                const char *argv[] = {"serviced"};
+                spawn_opts_t opts;
+                memset(&opts, 0, sizeof(opts));
+                opts.path = "/bin/serviced";
+                opts.argc = 1;
+                opts.argv = argv;
+                opts.uid = 0;
+                opts.gid = 0;
+                opts.caps = TUSHI_CAP_DISK;
+                opts.parent_pid = 1;
+                serviced_pid = process_spawn(&opts);
+                if (serviced_pid < 0) {
+                    klog(LOG_ERROR, "init",
+                         "serviced spawn failed rc=%d",
+                         (int64_t)serviced_pid);
+                    have_serviced = 0;
+                }
+            }
             if (have_desktop && desktop_pid < 0) {
                 const char *argv[] = {"desktop"};
                 spawn_opts_t opts;
@@ -880,6 +903,9 @@ void kernel_main_high(void)
                 opts.path = "/bin/desktop";
                 opts.argc = 1;
                 opts.argv = argv;
+                opts.uid = 1000;
+                opts.gid = 1000;
+                opts.caps = TUSHI_CAP_DISPLAY;
                 opts.parent_pid = 1;
                 desktop_pid = process_spawn(&opts);
                 if (desktop_pid < 0) {
@@ -887,6 +913,8 @@ void kernel_main_high(void)
                          "desktop spawn failed rc=%d",
                          (int64_t)desktop_pid);
                     have_desktop = 0;
+                } else {
+                    serial_puts("DESKTOP-UID1000\n");
                 }
             }
             if (shell_pid < 0) {
@@ -896,6 +924,9 @@ void kernel_main_high(void)
                 opts.path = "/bin/sh";
                 opts.argc = 1;
                 opts.argv = argv;
+                opts.uid = 1000;
+                opts.gid = 1000;
+                opts.caps = 0;
                 opts.parent_pid = 1;
                 shell_pid = process_spawn(&opts);
                 if (shell_pid < 0) {
@@ -903,6 +934,7 @@ void kernel_main_high(void)
                          (int64_t)shell_pid);
                     break;
                 }
+                serial_puts("SHELL-UID1000\n");
             }
             task_sleep(10);
             /* Poll USB HID + network RX in task context so USB
@@ -914,6 +946,14 @@ void kernel_main_high(void)
                 net_poll();
             }
             int code = 0;
+            if (serviced_pid > 0 &&
+                task_wait_nohang(serviced_pid, &code) == 1) {
+                klog(LOG_INFO, "init",
+                     "serviced exited code=%d, respawn",
+                     (int64_t)code);
+                serviced_pid = -1;
+                task_sleep(50);
+            }
             if (desktop_pid > 0 &&
                 task_wait_nohang(desktop_pid, &code) == 1) {
                 klog(LOG_INFO, "init",

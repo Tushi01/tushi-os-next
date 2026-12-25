@@ -661,7 +661,7 @@ static void apply_theme(int dark, int persist)
         if (g_wins[i].used)
             send_simple(&g_wins[i], GUI_THEME, dark);
     if (persist) {
-        int64_t fd = open("/etc/desktop.conf",
+        int64_t fd = open("/home/desktop.conf",
                           TUSHI_OPEN_CREATE | TUSHI_OPEN_TRUNC |
                               TUSHI_OPEN_WRITE_ONLY);
         if (fd >= 0) {
@@ -677,7 +677,7 @@ static void apply_theme(int dark, int persist)
 
 static void load_config(void)
 {
-    int64_t fd = open("/etc/desktop.conf", TUSHI_OPEN_READ_ONLY);
+    int64_t fd = open("/home/desktop.conf", TUSHI_OPEN_READ_ONLY);
     if (fd < 0)
         return;
     char buf[64];

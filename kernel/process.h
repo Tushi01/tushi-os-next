@@ -58,6 +58,10 @@ typedef struct {
     int argc;
     const char *const *argv;
     int uid;
+    int gid;
+    uint32_t caps; /* TUSHI_CAP_*; kernel-internal callers (init,
+                      self-tests) declare them, the spawn syscall
+                      validates them against the parent (M11) */
     int parent_pid;
     uint64_t force_base;
 } spawn_opts_t;

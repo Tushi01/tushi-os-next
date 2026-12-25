@@ -551,7 +551,7 @@ def run_m9_m10(check, build, find_ovmf, read_ppm, esp, disk):
         "-device", "virtio-blk-pci,drive=vd1",
     ], serial_socket=True)
     try:
-        q.shell_commands(["run /bin/installer 1 --yes tushi --with-test-update-fixtures"], 120)
+        q.shell_commands(["admin installer 1 --yes tushi --with-test-update-fixtures"], 120)
         ok = q.wait("INSTALL-OK", 60)
         check("m10: installer completes", ok, q.serial()[-800:])
     finally:
@@ -592,9 +592,9 @@ def run_m9_m10(check, build, find_ovmf, read_ppm, esp, disk):
 
     # Corrupt update rejected, good update applied.
     serial, _ = installed_boot("m10update", commands=[
-        "run /bin/updater apply /update/corrupt.tupd",
-        "run /bin/updater apply /update/pkg.tupd",
-        "run /bin/updater status",
+        "admin updater apply /update/corrupt.tupd",
+        "admin updater apply /update/pkg.tupd",
+        "admin updater status",
     ], wait_marker="UPDATER-STATUS-OK")
     check("m10: corrupt update rejected",
           "UPDATE-REJECTED" in serial, serial[-800:])
@@ -607,7 +607,7 @@ def run_m9_m10(check, build, find_ovmf, read_ppm, esp, disk):
           "INSTALLED-USER-OK" in serial, serial[-500:])
 
     serial, _ = installed_boot("m10rollback", commands=[
-        "run /bin/updater rollback",
+        "admin updater rollback",
     ], wait_marker="ROLLBACK-OK")
     check("m10: rollback to slot A", "ROLLBACK-OK" in serial,
           serial[-500:])
