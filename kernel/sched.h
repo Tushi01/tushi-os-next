@@ -60,6 +60,29 @@ typedef struct {
     int valid;
 } user_frame_t;
 
+typedef struct task task_t;
+/* --- spinlock (IRQ-safe) --- */
+typedef struct { volatile uint32_t locked; } spinlock_t;
+uint64_t spin_lock_irqsave(spinlock_t *l);
+void spin_unlock_irqrestore(spinlock_t *l, uint64_t flags);
+
+/* --- blocking mutex / semaphore (task context only) --- */
+typedef struct {
+    task_t *owner;
+    task_t *wait_head, *wait_tail;
+} mutex_t;
+void mutex_init(mutex_t *m);
+void mutex_lock(mutex_t *m);
+void mutex_unlock(mutex_t *m);
+
+typedef struct {
+    int count;
+    task_t *wait_head, *wait_tail;
+} sem_t;
+void sem_init(sem_t *s, int count);
+void sem_wait(sem_t *s);
+void sem_post(sem_t *s);
+
 typedef struct task {
     int id; /* pid, >0 when in use */
     char name[TASK_NAME_MAX];
@@ -105,6 +128,13 @@ typedef struct task {
     int *fd_flags;
     int fds_own[TASK_FD_MAX];
     int fd_flags_own[TASK_FD_MAX];
+    /* Per-process fd-table mutex (review M13 H1): threads point
+     * at process_t.fd_mutex, kernel tasks at fd_mutex_own.
+     * Lock order, declared: fd_mutex -> g_fs_mutex (vfs.c) and
+     * fd_mutex -> pipe cli sections; never the reverse. No code
+     * holding g_fs_mutex may take an fd_mutex. */
+    mutex_t *fd_mutex;
+    mutex_t fd_mutex_own;
     int tgid;              /* thread-group leader pid (= id if leader) */
     int is_thread;         /* shares process_t with the leader */
     int exit_signal;       /* signal that killed it, 0 = exited */
@@ -116,9 +146,6 @@ typedef struct task {
                                   (declared: robust mutex owner
                                   death is not recovered) */
     uint64_t robust_list_len;
-    uint64_t itimer_deadline;  /* ITIMER_REAL/alarm deadline tick,
-                                  0 = disarmed (M13) */
-    uint64_t itimer_interval;  /* repeat interval ticks, 0 = once */
     int group_exit_code;       /* exit_group propagation to threads */
     int group_exit_pending;
     char cwd[128];         /* cwd, absolute normalized (M12).
@@ -147,28 +174,6 @@ typedef struct task {
     user_frame_t resume; /* fork/clone/thread entry frame */
     uint8_t fxsave[512] __attribute__((aligned(16)));
 } task_t;
-
-/* --- spinlock (IRQ-safe) --- */
-typedef struct { volatile uint32_t locked; } spinlock_t;
-uint64_t spin_lock_irqsave(spinlock_t *l);
-void spin_unlock_irqrestore(spinlock_t *l, uint64_t flags);
-
-/* --- blocking mutex / semaphore (task context only) --- */
-typedef struct {
-    task_t *owner;
-    task_t *wait_head, *wait_tail;
-} mutex_t;
-void mutex_init(mutex_t *m);
-void mutex_lock(mutex_t *m);
-void mutex_unlock(mutex_t *m);
-
-typedef struct {
-    int count;
-    task_t *wait_head, *wait_tail;
-} sem_t;
-void sem_init(sem_t *s, int count);
-void sem_wait(sem_t *s);
-void sem_post(sem_t *s);
 
 /* --- scheduler core --- */
 /* Turn the current context into the init task and create the idle

@@ -90,6 +90,16 @@ typedef struct process {
      * Fork copies it (refcounts++), execve moves it. */
     int fds[TASK_FD_MAX];
     int fd_flags[TASK_FD_MAX];
+    /* Serializes every fd-table mutation of this process
+     * (open/dup/close/pipe/fork-copy/exec-CLOEXEC/fcntl flags),
+     * review M13 H1. Lock order: fd_mutex -> g_fs_mutex. */
+    mutex_t fd_mutex;
+    /* ITIMER_REAL/alarm (review M13 M2): per-process, not
+     * per-task. Disarmed on execve, not inherited by fork,
+     * shared by threads; expiry is delivered to a thread of
+     * the group that does not block SIGALRM. */
+    uint64_t itimer_deadline; /* tick, 0 = disarmed */
+    uint64_t itimer_interval; /* repeat ticks, 0 = once */
     /* Resource limits (M13): [resource][soft,hard], Linux
      * RLIMIT_* numbering 0..15. NOFILE enforced in fd alloc,
      * AS enforced per-mmap, STACK stored/reported (main stack

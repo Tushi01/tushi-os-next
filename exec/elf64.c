@@ -309,3 +309,19 @@ int elf64_interp_path_ok(const char *path)
     }
     return 1;
 }
+
+int elf64_page_ranges_overlap(uint64_t a_lo, uint64_t a_hi,
+                              uint64_t b_lo, uint64_t b_hi)
+{
+    if (a_lo >= a_hi || b_lo >= b_hi)
+        return 0;
+    if (a_hi < a_lo || b_hi < b_lo)
+        return 1; /* wrapped range: refuse placement */
+    uint64_t a0 = a_lo & ~0xfffULL;
+    uint64_t b0 = b_lo & ~0xfffULL;
+    uint64_t a1 = (a_hi + 0xfffULL) & ~0xfffULL;
+    uint64_t b1 = (b_hi + 0xfffULL) & ~0xfffULL;
+    if (a1 < a0 || b1 < b0)
+        return 1; /* rounding wrapped */
+    return a0 < b1 && b0 < a1;
+}

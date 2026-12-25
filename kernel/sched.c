@@ -197,6 +197,8 @@ static void task_clear(task_t *t)
     t->state = TASK_FREE;
     t->fds = t->fds_own;
     t->fd_flags = t->fd_flags_own;
+    mutex_init(&t->fd_mutex_own);
+    t->fd_mutex = &t->fd_mutex_own;
     for (int i = 0; i < TASK_FD_MAX; i++) {
         t->fds[i] = i < 3 ? FD_CONSOLE_BASE - i : FD_CLOSED;
         t->fd_flags[i] = 0;

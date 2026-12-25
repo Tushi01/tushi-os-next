@@ -37,6 +37,22 @@ struct syscall_frame {
 typedef struct syscall_frame syscall_frame_t;
 
 /* ---- fd objects ---- */
+/* fd-table locking (review M13 H1). Lock order, declared:
+ * per-process fd_mutex first, then g_fs_mutex inside vfs.c /
+ * pipe cli sections; never the reverse, and nothing holding
+ * g_fs_mutex takes an fd_mutex. fd_lock/fd_unlock expose the
+ * table mutex for short check+flags sections (fcntl); the
+ * caller must not call fd_close/fd_dup/pipe_create/vfs_open
+ * while holding it (they take it themselves). */
+void fd_lock(task_t *t);
+void fd_unlock(task_t *t);
+/* Pin the object behind fd: under fd_mutex capture the encoded
+ * value + flags and take a reference (open-file / pipe), so a
+ * sibling close+reuse cannot alias the operation onto a
+ * different object. Returns the encoded value or FD_CLOSED.
+ * Pair with fd_unpin. Console needs no reference. */
+int fd_pin(task_t *t, int fd, int *flags_out);
+void fd_unpin(int encoded);
 /* Read/write/close/seek routed by fd object kind. Errors are
  * negative TUSHI_E* (incl. EPIPE/EINTR/ESPIPE). Blocking pipe
  * and console reads are interruptible by deliverable signals. */
