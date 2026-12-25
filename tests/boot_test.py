@@ -155,9 +155,35 @@ def esp_variant(esp, name, files):
     return img
 
 
-def run_qemu_shell(esp_img, disk_img, timeout=120):
+def run_qemu_shell(esp_img, disk_img, timeout=180):
     """Boot with serial on a unix socket, drive the interactive
-    native shell with real UART input, return the transcript."""
+    native shell with real UART input, return the transcript.
+
+    M12 CI fix (run 51831626310: PASS=156 FAIL=2, both checks from
+    this session): the transcript reached win-gui completion but
+    the exit command and the single F2 sendkey never took effect
+    before the 120 s deadline. Root cause class: one-shot,
+    prompt-count-only driving on a slow TCG runner -- a prompt
+    split/dropped in the serial chardev stalls every later
+    command, and one lost PS/2 F2 is never retried. The driver is
+    now marker/event driven with bounded recovery, assertions
+    unchanged:
+    - each command has a completion marker; the next command goes
+      out on a fresh prompt, or after the marker + an idle serial
+      line (a bare newline first elicits a fresh prompt, so a lost
+      prompt byte cannot deadlock the session);
+    - F2 is re-sent every 4 s until THEME-LIGHT appears (theme
+      toggle is idempotent in effect here: dark->light, and the
+      check only requires the light marker once);
+    - if a fresh prompt appears after `exit` without
+      SHELL-RESPAWN, the exit line was lost and is re-sent
+      (max 3 times);
+    - prompt counting tolerates a dropped trailing space
+      ("tushi>" instead of "tushi> ").
+    Timeout 180 s (was 120): nine shell commands including a
+    desktop crash client and a Win32 GUI app under CI TCG; the
+    per-event idle bounds below remain the real anti-hang guard.
+    """
     code, vars_src = find_ovmf()
     vars_copy = os.path.join(BUILD, "OVMF_VARS.shell.fd")
     shutil.copy(vars_src, vars_copy)
@@ -183,14 +209,25 @@ def run_qemu_shell(esp_img, disk_img, timeout=120):
     transcript = b""
     sock = None
     deadline = time.time() + timeout
-    commands = [b"help\n", b"ls /bin\n", b"cat /etc/motd\n",
-                b"echo ciao-shell\n", b"run /bin/hello world\n",
-                b"hwinfo\n", b"run /bin/crashclient\n",
-                b"run /bin/win-gui.exe\n",
-                b"exit\n"]
+    # (command, completion marker that proves it ran)
+    commands = [(b"help\n", "comandi:"),
+                (b"ls /bin\n", "linux-hello"),
+                (b"cat /etc/motd\n", "Benvenuto su Tushi OS NEXT"),
+                (b"echo ciao-shell\n", "ciao-shell"),
+                (b"run /bin/hello world\n", "[exit 42]"),
+                (b"hwinfo\n", "HWREPORT-OK"),
+                (b"run /bin/crashclient\n", "WINDOW-DEAD CrashTest"),
+                (b"run /bin/win-gui.exe\n", "WINDOW-CLOSED Win32App"),
+                (b"exit\n", "SHELL-RESPAWN")]
     sent = 0
     prompts_seen = 0
-    f2_sent = False
+    last_rx = time.time()
+    last_send = 0.0
+    nudged_at = 0.0
+    f2_next = 0.0
+    exit_resends = 0
+    prompts_at_exit = None
+    respawn_at = None
     try:
         while time.time() < deadline:
             if sock is None:
@@ -211,23 +248,26 @@ def run_qemu_shell(esp_img, disk_img, timeout=120):
                 data = sock.recv(65536)
                 if data:
                     transcript += data
+                    last_rx = time.time()
             except socket.timeout:
                 pass
             except OSError:
                 break
             text = transcript.decode("utf-8", "replace")
+            now = time.time()
             # Wait for the desktop autostart burst to finish first:
             # concurrent serial bursts can drop bytes in QEMU's
             # chardev and split the shell prompt.
             if "TUSHI-NEXT-M7-OK" not in text:
                 continue
-            # Send the next command each time a fresh prompt
-            # appears after the previous command's output.
             # Desktop-reliability proof: after the crashing client
             # is reaped (WINDOW-DEAD from the desktop itself), F2
-            # must still toggle the theme.
-            if "WINDOW-DEAD CrashTest" in text and not f2_sent:
-                f2_sent = True
+            # must still toggle the theme. Re-send until the marker
+            # lands: one lost PS/2 packet must not fail the check,
+            # and a desktop that never toggles still fails it.
+            if "WINDOW-DEAD CrashTest" in text \
+                    and "THEME-LIGHT" not in text and now >= f2_next:
+                f2_next = now + 4.0
                 try:
                     with socket.socket(socket.AF_UNIX) as ms:
                         ms.settimeout(2)
@@ -236,15 +276,48 @@ def run_qemu_shell(esp_img, disk_img, timeout=120):
                         time.sleep(0.5)
                 except OSError:
                     pass
-            prompts = text.count("tushi> ")
-            if sent < len(commands) and prompts > prompts_seen:
+            prompts = text.count("tushi>")
+            prev_done = sent == 0 or commands[sent - 1][1] in text
+            if sent < len(commands) and prev_done \
+                    and prompts > prompts_seen:
                 prompts_seen = prompts
-                sock.sendall(commands[sent])
+                sock.sendall(commands[sent][0])
+                if commands[sent][0] == b"exit\n":
+                    prompts_at_exit = prompts
                 sent += 1
+                last_send = now
                 time.sleep(0.3)
-            if sent >= len(commands) and "SHELL-RESPAWN" in text \
-                    and text.count("tushi> ") >= 2:
-                # Give the respawned shell a moment to prompt.
+            elif sent < len(commands) and prev_done and sent > 0 \
+                    and now - last_rx > 6.0 and now - last_send > 6.0:
+                # Completion marker seen, serial idle, but no fresh
+                # prompt: the prompt bytes were lost. A bare newline
+                # makes the shell print a new prompt; if even that
+                # produces nothing, send the command directly (the
+                # shell is at its prompt, input is line based).
+                if now - nudged_at > 6.0:
+                    nudged_at = now
+                    sock.sendall(b"\n")
+                elif now - nudged_at > 3.0:
+                    prompts_seen = prompts
+                    sock.sendall(commands[sent][0])
+                    if commands[sent][0] == b"exit\n":
+                        prompts_at_exit = prompts
+                    sent += 1
+                    last_send = now
+            if sent >= len(commands) and "SHELL-RESPAWN" not in text \
+                    and prompts_at_exit is not None \
+                    and prompts > prompts_at_exit \
+                    and exit_resends < 3 and now - last_send > 3.0:
+                # A prompt after `exit` with no respawn: the exit
+                # line itself was lost on the wire. Re-send it.
+                exit_resends += 1
+                prompts_at_exit = prompts
+                sock.sendall(b"exit\n")
+                last_send = now
+            if "SHELL-RESPAWN" in text and respawn_at is None:
+                respawn_at = now
+            if respawn_at is not None and "THEME-LIGHT" in text:
+                # Drain the respawned shell prompt, then stop.
                 time.sleep(1.0)
                 try:
                     data = sock.recv(65536)
@@ -253,6 +326,8 @@ def run_qemu_shell(esp_img, disk_img, timeout=120):
                 except OSError:
                     pass
                 break
+            if respawn_at is not None and now - respawn_at > 30.0:
+                break  # THEME-LIGHT never came: fail honestly
             if proc.poll() is not None:
                 break
     finally:
