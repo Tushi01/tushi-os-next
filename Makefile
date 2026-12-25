@@ -327,7 +327,7 @@ MUSL_SRC  := tests/compat/linux/musl
 MUSL_CFLAGS := -O2 -Wall -Wextra -Werror
 MUSL_STATIC := musl-hello musl-fileio musl-stress \
     musl-time-signal musl-proc musl-pthread musl-syscall \
-    musl-review musl-epoll musl-unix musl-inet
+    musl-review musl-epoll musl-unix musl-inet musl-userspace
 MUSL_DYN := musl-dyn-hello musl-dyn-lib musl-dlopen musl-dyn-tls \
     musl-static-pie musl-dyn-loadmin
 MUSL_BADINTERP := musl-badinterp-foreign musl-badinterp-malformed \
@@ -368,6 +368,7 @@ $(eval $(call MUSL_STATIC_RULE,musl-review,musl_review))
 $(eval $(call MUSL_STATIC_RULE,musl-epoll,musl_epoll))
 $(eval $(call MUSL_STATIC_RULE,musl-unix,musl_unix))
 $(eval $(call MUSL_STATIC_RULE,musl-inet,musl_inet))
+$(eval $(call MUSL_STATIC_RULE,musl-userspace,musl_userspace))
 
 $(BUILD)/compat/libmusltest.so: $(MUSL_SRC)/libmusltest.c \
     $(MUSL_TOOLCHAIN_DEPS) | musl-toolchain-check $(BUILD)
@@ -662,6 +663,7 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(BUILD)/compat/musl-epoll:/bin/musl-epoll \
     $(BUILD)/compat/musl-unix:/bin/musl-unix \
     $(BUILD)/compat/musl-inet:/bin/musl-inet \
+    $(BUILD)/compat/musl-userspace:/usr/bin/musl-userspace \
     $(BUILD)/compat/musl-dyn-loadmin:/bin/musl-dyn-loadmin \
     $(BUILD)/compat/interp-loadmin.so.1:/lib/interp-loadmin.so.1 \
     $(BUILD)/compat/musl-dyn-hello:/bin/musl-dyn-hello \

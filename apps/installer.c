@@ -275,11 +275,22 @@ int main(int argc, char **argv)
     static tushifs_t fs;
     if (tushifs_mount(&fs, &root_dev) != 0)
         return fail("root mount");
-    const char *dirs[] = {"/bin", "/lib", "/etc", "/home", "/update",
-                          NULL};
+    /* FHS skeleton (M14), same as mkimage/kernel seed. */
+    const char *dirs[] = {"/bin", "/usr", "/usr/bin", "/usr/lib",
+                          "/lib", "/etc", "/tmp", "/var",
+                          "/var/tmp", "/dev", "/proc", "/root",
+                          "/home", "/update", NULL};
     for (int i = 0; dirs[i]; i++)
         if (tushifs_create(&fs, dirs[i], 1) != 0)
             return fail("mkdir");
+    if (tushifs_chmod(&fs, "/tmp", 01777) != 0 ||
+        tushifs_chmod(&fs, "/root", 0700) != 0)
+        return fail("chmod tmp/root");
+    if (tushifs_symlink(&fs, "/etc/mtab", "/proc/mounts", 0,
+                        0) != 0 ||
+        tushifs_symlink(&fs, "/usr/bin/sh", "../../bin/sh", 0,
+                        0) != 0)
+        return fail("FHS symlinks");
     for (int i = 0; system_files[i]; i++)
         if (copy_to_tushifs(&fs, system_files[i], 1) != 0)
             return fail("system copy");
@@ -329,6 +340,29 @@ int main(int argc, char **argv)
     if (write_text(&fs, "/etc/motd",
                    "Tushi OS NEXT 0.1.0-rc1 - sistema installato\n") != 0)
         return fail("motd write");
+    /* Honest accounts (M14): root + the installed user. */
+    {
+        char passwd[192];
+        strcpy(passwd, "root:x:0:0:root:/root:/bin/sh\n");
+        strcat(passwd, username);
+        strcat(passwd, ":x:1000:1000:");
+        strcat(passwd, username);
+        strcat(passwd, ":/home/");
+        strcat(passwd, username);
+        strcat(passwd, ":/bin/sh\n");
+        if (write_text(&fs, "/etc/passwd", passwd) != 0)
+            return fail("passwd write");
+        char group[96];
+        strcpy(group, "root:x:0:\n");
+        strcat(group, username);
+        strcat(group, ":x:1000:\n");
+        if (write_text(&fs, "/etc/group", group) != 0)
+            return fail("group write");
+        if (write_text(&fs, "/etc/resolv.conf",
+                       "# Tushi OS NEXT: no DNS server "
+                       "configured\n") != 0)
+            return fail("resolv.conf write");
+    }
     /* Desktop config from live system when present. */
     if (copy_to_tushifs(&fs, "/home/desktop.conf", 0) != 0)
         printf("installer: no desktop.conf on live system, skipped\n");

@@ -1007,6 +1007,13 @@ def main():
           and "BUSYBOX-FAIL" not in serial
           and "M6-SELFTEST-FAIL" not in serial,
           serial.strip()[-300:])
+    check("m14 userspace: FHS/dev/proc/symlink/sticky markers",
+          all(m in serial for m in ["MUSL-USERSPACE-TTY",
+              "MUSL-USERSPACE-CHILD-OK", "MUSL-USERSPACE-OK",
+              "COMPAT-MUSL-USERSPACE-OK"])
+          and "MUSL-FAIL" not in serial
+          and "M6-SELFTEST-FAIL" not in serial,
+          serial.strip()[-300:])
     check("m11 fase5 compat: posix/dynamic/win32 markers",
           all(m in serial for m in ["LINUX-SIGNAL-OK",
               "LINUX-PIPE-OK", "LINUX-SIGPIPE-OK", "LINUX-FORK-OK",

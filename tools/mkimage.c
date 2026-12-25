@@ -5,7 +5,10 @@
  *   mkimage --list <image>
  *
  * Create mode truncates/creates <image> (default 16 MiB), formats
- * it as TushiFS, creates /bin /lib /etc, writes /etc/motd and
+ * it as TushiFS, creates the FHS skeleton (/bin /usr/bin
+ * /usr/lib /lib /etc /tmp sticky /var /dev /proc /home /root,
+ * /etc/passwd+group+resolv.conf, mtab/sh/libc symlinks, M14),
+ * writes /etc/motd and
  * /etc/shell-script, then copies each src:dst pair into the image
  * (dst is an absolute TushiFS path; parent directories are created
  * as needed). /etc/secret is deliberately NOT created here: the
@@ -200,7 +203,8 @@ static void copy_pair(tushifs_t *fs, const char *pair)
     write_file(fs, dst, data, (uint64_t)size);
     free(data);
 
-    int executable = host_exec || strncmp(dst, "/bin/", 5) == 0;
+    int executable = host_exec || strncmp(dst, "/bin/", 5) == 0 ||
+                     strncmp(dst, "/usr/bin/", 9) == 0;
     const char *perms = "0644";
     if (executable) {
         if (chmod_0755(fs, dst)) {
@@ -252,7 +256,10 @@ static void list_recursive(tushifs_t *fs, const char *path)
         tushifs_stat_t st;
         if (tushifs_stat(fs, child, &st) != 0)
             die(child, -1);
-        printf("%04o %s %llu %s\n", st.perms, st.is_dir ? "dir " : "file",
+        printf("%04o %s %llu %s\n", st.perms,
+               st.type == TUSHIFS_TYPE_DIR ? "dir "
+               : st.type == TUSHIFS_TYPE_LINK ? "link"
+                                              : "file",
                (unsigned long long)st.size, child);
         if (st.is_dir)
             list_recursive(fs, child);
@@ -368,9 +375,42 @@ int main(int argc, char **argv)
         return 0;
     }
 
+    /* FHS skeleton (M14): same layout the kernel seeds at
+     * mount and the installer writes. /proc and /dev are
+     * mount-point dirs shadowed by the VFS overlays. */
     make_parents(&fs, "/bin", 1);
+    make_parents(&fs, "/usr/bin", 1);
+    make_parents(&fs, "/usr/lib", 1);
     make_parents(&fs, "/lib", 1);
     make_parents(&fs, "/etc", 1);
+    make_parents(&fs, "/tmp", 1);
+    if (tushifs_chmod(&fs, "/tmp", 01777) != 0)
+        die("chmod /tmp sticky", -1);
+    make_parents(&fs, "/var/tmp", 1);
+    make_parents(&fs, "/dev", 1);
+    make_parents(&fs, "/proc", 1);
+    make_parents(&fs, "/root", 1);
+    if (tushifs_chmod(&fs, "/root", 0700) != 0)
+        die("chmod /root", -1);
+    write_file(&fs, "/etc/passwd",
+               "root:x:0:0:root:/root:/bin/sh\n"
+               "tushi:x:1000:1000:tushi:/home:/bin/sh\n",
+               strlen("root:x:0:0:root:/root:/bin/sh\n"
+                      "tushi:x:1000:1000:tushi:/home:/bin/sh\n"));
+    write_file(&fs, "/etc/group",
+               "root:x:0:\ntushi:x:1000:\n",
+               strlen("root:x:0:\ntushi:x:1000:\n"));
+    write_file(&fs, "/etc/resolv.conf",
+               "# Tushi OS NEXT: no DNS server configured\n",
+               strlen("# Tushi OS NEXT: no DNS server "
+                      "configured\n"));
+    if (tushifs_symlink(&fs, "/etc/mtab", "/proc/mounts", 0,
+                        0) != 0 ||
+        tushifs_symlink(&fs, "/usr/bin/sh", "../../bin/sh", 0,
+                        0) != 0 ||
+        tushifs_symlink(&fs, "/usr/lib/libc.so",
+                        "../../lib/libc.so", 0, 0) != 0)
+        die("FHS symlinks", -1);
     write_file(&fs, "/etc/motd", MOTD, strlen(MOTD));
     write_file(&fs, "/home/note.txt", NOTE, strlen(NOTE));
     write_file(&fs, "/home/readme.txt", README_HOME,
