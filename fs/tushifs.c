@@ -850,6 +850,100 @@ static int dir_remove(tushifs_t *fs, const inode_t *parent,
     return TUSHIFS_ERR_NOENT;
 }
 
+/* Overwrite the named entry's inode/type in place (rename
+ * replace, review M3): one dirent-block write atomically swaps
+ * which inode the destination name points at. No dir_add, so
+ * no NOSPC after the destination is gone -- the destination
+ * is never unlinked first. Clobbers buf/indirect like
+ * dir_remove. */
+static int dir_replace_entry(tushifs_t *fs, const inode_t *parent,
+                             const char *name, uint64_t name_len,
+                             uint32_t new_ino, uint8_t new_type)
+{
+    uint64_t entries = parent->size / sizeof(dirent_t);
+    uint64_t e;
+    for (e = 0; e < entries; e++) {
+        dirent_t de;
+        uint32_t abs_blk = 0;
+        if (e % DIRENTS_PER_BLOCK == 0) {
+            int rc = block_ptr(fs, parent,
+                               (uint32_t)(e / DIRENTS_PER_BLOCK),
+                               &abs_blk);
+            if (rc)
+                return rc;
+            if (!abs_blk)
+                return TUSHIFS_ERR_CORRUPT;
+            rc = blk_read(fs, abs_blk, fs->buf);
+            if (rc)
+                return rc;
+        }
+        mem_copy(&de, fs->buf + (e % DIRENTS_PER_BLOCK) *
+                                 sizeof(dirent_t),
+                 sizeof(de));
+        if (de.inode && de.name_len == name_len &&
+            mem_cmp(de.name, name, name_len) == 0) {
+            int rc = block_ptr(fs, parent,
+                               (uint32_t)(e / DIRENTS_PER_BLOCK),
+                               &abs_blk);
+            if (rc)
+                return rc;
+            de.inode = new_ino;
+            de.type = new_type;
+            mem_copy(fs->buf + (e % DIRENTS_PER_BLOCK) *
+                                   sizeof(dirent_t),
+                     &de, sizeof(de));
+            return blk_write(fs, abs_blk, fs->buf);
+        }
+    }
+    return TUSHIFS_ERR_NOENT;
+}
+
+/* Would dir_add(parent) succeed space-wise? Checked BEFORE any
+ * mutation in rename (review M3): a free slot, room to append
+ * in the last block, or enough free blocks to grow (data block
+ * plus a first indirect block when needed). */
+static int dir_add_space(tushifs_t *fs, const inode_t *parent)
+{
+    uint64_t entries = parent->size / sizeof(dirent_t);
+    uint64_t e;
+    for (e = 0; e < entries; e++) {
+        uint32_t slot_ino;
+        if (e % DIRENTS_PER_BLOCK == 0) {
+            uint32_t abs_blk;
+            int rc = block_ptr(fs, parent,
+                               (uint32_t)(e / DIRENTS_PER_BLOCK),
+                               &abs_blk);
+            if (rc)
+                return rc;
+            if (!abs_blk)
+                return TUSHIFS_ERR_CORRUPT;
+            rc = blk_read(fs, abs_blk, fs->buf);
+            if (rc)
+                return rc;
+        }
+        mem_copy(&slot_ino,
+                 fs->buf + (e % DIRENTS_PER_BLOCK) *
+                               sizeof(dirent_t),
+                 sizeof(slot_ino));
+        if (!slot_ino)
+            return 0; /* free slot */
+    }
+    if (parent->size + sizeof(dirent_t) > TUSHIFS_MAX_FILE)
+        return TUSHIFS_ERR_NOSPC;
+    if (parent->size % TUSHIFS_BLOCK_SIZE != 0)
+        return 0; /* append inside the last block */
+    {
+        uint32_t blk_idx = (uint32_t)(entries / DIRENTS_PER_BLOCK);
+        uint32_t need = 1u + (blk_idx >= TUSHIFS_DIRECT &&
+                                      !parent->indirect
+                                  ? 1u
+                                  : 0u);
+        if (fs->free_blocks < need)
+            return TUSHIFS_ERR_NOSPC;
+    }
+    return 0;
+}
+
 static int dir_is_empty(tushifs_t *fs, const inode_t *dir, int *empty_out)
 {
     uint64_t entries = dir->size / sizeof(dirent_t);
@@ -1235,15 +1329,55 @@ int tushifs_create(tushifs_t *fs, const char *path, int is_dir)
     return tushifs_create_owner(fs, path, is_dir, 0);
 }
 
+/* Free an inode and its blocks (generation bumped for fd/cwd
+ * identity). Blocks are re-collected and validated here, so
+ * callers may clobber fs->indirect before calling. The dirent
+ * naming it must already be gone or replaced. */
+static int free_inode(tushifs_t *fs, uint32_t ino,
+                      const inode_t *target)
+{
+    uint32_t direct[TUSHIFS_DIRECT];
+    uint32_t indirect_blk;
+    inode_t zero;
+    uint32_t i;
+    int rc = collect_blocks(fs, target, direct, &indirect_blk);
+    if (rc)
+        return rc;
+    mem_set(&zero, 0, sizeof(zero));
+    zero.generation = target->generation + 1; /* fd identity */
+    rc = inode_write(fs, ino, &zero);
+    if (rc)
+        return rc;
+    for (i = 0; i < TUSHIFS_DIRECT; i++)
+        if (direct[i]) {
+            rc = free_block(fs, direct[i]);
+            if (rc)
+                return rc;
+        }
+    for (i = 0; i < TUSHIFS_INDIRECT; i++) {
+        uint32_t blk = indirect_entry(fs, i);
+        if (blk) {
+            rc = free_block(fs, blk);
+            if (rc)
+                return rc;
+        }
+    }
+    if (indirect_blk) {
+        rc = free_block(fs, indirect_blk);
+        if (rc)
+            return rc;
+    }
+    return 0;
+}
+
 int tushifs_unlink(tushifs_t *fs, const char *path)
 {
     uint32_t parent_ino, target_ino, indirect_blk;
     uint32_t direct[TUSHIFS_DIRECT];
-    inode_t parent, target, zero;
+    inode_t parent, target;
     char name[TUSHIFS_NAME_MAX + 1u];
     uint64_t name_len;
     uint8_t target_type;
-    uint32_t i;
     int rc = check_mounted(fs);
     if (rc)
         return rc;
@@ -1277,30 +1411,9 @@ int tushifs_unlink(tushifs_t *fs, const char *path)
     rc = dir_remove(fs, &parent, name, name_len);
     if (rc)
         return rc;
-    mem_set(&zero, 0, sizeof(zero));
-    zero.generation = target.generation + 1; /* fd identity */
-    rc = inode_write(fs, target_ino, &zero);
+    rc = free_inode(fs, target_ino, &target);
     if (rc)
         return rc;
-    for (i = 0; i < TUSHIFS_DIRECT; i++)
-        if (direct[i]) {
-            rc = free_block(fs, direct[i]);
-            if (rc)
-                return rc;
-        }
-    for (i = 0; i < TUSHIFS_INDIRECT; i++) {
-        uint32_t blk = indirect_entry(fs, i);
-        if (blk) {
-            rc = free_block(fs, blk);
-            if (rc)
-                return rc;
-        }
-    }
-    if (indirect_blk) {
-        rc = free_block(fs, indirect_blk);
-        if (rc)
-            return rc;
-    }
     return finish_mutation(fs);
 }
 
@@ -1636,7 +1749,17 @@ int tushifs_rename(tushifs_t *fs, const char *old_path,
         return rc;
     rc = dir_lookup(fs, &parent, name, name_len, &dst_ino, &dst_type);
     if (rc == 0) {
+        /* Replace (review M3): never unlink the destination
+         * first. Validate the destination, then swap its
+         * dirent to the source inode in one block write, drop
+         * the old name, and only then free the destination
+         * inode. No dir_add is involved, so NOSPC cannot lose
+         * the destination; a crash/IO error after the swap
+         * leaves both names on the source inode and/or leaks
+         * the destination inode -- declared, no journaling. */
         inode_t dst;
+        uint32_t direct[TUSHIFS_DIRECT];
+        uint32_t indirect_blk;
         rc = inode_read(fs, dst_ino, &dst);
         if (rc)
             return rc;
@@ -1652,19 +1775,42 @@ int tushifs_rename(tushifs_t *fs, const char *old_path,
             if (!empty)
                 return TUSHIFS_ERR_NOTEMPTY;
         }
-        /* Replace: unlink destination first (frees its blocks).
-         * The parent copy is stale afterwards, re-resolve below. */
-        rc = tushifs_unlink(fs, new_path);
+        /* Validate destination blocks before mutating anything. */
+        rc = collect_blocks(fs, &dst, direct, &indirect_blk);
         if (rc)
             return rc;
-        rc = resolve_parent(fs, new_path, &parent_ino, &parent, name,
-                            &name_len);
+        rc = dir_replace_entry(fs, &parent, name, name_len,
+                               old_ino, old_inode.type);
         if (rc)
-            return rc;
-    } else if (rc != TUSHIFS_ERR_NOENT) {
-        return rc;
+            return rc; /* destination untouched */
+        {
+            uint32_t old_parent_ino;
+            inode_t old_parent;
+            char old_name[TUSHIFS_NAME_MAX + 1u];
+            uint64_t old_name_len;
+            rc = resolve_parent(fs, old_path, &old_parent_ino,
+                                &old_parent, old_name,
+                                &old_name_len);
+            if (rc)
+                return rc; /* both names exist; declared window */
+            rc = dir_remove(fs, &old_parent, old_name,
+                            old_name_len);
+            if (rc)
+                return rc; /* both names exist; declared window */
+        }
+        rc = free_inode(fs, dst_ino, &dst);
+        if (rc)
+            return rc; /* destination inode leaked; declared */
+        return finish_mutation(fs);
     }
-    /* New name first, then drop the old: never lose the inode. */
+    if (rc != TUSHIFS_ERR_NOENT)
+        return rc;
+    /* No destination: pre-check dir_add space before mutating
+     * anything, then new name first, old name second -- a
+     * crash leaves both names, never a lost inode. */
+    rc = dir_add_space(fs, &parent);
+    if (rc)
+        return rc;
     rc = dir_add(fs, parent_ino, &parent, name, name_len, old_ino,
                  old_inode.type);
     if (rc)
@@ -1674,8 +1820,8 @@ int tushifs_rename(tushifs_t *fs, const char *old_path,
         inode_t old_parent;
         char old_name[TUSHIFS_NAME_MAX + 1u];
         uint64_t old_name_len;
-        rc = resolve_parent(fs, old_path, &old_parent_ino, &old_parent,
-                            old_name, &old_name_len);
+        rc = resolve_parent(fs, old_path, &old_parent_ino,
+                            &old_parent, old_name, &old_name_len);
         if (rc)
             return rc; /* both names exist; declared crash window */
         rc = dir_remove(fs, &old_parent, old_name, old_name_len);

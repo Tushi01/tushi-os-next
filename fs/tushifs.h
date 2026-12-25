@@ -102,8 +102,11 @@
  *     the stored count.
  * Limits: no journaling, no fsync granularity below whole-operation
  * flush, no hard/symbolic links, no timestamps, owner uid/gid + perms
- * stored (enforced by the VFS layer, not here), one indirect level, names <= 48 bytes,
- * no rename. Corruption is detected (checksums, range checks) and
+ * stored (enforced by the VFS layer, not here), one indirect level, names <= 48 bytes.
+ * Rename has no journal either: its crash windows are declared
+ * at tushifs_rename below (leaked inode / both names, never a
+ * lost source or a destination unlinked before its replacement
+ * is in place). Corruption is detected (checksums, range checks) and
  * reported as TUSHIFS_ERR_CORRUPT; it is not repaired beyond the
  * free-block recount.
  *
@@ -246,9 +249,16 @@ int tushifs_list(tushifs_t *fs, const char *path,
  * An existing destination file is replaced by a file; an existing
  * empty directory is replaced by a directory; type mismatches
  * return NOTDIR/ISDIR, non-empty destination dir NOTEMPTY, moving
- * a directory into its own subtree INVAL. The new dirent is added
- * before the old is removed: a crash leaves both names (leak of a
- * name, never a lost inode). */
+ * a directory into its own subtree INVAL.
+ * Ordering (review M3, no journaling -- crash windows declared):
+ * replace swaps the destination dirent to the source inode in
+ * one block write (the destination is never unlinked first, so
+ * NOSPC cannot lose it), then removes the old name, then frees
+ * the destination inode; a crash in between leaves both names
+ * on the source inode and/or leaks the destination inode/blocks.
+ * Non-replace pre-checks dir_add space, adds the new name before
+ * removing the old: a crash leaves both names. There is no
+ * linkcount, so both-names states are leaks, not hard links. */
 int tushifs_rename(tushifs_t *fs, const char *old_path,
                    const char *new_path);
 /* Flush device write cache (M12 fsync): every mutation already
