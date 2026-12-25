@@ -3,7 +3,7 @@
 Regole: ogni feature ha una strategia di test; SKIP non e' mai PASS;
 un test non eseguito si dichiara NOT TESTED.
 
-## Suite (stato attuale M11 fase 4)
+## Suite (stato attuale M11 fase 5/6)
 
 1. **Host unit test** (`make test-host`, 15 suite in `tests/host/`,
    ASan/UBSan): logica pura condivisa — ELF64/PE32+ ostili, PMM/VMM/
@@ -11,9 +11,9 @@ un test non eseguito si dichiara NOT TESTED.
    pkg rifiutato, GPT, ACPI, net parser, gfx/scancode,
    AHCI/UHCI/AC97/NVMe decode, **security** (cred/capability,
    SHA-512 FIPS, Ed25519 RFC 8032 + negativi, pacchetto v2).
-   Baseline M11 fase 4: **836 PASS / 0 FAIL** totali (103+35+115+
-   48+57+52+47+97+54+9+60+15+57+45+42; fase 4: ACPI 43->47 con
-   MADT CPU/IOAPIC/override, nuova suite NVMe 15).
+   Baseline M11 fase 5: **841 PASS / 0 FAIL** totali (108+35+115+
+   48+57+52+47+97+54+9+60+15+57+45+42; fase 5: +5 check
+   vmm_protect/walk_leaf PROT_NONE).
 2. **Boot test QEMU** (`make test-boot`, `tests/boot_test.py` +
    `tests/boot_m9m10.py`): boot ESP/GPT con OVMF, marker seriali
    esatti M1-M11, screendump PPM pixel-check (+PNG se PIL presente,
@@ -32,7 +32,10 @@ un test non eseguito si dichiara NOT TESTED.
    `-smp 4` SMP-OK cpus=4 (contatori/IPI/job), fallback `\NOAPIC`
    PIC+PIT, GOP 1024x768 e 1920x1080 via `\video.cfg`
    (screendump dimensioni+pixel, click dock scalato).
-   Baseline M11 fase 4: **BOOT-TESTS PASS=154 FAIL=0 SKIP=0**
+   Baseline M11 fase 5: **BOOT-TESTS PASS=156 FAIL=0 SKIP=0**
+   (fase 5: +check marker compat posix/dynamic/win32 e +check
+   win-gui user32 in shell; app linux-posix/linux-dynamic/
+   win-posix in self-test M6 con leak frame esatto)
    (con PIL, `make clean && make test` rc=0, 2026-12-25).
    Senza QEMU/OVMF la suite esce 1: uno skip non e' un pass.
    Performance compositor misurata in QEMU/TCG (frame full-screen,
@@ -285,14 +288,14 @@ trigger push/pull_request/workflow_dispatch, log come artifact
 
 1. **host** (timeout 20m): apt clang/lld/gcc/make/python3/mtools,
    `make` completa, `make test-host` con assert conteggi: 15 suite,
-   PASS totale >= 836, FAIL = 0.
+   PASS totale >= 841, FAIL = 0.
 2. **boot** (timeout job 60m, step 50m): apt come sopra +
    qemu-system-x86/ovmf/python3-pil/sbsigntool (PIL apposta: niente
    SKIP PNG), verifica esplicita QEMU/OVMF/PIL presenti (assenza =
    failure), `make test-boot` — QEMU UEFI M1-M10 inclusi compat
    Linux/Windows, installer e update A/B/rollback/recovery, che
    stanno dentro la suite boot — con assert
-   `BOOT-TESTS PASS>=154 FAIL=0 SKIP=0`. Artifact: log, seriali,
+   `BOOT-TESTS PASS>=156 FAIL=0 SKIP=0`. Artifact: log, seriali,
    screendump PPM, WAV.
 3. **release** (timeout 20m): `make release`, `sha256sum -c
    SHA256SUMS`, artifact con immagini+note+log. Artefatto CI interno,

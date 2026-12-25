@@ -1,6 +1,6 @@
 # compat/linux/
 
-Stato: **IMPLEMENTATO + TESTATO** in QEMU (M6) per l'app nominata
+Stato: **IMPLEMENTATO + TESTATO** in QEMU (M6, esteso M11 fase 5: vedi docs/COMPAT-*.md e ADR-013) per l'app nominata
 `linux_hello`; loader e traduzione syscall in `kernel/process.c` +
 `kernel/syscall.c`. Nessun claim generico: tabella verificata in
 `docs/COMPAT-LINUX.md`.

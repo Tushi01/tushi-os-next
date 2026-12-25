@@ -1,5 +1,37 @@
 # Changelog — Tushi OS NEXT
 
+## M11 fase 5 compat + chiusura fase 6 (2026-12-25)
+- Linux: pipe/pipe2 reali (EOF, EPIPE+SIGPIPE, poll/ppoll),
+  segnali veri (rt_sigaction/procmask/return/pending, kill/tgkill,
+  handler con ucontext e recovery SIGSEGV, EINTR), fork eager-copy
+  dichiarato con fd ereditati e wait4 con stato segnale, clone
+  thread con TLS FS + futex wait/wake + clear_tid join,
+  getdents64, fstat file/FIFO/console, mprotect incl. PROT_NONE,
+  mmap file-backed privata, dup/dup2/dup3/fcntl. App nominata
+  linux-posix (67 check, exit 11) in boot test permanente.
+- Dynamic ELF: PT_INTERP=/lib/ld-tushi.so.1 (linker nostro:
+  DT_NEEDED da /lib, RELATIVE/GLOB_DAT/JUMP_SLOT eager/64/COPY,
+  W^X via mprotect) + libtushilinux.so.1 + linux-dynamic
+  (exit 12). Interp straniero ENOEXEC; musl/glibc NOT TESTED.
+  Socket Linux ed execve: ENOSYS onesto provato.
+- Windows: registry moduli per-processo, import DLL ricorsivi da
+  /lib, DllMain chiamato (attach/detach), TLS directory PE con
+  template+callback per-thread, LoadLibrary/FreeLibrary refcount
+  con unmap, GetModuleHandle/GetProcAddress, TlsAlloc API,
+  CreateThread/WaitForSingleObject/GetExitCodeThread. App
+  win-posix (exit 21) con testdll.dll runtime. SEH non
+  implementato, dichiarato.
+- user32.dll nostra: RegisterClass/CreateWindowEx/ShowWindow/
+  GetMessage/DispatchMessage/DefWindowProc, WM_CREATE/PAINT/
+  CLOSE/DESTROY/QUIT, BeginPaint/FillRect/TextOutA; finestra vera
+  nel compositor Tushi (una per processo). App win-gui (exit 22)
+  lanciata da shell nel boot test: WINDOW-OPEN -> WINDOW-CLOSED.
+- Fase 6: docs/SDK.md (build app console/GUI, gfx, gui_client,
+  esempi veri, limiti, performance compositor misurata QEMU/TCG),
+  desktop reliability riverificata (crash client WINDOW-DEAD +
+  BYE pulito WINDOW-CLOSED, drain mailbox prima del reap).
+- ADR-013. Baseline: host 841 PASS, boot 156/0/0 (vedi TESTING.md).
+
 ## M11 fase 4 hardware + parte fase 6 (2026-12-25)
 - APIC reale da MADT (ADR-012): LAPIC+IOAPIC, override IRQ,
   timer LAPIC calibrato contro PIT, IRQ legacy su vettori 32-47

@@ -146,6 +146,12 @@ e futex è un minimo single-thread che risponde ETIMEDOUT. Il rischio
 non è il claim (onesto) ma regressioni silenziose nelle API non
 esercitate. → Fase 5 (app reali terze piccole, musl statico, matrice
 esercitata, poi dynamic linking per gradi).
+**Stato dopo fase 5 (2026-12-25):** pipe/segnali/fork/clone+futex/
+dynamic ELF con ld nostro, DllMain/TLS/LoadLibrary/CreateThread/
+user32 implementati e provati da app nominate (linux-posix,
+linux-dynamic, win-posix, win-gui; ADR-013, matrici aggiornate).
+Restano dichiarati: musl/glibc e app terze NOT TESTED, socket
+Linux ed execve ENOSYS, SEH assente, heap Win32 non thread-safe.
 
 ### F10 — MEDIA · non testato · Hardware reale e device moderni assenti
 Verifica: HCL onesta (`docs/HARDWARE.md`): tutto solo QEMU q35/OVMF.

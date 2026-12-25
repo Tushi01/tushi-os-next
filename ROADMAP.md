@@ -156,6 +156,19 @@ queue, TushiFS, persistenza due-boot), desktop che sopravvive a
 un client che crasha (test permanente). Piano primo boot reale:
 docs/REAL-HARDWARE-PLAN.md. Hardware reale NOT TESTED.
 
+Fase 5 compat + chiusura fase 6 IMPLEMENTATE + TESTATE (QEMU,
+ADR-013): Linux pipe/segnali/fork eager/clone thread+futex/
+getdents64/mprotect reali e dynamic ELF con ld-tushi nostro
+(linux-posix 67 check, linux-dynamic; musl/glibc NOT TESTED,
+socket Linux ed execve ENOSYS dichiarati); Windows registry DLL
+ricorsivo con DllMain/TLS directory+callback/LoadLibrary refcount,
+CreateThread, user32 nostra con finestra vera nel compositor
+(win-posix, win-gui; SEH non implementato dichiarato). SDK grafica
+documentata in docs/SDK.md con esempi veri, performance compositor
+dichiarata da misura QEMU/TCG, desktop reliability riverificata
+(crash client + BYE pulito). Matrici solo app nominate:
+docs/COMPAT-LINUX.md, docs/COMPAT-WINDOWS.md.
+
 ## Oltre M11 (non fatto, dichiarato)
 Hardware reale con Tushi (boot su ASUS/Acer, HCL vera),
 compatibilita' app terze Linux/Windows oltre le app nominate,
