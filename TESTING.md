@@ -11,8 +11,8 @@ un test non eseguito si dichiara NOT TESTED.
    pkg rifiutato, GPT, ACPI, net parser, gfx/scancode,
    AHCI/UHCI/AC97/NVMe decode, **security** (cred/capability,
    SHA-512 FIPS, Ed25519 RFC 8032 + negativi, pacchetto v2).
-   Baseline M13: **963 PASS / 0 FAIL** totali (M12 949 + 14
-   check interp path policy M13).
+   Baseline M13: **969 PASS / 0 FAIL** totali (M12 949 + 14
+   check interp path policy + 6 overlap pagine review M13).
 2. **Boot test QEMU** (`make test-boot`, `tests/boot_test.py` +
    `tests/boot_m9m10.py`): boot ESP/GPT con OVMF, marker seriali
    esatti M1-M11, screendump PPM pixel-check (+PNG se PIL presente,
@@ -289,7 +289,7 @@ trigger push/pull_request/workflow_dispatch, log come artifact
 
 1. **host** (timeout 20m): apt clang/lld/gcc/make/python3/mtools,
    `make` completa, `make test-host` con assert conteggi: 15 suite,
-   PASS totale >= 963, FAIL = 0.
+   PASS totale >= 969, FAIL = 0.
 2. **boot** (timeout job 60m, step 50m): apt come sopra +
    qemu-system-x86/ovmf/python3-pil/sbsigntool (PIL apposta: niente
    SKIP PNG), verifica esplicita QEMU/OVMF/PIL presenti (assenza =

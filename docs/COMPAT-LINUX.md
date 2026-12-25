@@ -18,8 +18,8 @@
 | `linux-dynamic` (`/bin/linux-dynamic`) | ET_DYN, `PT_INTERP=/lib/ld-tushi.so.1`, linkata a `libtushilinux.so.1` (nostra) | `LD-TUSHI-OK`, `LINUX-DYNAMIC-OK`, exit 12 |
 | `linux-m12` (`/bin/linux-m12`) | ELF64 statico nostdlib, syscall grezze | Marker `M12-EXEC-*/FS/PRCTL/MEM/SIGNAL/THREAD/APP-OK`, exit 13; check numerati, `M12-FAIL n` |
 
-| musl statiche (7 app) | musl-gcc -static, sorgenti tests/compat/linux/musl/ | MUSL-HELLO/FILEIO/STRESS/TIME-SIGNAL/PROC/PTHREAD/SYSCALL-OK, exit 31-37 |
-| musl dinamiche (4 app + static-PIE) | PT_INTERP=/lib/ld-musl-x86_64.so.1 reale, DT_NEEDED libc.so/libmusltest.so, dlopen, TLS | MUSL-DYN-*/DLOPEN/STATIC-PIE-OK, exit 41-45 |
+| musl statiche (8 app) | musl-gcc -static, sorgenti tests/compat/linux/musl/ | MUSL-HELLO/FILEIO/STRESS/TIME-SIGNAL/PROC/PTHREAD/SYSCALL/REVIEW-OK, exit 31-38 |
+| musl dinamiche (4 app + static-PIE + interp load_min) | PT_INTERP=/lib/ld-musl-x86_64.so.1 reale, DT_NEEDED libc.so/libmusltest.so, dlopen, TLS; fixture interp-loadmin con load_min=0x20000 (AT_BASE=bias) | MUSL-DYN-*/DLOPEN/STATIC-PIE/INTERP-LOADMIN-OK, exit 41-45,47 |
 
 Dettaglio per app: docs/LINUX_APPLICATION_MATRIX.md. **glibc
 NOT TESTED** (solo audit in LINUX_RUNTIME.md). PT_INTERP e' un
@@ -33,8 +33,11 @@ ELF64 x86-64 ET_EXEC/ET_DYN senza nota nativa Tushi = personality
 Linux; errori = errno negativo. Stack iniziale SysV con auxv
 (`AT_PHDR/PHENT/PHNUM/PAGESZ=4096/ENTRY/UID/EUID/GID/EGID/RANDOM/
 BASE/EXECFN/FLAGS/HWCAP vero/CLKTCK=100/SECURE=0`). Per le app
-dinamiche `AT_BASE` = base reale dell'interp, `AT_PHDR/AT_ENTRY`
-quelli del programma principale.
+dinamiche `AT_BASE` = load bias dell'interp (0x30000000,
+anche con load_min != 0: provato da musl-dyn-loadmin),
+`AT_PHDR/AT_ENTRY` quelli del programma principale.
+`AT_RANDOM`/`getrandom` sono xorshift da tick/pid/TSC:
+**non crittografici**, dichiarati (SECURITY.md).
 
 ## Dynamic linking (ld-tushi, nostro)
 
@@ -83,14 +86,22 @@ provato dalle app musl dinamiche nominate.
 - **fd**: slot 0-31 unificati (console/pipe/file), `dup/dup2/
   dup3`, `fcntl` F_DUPFD(_CLOEXEC)/F_GETFD/F_SETFD/F_GETFL/
   F_SETFL (solo O_NONBLOCK cambiabile), `O_APPEND/O_CLOEXEC/
-  O_NONBLOCK/O_DIRECTORY/O_EXCL|O_CREAT`; `O_PATH/O_TMPFILE` =
-  `ENOSYS`. `fstat` reale per file, FIFO per pipe, char device
-  per console. `getdents64` (max 64 entry per listing, dichiarato).
-- **mmap** anonima e file-backed privata (copia, niente
-  write-back; `MAP_SHARED` = `ENOSYS` dichiarato),
-  `MAP_FIXED`/`MAP_FIXED_NOREPLACE` in arena e finestra brk
-  (M13), **mprotect** reale incl. `PROT_NONE` (W+X rifiutata),
-  **madvise** DONTNEED/FREE reali, **mremap** arena.
+  O_NONBLOCK/O_DIRECTORY/O_EXCL|O_CREAT/O_NOCTTY` (no-op esatto:
+  nessuna controlling terminal esiste, dichiarato);
+  `O_PATH/O_TMPFILE` = `ENOSYS`. Tabella condivisa tra thread
+  serializzata da mutex fd per-processo (ordine dichiarato
+  fd_mutex -> g_fs_mutex); ogni operazione su oggetto pinna il
+  refcount, cosi' close+reuse di un fratello non aliasa mai
+  (regressione musl-review: churn 4 thread + fork durante churn
+  + leak round). `fstat` reale per file, FIFO per pipe, char
+  device per console. `getdents64` (max 64 entry, dichiarato).
+- **mmap** anonima e file-backed privata (copia pinata sul
+  refcount, niente write-back; `MAP_SHARED` = `ENOSYS`
+  dichiarato), `MAP_FIXED`/`MAP_FIXED_NOREPLACE` in arena e
+  finestra brk (M13; fixed alto non avvelena il bump: plain
+  mmap fa hole-search, musl-review), **mprotect** reale incl.
+  `PROT_NONE` (W+X rifiutata), **madvise** DONTNEED/FREE reali,
+  **mremap** arena con RLIMIT_AS su grow (anche brk).
 - **execve vera (M12)**: rollback su errore, argv/envp/auxv,
   PT_INTERP, CLOEXEC, handler reset/SIG_IGN, caps azzerate,
   de-exec thread con gate clone/fork.
@@ -111,7 +122,7 @@ provato dalle app musl dinamiche nominate.
 | 9/10/11/12 | mmap/mprotect/munmap/brk | SUPPORTATA+TESTATA | vedi sopra |
 | 13/14/15/127/130 | rt_sig* | SUPPORTATA+TESTATA | sigsuspend testata linux-m12 |
 | 16 | ioctl | SUPPORTATA+TESTATA | TIOCGWINSZ 80x24 su console, FIONREAD; resto ENOTTY |
-| 17/18/19/20 | pread/pwrite/readv/writev | SUPPORTATA+TESTATA (pread/pwrite) | readv/writev implementati non testati; fd ostile EBADF, pipe ESPIPE |
+| 17/18/19/20 | pread/pwrite/readv/writev | SUPPORTATA+TESTATA | readv/writev esatti su pipe in musl-review; fd ostile EBADF, pipe ESPIPE |
 | 21/269/439 | access/faccessat/faccessat2 | SUPPORTATA+TESTATA | mode verificato, dirfd |
 | 22/293 | pipe/pipe2 | SUPPORTATA+TESTATA | |
 | 24 | sched_yield | IMPLEMENTATA NON TESTATA | |
@@ -136,14 +147,14 @@ provato dalle app musl dinamiche nominate.
 | 217 | getdents64 | SUPPORTATA+TESTATA | /bin elencato |
 | 218 | set_tid_address | SUPPORTATA+TESTATA | linux-m12 |
 | 228 | clock_gettime | SUPPORTATA+TESTATA | realtime da RTC, monotonic da tick |
-| 273/274 | set/get_robust_list | SUPPORTATA+TESTATA | memorizzata, mai percorsa (dichiarato) |
+| 273/274 | set/get_robust_list | SUPPORTATA+TESTATA | memorizzata, mai percorsa (dichiarato); get di altro task stesso uid reale, uid diverso EPERM, azzerata a execve (musl-review) |
 | 97/160/302 | get/setrlimit, prlimit64 | SUPPORTATA+TESTATA | get+set veri, NOFILE EMFILE (M13) |
 | 96/229 | gettimeofday/clock_getres | SUPPORTATA+TESTATA | RTC+tick, res 10 ms onesta |
-| 36/37/38 | getitimer/alarm/setitimer | SUPPORTATA+TESTATA | solo ITIMER_REAL |
-| 203/204/309 | affinity/getcpu | SUPPORTATA+TESTATA | solo CPU 0 dichiarato |
+| 36/37/38 | getitimer/alarm/setitimer | SUPPORTATA+TESTATA | solo ITIMER_REAL, per-processo: disarmato a execve e nel figlio fork, delivery a thread che non blocca SIGALRM, tv negativo EINVAL (musl-review) |
+| 203/204/309 | affinity/getcpu | SUPPORTATA+TESTATA | solo CPU 0 dichiarato; mask con altre CPU o size<8 EINVAL, getcpu tcache non-NULL EINVAL (musl-review) |
 | 324 | membarrier | SUPPORTATA+TESTATA | QUERY=0 onesto, resto EINVAL |
 | 334/435 | rseq/clone3 | NON IMPLEMENTATA | ENOSYS onesto, fallback caller |
-| 318 | getrandom | SUPPORTATA+TESTATA | **non crittografico**, dichiarato |
+| 318 | getrandom | SUPPORTATA+TESTATA | **non crittografico** (xorshift tick/pid/TSC, come AT_RANDOM), dichiarato in SECURITY.md |
 | altro | — | NON IMPLEMENTATA | `-ENOSYS` (provato con 999) |
 
 Path relativi/cwd/dirfd TushiFS; niente `/proc`, `/dev`, symlink. Socket

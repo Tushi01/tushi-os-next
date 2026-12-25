@@ -84,8 +84,8 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 | 202 | futex | IMPLEMENTATA+TESTATA | WAIT/WAKE(+BITSET) privati (proc,addr), timeout, EINTR; REQUEUE/PI ENOSYS | EAGAIN ETIMEDOUT EFAULT ENOSYS | musl-pthread/linux-posix |
 | 217 | getdents64 | IMPLEMENTATA+TESTATA | max 64 entry/dir dichiarato | EBADF ENOTDIR EINVAL | linux-posix |
 | 218 | set_tid_address | IMPLEMENTATA+TESTATA | ritorna tid, clear on exit |  | linux-m12 |
-| 228 | clock_gettime | IMPLEMENTATA+TESTATA | REALTIME RTC, MONOTONIC/RAW/COARSE tick, PROCESS/THREAD CPU-time da accounting PIT | EINVAL EFAULT | musl-time-signal/linux-posix |
-| 230 | clock_nanosleep | IMPLEMENTATA+TESTATA | relativo + TIMER_ABSTIME (mono/realtime), EINTR | EINVAL EFAULT EINTR | musl-time-signal |
+| 228 | clock_gettime | IMPLEMENTATA+TESTATA | REALTIME RTC, REALTIME_COARSE RTC 1 s, MONOTONIC/RAW/COARSE/BOOTTIME tick (niente suspend), PROCESS/THREAD CPU-time | EINVAL EFAULT | musl-time-signal/musl-review |
+| 230 | clock_nanosleep | IMPLEMENTATA+TESTATA | relativo + TIMER_ABSTIME (realtime/mono/raw/coarse/boottime), overflow saturato, EINTR | EINVAL EFAULT EINTR | musl-time-signal/musl-review |
 | 231 | exit_group | IMPLEMENTATA+TESTATA | tutti i thread |  | linux-posix |
 | 234 | tgkill | IMPLEMENTATA+TESTATA | verifica tgid | ESRCH EPERM | musl raise/pthread |
 | 247 | waitid | IMPLEMENTATA+TESTATA | P_ALL/P_PID WEXITED|WNOHANG siginfo con si_uid del figlio; EFAULT non perde lo stato; WSTOPPED EINVAL, P_PGID ENOSYS | ECHILD EINVAL EINTR EFAULT | linux-m12 |
@@ -116,13 +116,13 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 | 280/348 | utimensat/futimens | NON IMPLEMENTATA ENOSYS | TushiFS senza timestamp | ENOSYS | - |
 | 439 | faccessat2 | IMPLEMENTATA+TESTATA | come faccessat | EACCES ENOENT EINVAL | linux-m12 |
 | 36/38 | getitimer/setitimer | IMPLEMENTATA+TESTATA | solo ITIMER_REAL; VIRTUAL/PROF EINVAL dichiarato | EINVAL EFAULT | musl-time-signal |
-| 37 | alarm | IMPLEMENTATA+TESTATA | secondi, ritorna precedente | - | musl-time-signal |
+| 37 | alarm | IMPLEMENTATA+TESTATA | ITIMER_REAL per-processo, ritorna precedente ceil, disarmato execve/fork | - | musl-review |
 | 96 | gettimeofday | IMPLEMENTATA+TESTATA | realtime RTC+tick, tz UTC dichiarato | EFAULT | musl-time-signal |
 | 97/160 | getrlimit/setrlimit | IMPLEMENTATA+TESTATA | come prlimit64 | EINVAL EPERM EFAULT | musl-syscall |
-| 203/204 | sched_set/getaffinity | IMPLEMENTATA+TESTATA | solo CPU 0 (scheduler SMP parziale dichiarato); mask senza CPU0 EINVAL | EINVAL ESRCH EFAULT | musl-syscall |
-| 229 | clock_getres | IMPLEMENTATA+TESTATA | risoluzione onesta 10 ms | EINVAL EFAULT | musl-time-signal |
-| 274 | get_robust_list | IMPLEMENTATA+TESTATA | head/len memorizzati; altri task ESRCH dichiarato | ESRCH EFAULT | musl-syscall |
-| 309 | getcpu | IMPLEMENTATA+TESTATA | CPU 0 node 0 dichiarato | EFAULT | musl-syscall |
+| 203/204 | sched_set/getaffinity | IMPLEMENTATA+TESTATA | solo CPU 0 (SMP parziale dichiarato); mask != CPU0 esatta o size<8 EINVAL, get azzera fino a 128 byte | EINVAL ESRCH EFAULT | musl-syscall/musl-review |
+| 229 | clock_getres | IMPLEMENTATA+TESTATA | tick/CPU 10 ms, realtime 1 s onesti | EINVAL EFAULT | musl-time-signal/musl-review |
+| 274 | get_robust_list | IMPLEMENTATA+TESTATA | head/len reali anche altro task stesso uid; uid diverso EPERM, inesistente ESRCH; azzerata a execve | ESRCH EPERM EFAULT | musl-syscall/musl-review |
+| 309 | getcpu | IMPLEMENTATA+TESTATA | CPU 0 node 0 dichiarato; tcache non-NULL EINVAL | EFAULT EINVAL | musl-syscall/musl-review |
 | 324 | membarrier | IMPLEMENTATA+TESTATA | QUERY ritorna 0 (nessun comando expedited supportato, onesto); resto EINVAL | EINVAL | musl-syscall |
 | 334 | rseq | NON IMPLEMENTATA ENOSYS | musl non lo usa, glibc fallback | ENOSYS | musl-syscall |
 | 435 | clone3 | NON IMPLEMENTATA ENOSYS | caller fallback a clone | ENOSYS | musl-syscall |

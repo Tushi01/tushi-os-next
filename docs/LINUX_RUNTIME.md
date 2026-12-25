@@ -20,8 +20,10 @@ vuoti/`.`/`..`, max 63 byte: `elf64_interp_path_ok`, host test),
 esistenza (mancante = ENOENT), permesso exec per uid/gid con
 ancestors (non eseguibile = EACCES), interp ET_DYN ben formato
 senza PT_INTERP proprio e senza nota Tushi (malformato =
-ENOEXEC), range interp senza collisione con main image e
-finestra brk. Negativi provati in self-test M6: foreign
+ENOEXEC), range interp senza collisione (a granularita' di pagina) con
+main image e finestra brk, e re-stat dopo il caricamento in
+scratch come il main (inode/size/permessi/ancestors: niente
+TOCTOU). Negativi provati in self-test M6: foreign
 (ld-linux assente) ENOENT, malformed ENOEXEC, non-exec EACCES,
 relativo ENOEXEC, interp ET_EXEC ENOEXEC, interp con PT_INTERP
 ENOEXEC. L'interp gira con uid/gid del chiamante e caps azzerate
@@ -36,7 +38,10 @@ stack 8 pagine (32 KiB) con guard implicita. Auxv: AT_PHDR/
 PHENT/PHNUM/PAGESZ/ENTRY/UID/EUID/GID/EGID/RANDOM/BASE/EXECFN/
 FLAGS=0/HWCAP (CPUID leaf1 EDX vero)/CLKTCK=100/SECURE=0/NULL.
 Per le app dinamiche AT_PHDR/AT_ENTRY sono del programma
-principale, AT_BASE e' la base reale dell'interp. Env di
+principale, AT_BASE e' il load bias dell'interp (0x30000000,
+anche con load_min != 0: fixture interp-loadmin exit 47).
+AT_RANDOM e' xorshift da tick/pid: non crittografico,
+dichiarato (SECURITY.md). Env di
 default allo spawn kernel: PATH/TERM/HOME/USER fissi; execve usa
 argv/envp del chiamante (max 32+32).
 
@@ -49,7 +54,12 @@ failure rumoroso con istruzioni, mai skip). Nessun blob musl
 nel repo: `ld-musl-x86_64.so.1` e `libc.so` (stessi byte, l'interp
 E' libc; DT_NEEDED delle app dinamiche e' `libc.so`) sono
 copiati dalla toolchain in `build/` e nell'immagine disco in
-`/lib` a build time. Licenza MIT: `docs/THIRD-PARTY.md`.
+`/lib` a build time (prerequisiti Makefile sui file toolchain:
+un upgrade musl-tools ricostruisce e rinfresca le copie;
+`make musl-verify`, prerequisito dell'immagine disco, verifica
+ELF64/x86-64, PT_INTERP atteso di ogni binario dinamico e copie
+byte-identiche alla toolchain). Licenza MIT completa:
+`docs/THIRD-PARTY.md`, spedita da `make release`.
 App nominate e risultati: `docs/LINUX_APPLICATION_MATRIX.md`.
 Provati: statiche (stdio/fileio/malloc stress/time/segnali/
 fork+execve+pipe+posix_spawn/pthread mutex+condvar+TLS+fd
@@ -64,14 +74,21 @@ MAP_FIXED/MAP_FIXED_NOREPLACE in arena mmap e finestra brk
 davvero condivisa in process_t, CLONE_SYSVSEM/DETACHED,
 clone shape posix_spawn (CLONE_VM|VFORK = fork eager dichiarato),
 madvise MADV_FREE, gettimeofday, clock_getres, clock CPU-time,
-clock_nanosleep TIMER_ABSTIME, alarm/setitimer ITIMER_REAL,
-sched_get/setaffinity (solo CPU 0, scheduler SMP parziale
-dichiarato), get_robust_list, getcpu, membarrier QUERY=0 onesto
+clock_nanosleep TIMER_ABSTIME (overflow saturato, mai wrap),
+clock COARSE/BOOTTIME (stesso tick clock, niente suspend),
+alarm/setitimer/getitimer ITIMER_REAL per-processo (disarmato
+a execve/fork), sched_get/setaffinity (solo CPU 0, mask con
+altre CPU EINVAL), get_robust_list anche di altro task stesso
+uid, getcpu (tcache non-NULL EINVAL), membarrier QUERY=0 onesto
 (nessun comando expedited), rseq/clone3 ENOSYS espliciti
 (fallback dei caller), prlimit64/getrlimit/setrlimit veri
-(NOFILE enforcement con EMFILE, AS per-mmap, STACK
+(NOFILE con EMFILE e dup2/dup3/F_DUPFD oltre limite
+EBADF/EINVAL, AS per-mmap e su mremap-grow/brk, STACK
 memorizzato/riportato ma stack main fisso dichiarato).
-Log ENOSYS rate-limited (nr+pid) per discovery.
+Log ENOSYS/mmap-fail/clone-fail rate-limited per discovery.
+Tabella fd condivisa serializzata da mutex per-processo
+(ordine fd_mutex -> g_fs_mutex) con pin refcount su ogni
+operazione: regressione musl-review (churn+fork+leak).
 
 ## ld-tushi vs ld-musl
 

@@ -63,22 +63,29 @@ App nominate: `docs/LINUX_APPLICATION_MATRIX.md`.
 
 ## Fatto in M13 (provato da app musl nominate in boot test)
 
-- **musl vera statica e dinamica**: 7 app statiche (exit 31-37),
-  4 dinamiche via ld-musl reale (41-44) + static-PIE (45),
+- **musl vera statica e dinamica**: 8 app statiche (exit 31-38,
+  musl-review = regressioni review M13), 4 dinamiche via
+  ld-musl reale (41-44) + static-PIE (45) + interp load_min
+  != 0 (47, AT_BASE=bias),
   libreria propria DT_NEEDED/RUNPATH, dlopen/dlsym/dlclose,
   TLS exe+.so, ctor/dtor. Matrice: LINUX_APPLICATION_MATRIX.md.
 - **PT_INTERP generalizzato**: path VFS validato, ENOENT/EACCES/
   ENOEXEC negativi provati (6 fixture), auxv completa
   (AT_BASE/PHDR/ENTRY/SECURE/HWCAP/CLKTCK/FLAGS/RANDOM).
-- **Kernel per musl**: MAP_FIXED/NOREPLACE (arena+brk),
-  CLONE_FILES fd table condivisa vera, clone posix_spawn,
-  madvise MADV_FREE, prlimit set vero con EMFILE, affinity
-  CPU0, robust list, gettimeofday/clock_getres/CPU-time,
-  clock_nanosleep ABSTIME, alarm/setitimer, membarrier QUERY=0,
-  rseq/clone3 ENOSYS espliciti, log ENOSYS rate-limited.
+- **Kernel per musl**: MAP_FIXED/NOREPLACE (arena+brk, fixed
+  alto non avvelena plain mmap), CLONE_FILES fd table
+  condivisa serializzata (mutex per-processo + pin refcount),
+  clone posix_spawn con SETTID pre-validato, madvise MADV_FREE,
+  prlimit set vero (NOFILE su dup/F_DUPFD, AS su mremap/brk),
+  affinity CPU0 con mask validata, robust list (altro task
+  stesso uid, azzerata a execve), gettimeofday/clock_getres/
+  CPU-time/COARSE/BOOTTIME, clock_nanosleep ABSTIME saturato,
+  alarm/getitimer/setitimer per-processo, membarrier QUERY=0,
+  rseq/clone3 ENOSYS espliciti, log rate-limited.
 - Toolchain musl-tools in CI e locale; nessun blob musl nel
-  repo (copia da toolchain a build time, MIT in THIRD-PARTY.md).
-  Baseline host 963, boot 162.
+  repo (copia da toolchain a build time con prerequisiti
+  anti-stale + `make musl-verify`, MIT completa in
+  THIRD-PARTY.md e in release). Baseline host 969, boot 162.
 
 ## Limiti dichiarati (non fake)
 
@@ -88,7 +95,8 @@ Linux ENOSYS; niente
 (kill pid<=0 ENOSYS, waitid P_PGID ENOSYS, WSTOPPED EINVAL),
 SA_RESTART (EINTR), COW (fork eager), MAP_SHARED, timestamp
 (utimensat ENOSYS), gruppi supplementari, euid separato,
-getrandom non crittografico, fd max 32, path max 127, execve
+getrandom/AT_RANDOM non crittografici (SECURITY.md), fd max
+32, path max 127, execve
 argv/envp max 32+32 stringhe / 8 KiB totali, ioctl termios
 TCGETS = ENOTTY (isatty falso sulla seriale), fd aperto su file
 unlinkato o su destinazione sostituita da rename: identity

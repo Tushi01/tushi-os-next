@@ -27,6 +27,7 @@ LINUX_RUNTIME.md).
 | musl-proc | fork+waitpid, fork+execve musl-hello, pipe+dup2, posix_spawn, execve ENOENT | MUSL-PROC-OK | 35 |
 | musl-pthread | 4 thread mutex contatore esatto 40000, condvar, __thread, join, fd aperto in thread letto da main (CLONE_FILES) | MUSL-PTHREAD-OK | 36 |
 | musl-syscall | sched_getaffinity CPU0, membarrier QUERY/EINVAL, rseq/clone3 ENOSYS, robust list set/get+EINVAL, MAP_FIXED/NOREPLACE EEXIST, MAP_SHARED ENOSYS, MADV_FREE, prlimit NOFILE+EMFILE+EINVAL/EPERM, getcpu | MUSL-SYSCALL-OK | 37 |
+| musl-review | regressioni review M13: churn fd 4 thread (slot unici, contenuto esatto) + fork durante churn + leak round tabella piena x2, dup refcount, O_NOCTTY, NOFILE dup2/dup3 EBADF + F_DUPFD EINVAL, AS mremap/brk, MAP_FIXED alto + plain mmap, readv/writev esatti, getcpu tcache EINVAL, affinity mask/size EINVAL, clock COARSE/BOOTTIME, getitimer/alarm valori veri + tv negativo EINVAL, nanosleep overflow EINTR, itimer fork disarmato + alarm/robust non sopravvivono execve, get_robust_list altro task, clone SETTID bad ptr EFAULT senza figlio | MUSL-REVIEW-OK (+MUSL-REVIEW-EXEC-OK) | 38 |
 
 ## App musl dinamiche (M13, ld-musl reale in /lib)
 
@@ -37,6 +38,7 @@ LINUX_RUNTIME.md).
 | musl-dlopen | dlopen/dlsym/dlclose /lib/libmusltest.so, dlopen mancante NULL+dlerror | MUSL-DLOPEN-OK | 43 |
 | musl-dyn-tls | __thread in exe e .so, main+thread valori distinti | MUSL-DYN-TLS-OK | 44 |
 | musl-static-pie | musl -static-pie, PT_DYNAMIC senza interp, self-reloc | MUSL-STATIC-PIE-OK | 45 |
+| musl-dyn-loadmin | PT_INTERP /lib/interp-loadmin.so.1 (fixture nostdlib, PT_LOAD da vaddr 0x20000): AT_BASE == load bias 0x30000000 | INTERP-LOADMIN-OK | 47 |
 
 ## Negativi PT_INTERP (M13, spawn deve fallire)
 
