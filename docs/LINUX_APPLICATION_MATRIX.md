@@ -51,6 +51,36 @@ LINUX_RUNTIME.md).
 | musl-badinterp-etexec | /bin/musl-hello (ET_EXEC) | ENOEXEC |
 | musl-badinterp-selfinterp | /bin/musl-dyn-hello (ha PT_INTERP) | ENOEXEC |
 
+## App terze grandi musl statiche (swarm track E)
+
+Sorgenti ufficiali pinnate + checksum, fetch riproducibile
+`tests/linux-compat/apps/fetch.sh` in `build/apps-src/`
+(niente sorgenti committati; download bloccato = build
+fallisce rumorosamente, cache verificata = niente rete;
+fallback dichiarato non automatico: `apt-get source` con
+re-pin). Toolchain: musl-gcc (musl-tools 1.2.4) `-O2 -s
+-static`. Licenze/provenienza: THIRD-PARTY.md.
+
+| App | Versione/licenza | Prova | Exit |
+|---|---|---|---|
+| lua (`/bin/lua`, 350128 B) | Lua 5.4.8, MIT, `-DLUA_USE_POSIX` (no readline, no dlopen) | interprete vero esegue `/usr/share/lua/selftest.lua`: string (format/match/gsub/rep), table sort/concat/pack, math/libm, closure/metatable/coroutine/pcall, utf8, io su TushiFS (write/seek/read/lines/remove), os getenv/time/date/clock; LUA-APP-OK | 51 |
+| sqlite3 CLI (`/bin/sqlite3`, 1419024 B) | SQLite 3.50.4, public domain, amalgamation + shell.c, THREADSAFE=1, OMIT_LOAD_EXTENSION, ENABLE_MATH_FUNCTIONS | `--version` stampa 3.50.4 (CLI interattiva/SQL da stdin NOT TESTED: spawn kernel passa un solo arg) | 0 |
+| sqlite-test (`/bin/sqlite-test`, 1083184 B) | SQLite 3.50.4 amalgamation + harness nostro | DB su TushiFS `$HOME/sqlite-selftest.db`: CREATE/INSERT 100 righe in transazione/bind, SELECT aggregati esatti, integrity_check=ok, lock esclusivo vs contender forkato = SQLITE_BUSY (fcntl F_SETLK veri), close/reopen; boot successivi stesso disco: SQLITE-PERSIST-OK (conteggi verificati, boot incrementato); SQLITE-APP-OK | 52 |
+
+Fix syscall guidato: fcntl F_GETLK/F_SETLK/F_SETLKW erano
+ENOSYS e SQLite non apriva nessun DB; ora lock POSIX
+byte-range veri in `kernel/syscall.c` (semplificazioni
+dichiarate: reap lazy a owner morto invece di release a
+close, niente split di range, niente deadlock detection,
+alias su inode riusato). Limitazioni app: Lua
+`package.loadlib`/C modules assenti (no dlopen statico),
+`os.execute`/`io.popen` NOT TESTED (shell nativa non
+POSIX); SQLite WAL NOT TESTED (richiede mmap SHARED/shm,
+journal DELETE+synchronous FULL provati), estensioni
+loadable omesse a compile-time. Python: NOT TESTED, non
+tentato (stretch condizionato a chiusura rapida; il lavoro
+lock fcntl lo ha escluso).
+
 Limitazioni per app: vedi limiti dichiarati in
 LINUX_RUNTIME.md (MAP_SHARED, robust owner-death, /proc,
 socket, glibc NOT TESTED). Superficie syscall esercitata:

@@ -40,6 +40,40 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
+## Lua 5.4.8 (test application, build-time fetch)
+
+- What: the real Lua interpreter (`/bin/lua` in the disk
+  image), built musl-static from the official tarball
+  `https://www.lua.org/ftp/lua-5.4.8.tar.gz`, sha256
+  `4f18ddae154e793e46eeab727c59ef1c0c0c2b744e7b94219710d76f530629ae`
+  (official lua-l release announcement), fetched and
+  verified by `tests/linux-compat/apps/fetch.sh` into
+  `build/apps-src/`. No Lua source or binary is committed.
+- License: MIT (Lua.org / PUC-Rio). The Lua license is the
+  MIT text above with copyright
+  `Copyright (C) 1994-2025 Lua.org, PUC-Rio`; the full
+  text ships in the fetched tarball (`doc/readme.html`)
+  and this notice covers the binary in the disk image.
+
+## SQLite 3.50.4 (test applications, build-time fetch)
+
+- What: the real SQLite CLI (`/bin/sqlite3`) and an
+  amalgamation test harness (`/bin/sqlite-test`), built
+  musl-static from the official amalgamation
+  `https://www.sqlite.org/2025/sqlite-amalgamation-3500400.zip`,
+  zip sha256
+  `1d3049dd0f830a025a53105fc79fd2ab9431aea99e137809d064d8ee8356b032`,
+  `sqlite3.c` sha3-256
+  `9145255e83da6529e70121ee4d7a4c88fe83ca4511da0c9ed13d10842df36782`
+  (official release log), fetched and verified by
+  `tests/linux-compat/apps/fetch.sh` into
+  `build/apps-src/`. No SQLite source or binary is
+  committed; the test harness
+  `tests/linux-compat/apps/sqlite_test.c` is ours.
+- License: SQLite is in the public domain ("The author
+  disclaims copyright to this source code"); no notice is
+  required, this entry records provenance anyway.
+
 Everything else in the tree (kernel, bootloader, ld-tushi,
 libtushilinux, drivers, apps) is original code under the
 repository LICENSE (GPL-3.0).
