@@ -40,6 +40,8 @@ Vedi `BUILDING.md` e `TESTING.md`.
 
 ## Licenza
 
-Codice originale del progetto; nessuna dipendenza terza incorporata in
-M0/M1 (header UEFI e font bitmap scritti da noi). Licenza da definire
-prima di qualsiasi pubblicazione.
+Tushi OS NEXT e' software libero: puoi ridistribuirlo e/o modificarlo
+secondo i termini della GNU General Public License versione 3, come
+pubblicata dalla Free Software Foundation. Vedi `LICENSE` per il testo
+completo. Codice originale del progetto; nessuna dipendenza terza
+incorporata (header UEFI, font e driver scritti da noi).
