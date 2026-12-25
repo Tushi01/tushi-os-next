@@ -1,12 +1,14 @@
-/* VFS layer (M4): path resolution + per-process fd table over
+/* VFS layer (M4/M5): path resolution + per-process fd table over
  * TushiFS. Syscall-facing functions take user pointers and return
- * negative TUSHI_E* errors. In M3 these return -TUSHI_ENOSYS;
- * M4 wires them to the real filesystem. */
+ * negative TUSHI_E* errors. Permission bits enforced: owner uid
+ * in the inode, uid 0 bypasses, owner/other bits, execute on
+ * every ancestor directory. */
 #ifndef TUSHI_FS_VFS_H
 #define TUSHI_FS_VFS_H
 
 #include <stdint.h>
 #include "sched.h"
+#include "tushi/syscall.h" /* tushi_stat_t */
 
 int64_t vfs_open(task_t *t, uint64_t user_path, uint64_t flags);
 int64_t vfs_read(task_t *t, int fd, uint64_t user_buf, uint64_t len);
@@ -16,6 +18,21 @@ int64_t vfs_seek(task_t *t, int fd, int64_t offset, int whence);
 int64_t vfs_stat(task_t *t, uint64_t user_path, uint64_t user_buf);
 int64_t vfs_listdir(task_t *t, uint64_t user_path, uint64_t user_buf,
                     uint64_t len);
+int64_t vfs_chmod(task_t *t, uint64_t user_path, uint64_t perms);
+int64_t vfs_mkdir(task_t *t, uint64_t user_path);
+int64_t vfs_unlink(task_t *t, uint64_t user_path);
+
+/* Kernel-internal helpers (exec loader, self-tests). Paths are
+ * kernel strings; no permission check (caller enforces). */
+int vfs_stat_kernel(const char *path, tushi_stat_t *out);
+/* Read a whole file into a kernel buffer. Returns size >= 0 or
+ * negative TUSHI_E*; -TUSHI_ENOMEM when the file exceeds cap. */
+int64_t vfs_read_file_kernel(const char *path, void *buf, uint64_t cap);
+int vfs_chmod_kernel(const char *path, uint32_t perms);
+/* Permission check for exec: 0 when uid may execute perms. */
+int vfs_exec_allowed(int uid, uint32_t perms, uint32_t owner_uid);
+/* Execute permission on every ancestor directory of path. */
+int vfs_ancestors_ok_kernel(const char *path, int uid);
 
 /* Mount the root filesystem from the boot disk (M4). Returns 0 when
  * a filesystem is mounted (formatted first if the disk was blank),

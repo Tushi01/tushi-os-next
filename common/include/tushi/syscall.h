@@ -28,6 +28,16 @@
 #define TUSHI_SYS_SEEK    10 /* (fd, offset, whence) -> new offset (M4) */
 #define TUSHI_SYS_STAT    11 /* (path, buf) -> 0 (M4) */
 #define TUSHI_SYS_LISTDIR 12 /* (path, buf, len) -> bytes (M4) */
+#define TUSHI_SYS_SPAWN   13 /* (path, argv_blob, blob_len) -> pid (M5) */
+#define TUSHI_SYS_WAIT    14 /* (pid, status_ptr) -> 0 (M5) */
+#define TUSHI_SYS_MMAP    15 /* (len, prot) -> addr, anon (M5) */
+#define TUSHI_SYS_MUNMAP  16 /* (addr, len) -> 0 (M5) */
+#define TUSHI_SYS_TICKS   17 /* () -> PIT ticks since boot (M5) */
+#define TUSHI_SYS_CHMOD   18 /* (path, perms) -> 0 (M5) */
+#define TUSHI_SYS_MKDIR   19 /* (path) -> 0 (M5) */
+#define TUSHI_SYS_UNLINK  20 /* (path) -> 0 (M5) */
+#define TUSHI_SYS_GETUID  21 /* () -> uid (M5) */
+#define TUSHI_SYS_SETUID  22 /* (uid) -> 0, root only (M5) */
 
 #define TUSHI_EINVAL 1
 #define TUSHI_EFAULT 2
@@ -43,6 +53,10 @@
 #define TUSHI_ENOMEM 12
 #define TUSHI_ENOTEMPTY 13
 #define TUSHI_EROFS  14
+#define TUSHI_EACCES 15
+#define TUSHI_ENOEXEC 16
+#define TUSHI_EPERM  17
+#define TUSHI_ENOTTY 18
 
 #define TUSHI_IPC_DATA_MAX 56
 #define TUSHI_IPC_MSG_SIZE 64
@@ -55,6 +69,23 @@ typedef struct {
 
 #define TUSHI_OPEN_CREATE 1
 #define TUSHI_OPEN_TRUNC  2
+/* Access mode (M5): default (neither bit) is read+write for M4
+ * compatibility; WRITE_ONLY needs only the write permission bit,
+ * READ_ONLY only the read bit. Both bits together is EINVAL. */
+#define TUSHI_OPEN_WRITE_ONLY 4
+#define TUSHI_OPEN_READ_ONLY  8
+
+/* mmap protection bits (M5). W+X together is refused (W^X). */
+#define TUSHI_PROT_READ  1
+#define TUSHI_PROT_WRITE 2
+#define TUSHI_PROT_EXEC  4
+
+/* Spawn argv blob (M5): NUL-separated strings, argv[0] first,
+ * terminated by an empty string. Bounded so the kernel copies it
+ * into a fixed buffer. Environment is inherited as a fixed minimal
+ * set by the kernel in M5 (PATH=/bin, TERM=serial, HOME=/). */
+#define TUSHI_SPAWN_BLOB_MAX 512
+#define TUSHI_SPAWN_ARGC_MAX 8
 #define TUSHI_SEEK_SET 0
 #define TUSHI_SEEK_CUR 1
 #define TUSHI_SEEK_END 2
@@ -64,6 +95,8 @@ typedef struct {
     uint64_t inode;
     uint32_t is_dir;
     uint32_t perms;
+    uint32_t owner_uid;
+    uint32_t reserved;
 } tushi_stat_t;
 
 #define TUSHI_USER_LIMIT 0x0000800000000000ULL

@@ -128,7 +128,9 @@ typedef struct {
     uint32_t direct[TUSHIFS_DIRECT];
     uint32_t indirect;
     uint32_t checksum;
-    uint8_t reserved[56];
+    uint32_t owner_uid;  /* was reserved: old images read as root */
+    uint32_t generation; /* was reserved: bumped on unlink */
+    uint8_t reserved[48];
 } inode_t;
 _Static_assert(sizeof(inode_t) == 128, "inode_t size");
 _Static_assert(offsetof(inode_t, checksum) == 68, "inode_t checksum offset");
@@ -1130,10 +1132,30 @@ int tushifs_stat(tushifs_t *fs, const char *path, tushifs_stat_t *out)
     out->is_dir = (uint8_t)(in.type == INODE_DIR);
     out->size = in.size;
     out->perms = in.perms;
+    out->owner_uid = in.owner_uid;
+    out->generation = in.generation;
     return 0;
 }
 
-int tushifs_create(tushifs_t *fs, const char *path, int is_dir)
+int tushifs_chmod(tushifs_t *fs, const char *path, uint16_t perms)
+{
+    uint32_t ino;
+    inode_t in;
+    int rc = check_mounted(fs);
+    if (rc)
+        return rc;
+    rc = resolve(fs, path, &ino, &in);
+    if (rc)
+        return rc;
+    in.perms = (uint16_t)(perms & 0777u);
+    rc = inode_write(fs, ino, &in); /* rewrites checksum */
+    if (rc)
+        return rc;
+    return finish_mutation(fs);
+}
+
+int tushifs_create_owner(tushifs_t *fs, const char *path, int is_dir,
+                         uint32_t owner_uid)
 {
     uint32_t parent_ino, child_ino, existing;
     inode_t parent, child;
@@ -1154,9 +1176,17 @@ int tushifs_create(tushifs_t *fs, const char *path, int is_dir)
     rc = inode_alloc(fs, &child_ino);
     if (rc)
         return rc;
-    mem_set(&child, 0, sizeof(child));
+    {
+        inode_t old;
+        rc = inode_read(fs, child_ino, &old);
+        if (rc)
+            return rc;
+        mem_set(&child, 0, sizeof(child));
+        child.generation = old.generation; /* survives reuse */
+    }
     child.type = is_dir ? INODE_DIR : INODE_FILE;
     child.perms = is_dir ? 0755 : 0644;
+    child.owner_uid = owner_uid;
     /* Inode on disk before the dirent that names it. */
     rc = inode_write(fs, child_ino, &child);
     if (rc)
@@ -1170,6 +1200,11 @@ int tushifs_create(tushifs_t *fs, const char *path, int is_dir)
         return rc;
     }
     return finish_mutation(fs);
+}
+
+int tushifs_create(tushifs_t *fs, const char *path, int is_dir)
+{
+    return tushifs_create_owner(fs, path, is_dir, 0);
 }
 
 int tushifs_unlink(tushifs_t *fs, const char *path)
@@ -1215,6 +1250,7 @@ int tushifs_unlink(tushifs_t *fs, const char *path)
     if (rc)
         return rc;
     mem_set(&zero, 0, sizeof(zero));
+    zero.generation = target.generation + 1; /* fd identity */
     rc = inode_write(fs, target_ino, &zero);
     if (rc)
         return rc;

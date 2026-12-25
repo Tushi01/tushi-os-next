@@ -27,3 +27,53 @@ void serial_puts(const char *s)
         serial_putc(*s++);
     }
 }
+
+/* ---------------- receive ring (M5) ----------------
+ * Single producer (IRQ4) / single consumer (stdin reader). Indices
+ * are monotonic; the byte count is head-tail. Overflow drops the
+ * newest byte and counts it: a flooded console must never corrupt
+ * the ring or block the IRQ. */
+#define RX_RING_SIZE 1024u
+static volatile uint8_t g_rx_ring[RX_RING_SIZE];
+static volatile uint32_t g_rx_head; /* written by IRQ */
+static volatile uint32_t g_rx_tail; /* written by reader */
+static volatile uint32_t g_rx_dropped;
+
+void serial_rx_enable(void)
+{
+    hal_outb(COM1 + 2, 0xC7); /* FIFO on, clear RX/TX, 14-byte trig */
+    hal_outb(COM1 + 4, 0x0B); /* DTR + RTS + OUT2 (IRQ gate) */
+    hal_outb(COM1 + 1, 0x01); /* RX-data-available interrupt */
+    (void)hal_inb(COM1);      /* drain any stale byte */
+}
+
+void serial_irq_handler(void *regs)
+{
+    (void)regs;
+    /* Drain while data-ready. Reading IIR/LSR clears the source;
+     * the dispatcher sends PIC EOI after we return. */
+    for (int budget = 256; budget > 0 && (hal_inb(COM1 + 5) & 0x01);
+         budget--) { /* bounded: RX flood cannot livelock IRQ */
+        uint8_t c = hal_inb(COM1);
+        if (g_rx_head - g_rx_tail >= RX_RING_SIZE) {
+            g_rx_dropped++;
+            continue;
+        }
+        g_rx_ring[g_rx_head % RX_RING_SIZE] = c;
+        g_rx_head++;
+    }
+}
+
+int serial_rx_available(void)
+{
+    return (int)(g_rx_head - g_rx_tail);
+}
+
+int serial_rx_getc(void)
+{
+    if (g_rx_head == g_rx_tail)
+        return -1;
+    uint8_t c = g_rx_ring[g_rx_tail % RX_RING_SIZE];
+    g_rx_tail++;
+    return c;
+}

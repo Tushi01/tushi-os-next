@@ -1,4 +1,4 @@
-# Tushi OS NEXT — build system (Milestone 4).
+# Tushi OS NEXT — build system (Milestones 5-6).
 # One command: `make` builds bootloader + kernel + ESP image.
 # `make test` runs host unit tests + QEMU boot tests (see TESTING.md).
 # `make run` boots the ESP image in QEMU with OVMF, serial on stdio.
@@ -23,14 +23,15 @@ BOOT_CFLAGS := -target x86_64-pc-win32-coff -ffreestanding -fno-builtin -fno-sta
                -fshort-wchar -mno-red-zone $(WARN) $(COMMON_INC) -O2
 # Kernel: freestanding ELF64, higher-half (mcmodel=kernel), no red zone,
 # no SSE (kernel must not rely on it).
-KERN_INC := $(COMMON_INC) -Ikernel -Iarch/x86_64 -Imm -Idrivers -Ifs -Iuser -I$(BUILD)/generated
+KERN_INC := $(COMMON_INC) -Ikernel -Iarch/x86_64 -Imm -Idrivers -Ifs -Iexec -Iuser -I$(BUILD)/generated
 KERN_CFLAGS := -target x86_64-unknown-elf -ffreestanding -fno-builtin -fno-stack-protector \
                -fno-pic -mcmodel=kernel -mno-red-zone -mno-mmx -mno-sse -mno-sse2 \
                $(WARN) $(KERN_INC) -O2
 
 KERN_SRCS := kernel/main.c kernel/log.c kernel/sched.c \
              kernel/process.c kernel/syscall.c kernel/m3_test.c \
-             kernel/m4_test.c \
+             kernel/m4_test.c kernel/m5_test.c kernel/m6_test.c \
+             exec/elf64.c exec/pe32.c \
              drivers/serial.c drivers/pci.c drivers/virtio_blk.c \
              fs/vfs.c fs/tushifs.c \
              arch/x86_64/gdt.c arch/x86_64/idt.c arch/x86_64/pic.c \
@@ -39,14 +40,14 @@ KERN_ASM  := kernel/entry.S arch/x86_64/isr.S arch/x86_64/switch.S
 KERN_OBJS := $(patsubst %.c,$(BUILD)/%.o,$(KERN_SRCS)) \
              $(patsubst %.S,$(BUILD)/%.o,$(KERN_ASM))
 KERN_HDRS := $(wildcard kernel/*.h arch/x86_64/*.h mm/*.h drivers/*.h \
-                        fs/*.h user/*.h common/include/tushi/*.h)
+                        fs/*.h exec/*.h user/*.h common/include/tushi/*.h)
 
 # Induced-fault kernel variants for the boot test (FAULT_MODE in main.c).
 FAULTS := pf-unmapped pf-ro pf-nx div0 pf-guard pf-identity
 FAULT_ELFS := $(foreach f,$(FAULTS),$(BUILD)/kernel-fault-$(f).elf)
 
 .PHONY: all run test test-host test-boot clean
-all: $(ESP)
+all: $(ESP) $(BUILD)/disk.img $(BUILD)/disk-m5.img
 
 $(BUILD):
 	mkdir -p $(BUILD)/esp/EFI/BOOT
@@ -99,6 +100,110 @@ $(BUILD)/generated/testprog_elf.h: $(BUILD)/user/testprog.elf tools/embed.py
 $(BUILD)/kernel/m3_test.o: $(BUILD)/generated/testprog_elf.h
 $(BUILD)/kernel/m4_test.o: $(BUILD)/generated/testprog_elf.h
 
+
+# --- Native SDK programs (M5): crt0 + libtushi, Tushi PT_NOTE ---
+SDK_CFLAGS := -target x86_64-unknown-elf -ffreestanding -fno-builtin \
+              -fno-stack-protector -fno-pic -mcmodel=small -mno-red-zone \
+              -mno-mmx -mno-sse -mno-sse2 $(WARN) $(COMMON_INC) -Isdk/include -O2
+$(BUILD)/sdk/crt0.o: sdk/crt0.S | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CLANG) -target x86_64-unknown-elf -c $< -o $@
+$(BUILD)/sdk/libtushi.o: sdk/libtushi.c sdk/include/tushi.h | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CLANG) $(SDK_CFLAGS) -c $< -o $@
+define NATIVE_APP
+$(BUILD)/apps/$(1).o: apps/$(1).c sdk/include/tushi.h | $(BUILD)
+	mkdir -p $$(dir $$@)
+	$$(CLANG) $$(SDK_CFLAGS) -c $$< -o $$@
+$(BUILD)/apps/$(1): $(BUILD)/apps/$(1).o $(BUILD)/sdk/crt0.o \
+    $(BUILD)/sdk/libtushi.o sdk/user.ld
+	$$(LLD) -T sdk/user.ld -o $$@ $(BUILD)/sdk/crt0.o \
+	    $(BUILD)/apps/$(1).o $(BUILD)/sdk/libtushi.o
+endef
+$(eval $(call NATIVE_APP,hello))
+$(eval $(call NATIVE_APP,sh))
+$(eval $(call NATIVE_APP,permtest))
+NATIVE_APPS := $(BUILD)/apps/hello $(BUILD)/apps/sh $(BUILD)/apps/permtest
+
+# --- Linux compat app (M6): static, nostdlib, raw syscalls ---
+$(BUILD)/compat/linux-hello: tests/compat/linux/linux_hello.c \
+    tests/compat/linux/linux_sys.h tests/compat/linux/linux.ld | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CLANG) -target x86_64-unknown-linux-gnu -ffreestanding \
+	    -fno-builtin -fno-stack-protector -fno-pic -mno-red-zone \
+	    -mno-mmx -mno-sse -mno-sse2 $(WARN) -nostdlib -static -O2 \
+	    -c tests/compat/linux/linux_hello.c -o $(BUILD)/compat/linux_hello.o
+	$(LLD) --build-id=none -z noexecstack \
+	    -T tests/compat/linux/linux.ld -o $@ \
+	    $(BUILD)/compat/linux_hello.o
+
+# --- Windows compat (M6): our kernel32.dll + PE console apps ---
+WIN_CFLAGS := -target x86_64-pc-windows-msvc -ffreestanding \
+              -fno-builtin -fno-stack-protector -mno-sse -mno-mmx \
+              $(WARN) $(COMMON_INC) -Icompat/windows -O2
+$(BUILD)/compat/kernel32.obj: compat/windows/kernel32.c \
+    compat/windows/win32.h | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CLANG) $(WIN_CFLAGS) -c $< -o $@
+$(BUILD)/compat/kernel32.dll: $(BUILD)/compat/kernel32.obj
+	$(LLDLINK) /dll /nodefaultlib /entry:DllEntry \
+	    /base:0x180000000 /implib:$(BUILD)/compat/kernel32.lib \
+	    /out:$@ $<
+$(BUILD)/compat/win_hello.obj: tests/compat/windows/win_hello.c \
+    compat/windows/win32.h | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CLANG) $(WIN_CFLAGS) -c $< -o $@
+$(BUILD)/compat/win-hello.exe: $(BUILD)/compat/win_hello.obj \
+    $(BUILD)/compat/kernel32.dll
+	$(LLDLINK) /entry:_start /subsystem:console /base:0x140000000 \
+	    /nodefaultlib /out:$@ $(BUILD)/compat/win_hello.obj \
+	    $(BUILD)/compat/kernel32.lib
+$(BUILD)/compat/nosuch.lib: | $(BUILD)
+	mkdir -p $(dir $@)
+	printf 'LIBRARY nosuch.dll\nEXPORTS\n    NosuchFunction\n' \
+	    > $(BUILD)/compat/nosuch.def
+	$(LLDLINK) /lib /def:$(BUILD)/compat/nosuch.def /machine:x64 \
+	    /out:$@
+$(BUILD)/compat/win_bad.obj: tests/compat/windows/win_bad.c \
+    compat/windows/win32.h | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CLANG) $(WIN_CFLAGS) -c $< -o $@
+$(BUILD)/compat/win-bad.exe: $(BUILD)/compat/win_bad.obj \
+    $(BUILD)/compat/kernel32.dll $(BUILD)/compat/nosuch.lib
+	$(LLDLINK) /entry:_start /subsystem:console /base:0x140000000 \
+	    /nodefaultlib /out:$@ $(BUILD)/compat/win_bad.obj \
+	    $(BUILD)/compat/nosuch.lib $(BUILD)/compat/kernel32.lib
+
+# Hostile ELF fixture: truncated hello.
+$(BUILD)/compat/bad-elf: $(BUILD)/apps/hello | $(BUILD)
+	head -c 100 $< > $@
+
+# --- TushiFS disk images populated by the host mkimage tool ---
+$(BUILD)/mkimage: tools/mkimage.c fs/tushifs.c fs/tushifs.h | $(BUILD)
+	$(HOST_CC) -std=c11 $(WARN) -I fs -I drivers \
+	    tools/mkimage.c fs/tushifs.c -o $@
+$(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) \
+    $(BUILD)/compat/linux-hello $(BUILD)/compat/win-hello.exe \
+    $(BUILD)/compat/win-bad.exe $(BUILD)/compat/kernel32.dll \
+    $(BUILD)/compat/bad-elf
+	./$(BUILD)/mkimage $@ \
+	    $(BUILD)/apps/hello:/bin/hello \
+	    $(BUILD)/apps/sh:/bin/sh \
+	    $(BUILD)/apps/permtest:/bin/permtest \
+	    $(BUILD)/compat/linux-hello:/bin/linux-hello \
+	    $(BUILD)/compat/win-hello.exe:/bin/win-hello.exe \
+	    $(BUILD)/compat/win-bad.exe:/bin/win-bad.exe \
+	    $(BUILD)/compat/kernel32.dll:/lib/kernel32.dll \
+	    $(BUILD)/compat/bad-elf:/bin/bad-elf
+$(BUILD)/disk-m5.img: $(BUILD)/mkimage $(NATIVE_APPS) \
+    $(BUILD)/compat/win-bad.exe $(BUILD)/compat/bad-elf
+	./$(BUILD)/mkimage $@ \
+	    $(BUILD)/apps/hello:/bin/hello \
+	    $(BUILD)/apps/sh:/bin/sh \
+	    $(BUILD)/apps/permtest:/bin/permtest \
+	    $(BUILD)/compat/win-bad.exe:/bin/win-bad.exe \
+	    $(BUILD)/compat/bad-elf:/bin/bad-elf
+
 $(ESP): $(BUILD)/BOOTX64.EFI $(BUILD)/kernel.elf scripts/make-esp.sh
 	./scripts/make-esp.sh $@ $(BUILD)/BOOTX64.EFI $(BUILD)/kernel.elf
 
@@ -124,8 +229,16 @@ test-host: | $(BUILD)
 	    tests/host/test_tushifs.c fs/tushifs.c \
 	    -o $(BUILD)/host-tests-tushifs
 	./$(BUILD)/host-tests-tushifs
+	$(HOST_CC) -std=c11 $(WARN) -fsanitize=address,undefined \
+	    -Iexec tests/host/test_elf64.c exec/elf64.c \
+	    -o $(BUILD)/host-tests-elf64
+	./$(BUILD)/host-tests-elf64
+	$(HOST_CC) -std=c11 $(WARN) -fsanitize=address,undefined \
+	    -Iexec tests/host/test_pe32.c exec/pe32.c \
+	    -o $(BUILD)/host-tests-pe32
+	./$(BUILD)/host-tests-pe32
 
-test-boot: $(ESP) $(FAULT_ELFS)
+test-boot: $(ESP) $(FAULT_ELFS) $(BUILD)/disk.img $(BUILD)/disk-m5.img
 	$(PYTHON) tests/boot_test.py
 
 clean:

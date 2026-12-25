@@ -336,8 +336,16 @@ void task_trampoline_c(void)
 static void idle_entry(void *arg)
 {
     (void)arg;
-    for (;;)
+    for (;;) {
+        /* Reap orphaned zombies (parent died without wait) so
+         * task slots/frames cannot leak forever (review 2). */
+        for (int i = 0; i < TASK_MAX; i++) {
+            task_t *t = &g_tasks[i];
+            if (t->orphaned && t->state == TASK_ZOMBIE && t->id > 1)
+                task_wait(t->id, NULL);
+        }
         hal_hlt();
+    }
 }
 
 void sched_init(uint64_t init_kstack_top)
@@ -422,6 +430,16 @@ void schedule(void)
     }
     if (next->pml4_phys != old->pml4_phys)
         hal_write_cr3(next->pml4_phys);
+    /* Per-task FS/GS bases (M5/M6): Linux TLS lives in FS, the
+     * Windows TEB in GS. Kernel code never uses FS/GS, and the
+     * SYSCALL entry reaches its per-CPU block RIP-relative, so
+     * carrying the user bases through kernel execution is safe on
+     * this single CPU and avoids swapgs pairing hazards. */
+    /* Unconditional: a task can zero the real base by loading a
+     * selector, so the cached comparison is not trustworthy
+     * (M5/M6 review finding 1). */
+    hal_wrmsr(0xC0000100u, next->fs_base); /* MSR_FS_BASE */
+    hal_wrmsr(0xC0000101u, next->gs_base); /* MSR_GS_BASE */
     context_switch(&old->rsp, next->rsp);
     /* Resumed here later, with our saved RFLAGS restored. */
 }
@@ -487,6 +505,13 @@ _Noreturn void task_exit(int code)
         panic("INIT TASK EXITED");
     t->exit_code = code;
     t->state = TASK_ZOMBIE;
+    /* Children become orphans: reparent to init, idle reaps. */
+    for (int i = 0; i < TASK_MAX; i++) {
+        if (g_tasks[i].parent_pid == t->id && g_tasks[i].id != t->id) {
+            g_tasks[i].parent_pid = 1;
+            g_tasks[i].orphaned = 1;
+        }
+    }
     task_wake_all(&t->join_waiters);
     task_wake_all(&t->ipc_send_waiters); /* senders get ESRCH */
     klog(LOG_INFO, "sched", "task %s pid=%u exited code=%d",

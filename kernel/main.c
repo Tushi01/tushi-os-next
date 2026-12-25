@@ -35,6 +35,7 @@
 #include "kernel.h"
 #include "sched.h"
 #include "syscall.h"
+#include "process.h"
 #include "vfs.h"
 
 #ifndef FAULT_MODE
@@ -679,7 +680,7 @@ static int buf_puts(char *buf, int pos, const char *s)
     return pos;
 }
 
-static void draw_screen(void)
+static void draw_screen(int level)
 {
     if (!g_fb_ok) {
         klog(LOG_WARN, "fb", "no usable framebuffer");
@@ -698,8 +699,10 @@ static void draw_screen(void)
     int32_t tw = fb_text_width(title, scale);
     fb_draw_text(&g_fb, (w - tw) / 2, py + 40, title, 0xffffff, scale);
 
-    const char *sub = vfs_mounted() ? "STORAGE + TUSHIFS - MILESTONE 4"
-                                    : "MULTITASKING - MILESTONE 3";
+    const char *sub = level >= 6 ? "LINUX + WINDOWS APPS - MILESTONE 6"
+                      : level >= 5 ? "USERSPACE + SHELL - MILESTONE 5"
+                      : vfs_mounted() ? "STORAGE + TUSHIFS - MILESTONE 4"
+                                      : "MULTITASKING - MILESTONE 3";
     int32_t sw = fb_text_width(sub, 3);
     fb_draw_text(&g_fb, (w - sw) / 2, py + 40 + 7 * scale + 24, sub,
                  0x9fe8dc, 3);
@@ -776,15 +779,46 @@ void kernel_main_high(void)
     sched_init(STACK_TOP);
     syscall_init(STACK_TOP);
     pit_set_tick_callback(sched_tick);
+    int level = 3;
     {
         extern void m3_selftest(void);
         extern void m4_selftest(void);
+        extern int m5_selftest(void);
+        extern int m6_selftest(int);
         m3_selftest();
         m4_selftest();
+        if (vfs_mounted())
+            level = 4;
+        level = m5_selftest();
+        level = m6_selftest(level);
     }
 
-    draw_screen();
+    draw_screen(level);
     serial_puts("TUSHI-NEXT-BOOT-OK\n");
+    if (level >= 5) {
+        /* Interactive native shell on the serial console (M5):
+         * init respawns it forever, like a real init. */
+        for (;;) {
+            const char *sh_argv[] = {"sh"};
+            spawn_opts_t opts;
+            memset(&opts, 0, sizeof(opts));
+            opts.path = "/bin/sh";
+            opts.argc = 1;
+            opts.argv = sh_argv;
+            opts.parent_pid = 1;
+            int pid = process_spawn(&opts);
+            if (pid < 0) {
+                klog(LOG_ERROR, "init", "shell spawn failed rc=%d",
+                     (int64_t)pid);
+                break;
+            }
+            int code = 0;
+            task_wait(pid, &code);
+            klog(LOG_INFO, "init", "shell exited code=%d, respawn",
+                 (int64_t)code);
+            serial_puts("SHELL-RESPAWN\n");
+        }
+    }
     for (;;)
         hal_hlt(); /* init idle-waits; scheduler runs other tasks */
 }

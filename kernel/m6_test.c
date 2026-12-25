@@ -1,0 +1,93 @@
+/* M6 self-tests: first real Linux and Windows applications.
+ * linux-hello is a static nostdlib ELF speaking raw Linux
+ * syscalls; win-hello is a PE32+ console app importing our
+ * kernel32.dll. Both are loaded from TushiFS by the normal exec
+ * path and must exit with their documented codes. A second
+ * win-hello run at a forced non-preferred base proves PE
+ * relocations. Returns milestone level reached. */
+#include <stddef.h>
+#include "kernel.h"
+#include "sched.h"
+#include "process.h"
+#include "log.h"
+#include "serial.h"
+#include "vfs.h"
+#include "tushi/syscall.h"
+
+static int spawn_wait(const char *path, const char *argv0,
+                      uint64_t force_base, int *code_out)
+{
+    const char *argv[] = {argv0};
+    spawn_opts_t opts;
+    memset(&opts, 0, sizeof(opts));
+    opts.path = path;
+    opts.argc = 1;
+    opts.argv = argv;
+    opts.uid = 0;
+    opts.parent_pid = task_current()->id;
+    opts.force_base = force_base;
+    int pid = process_spawn(&opts);
+    if (pid < 0)
+        return pid;
+    if (task_wait(pid, code_out) != 0)
+        return -TUSHI_ESRCH;
+    return 0;
+}
+
+int m6_selftest(int level)
+{
+    if (level < 5) {
+        serial_puts("M6-SKIP-NOFILES\n");
+        return level;
+    }
+    tushi_stat_t st;
+    if (vfs_stat_kernel("/bin/linux-hello", &st) != 0 ||
+        vfs_stat_kernel("/bin/win-hello.exe", &st) != 0 ||
+        vfs_stat_kernel("/lib/kernel32.dll", &st) != 0) {
+        serial_puts("M6-SKIP-NOFILES\n");
+        return level;
+    }
+
+    uint64_t frames_before = frames_free_count();
+    int code = -1;
+    if (spawn_wait("/bin/linux-hello", "linux-hello", 0, &code) != 0 ||
+        code != 7) {
+        klog(LOG_ERROR, "m6", "linux-hello failed code=%d",
+             (int64_t)code);
+        serial_puts("M6-SELFTEST-FAIL\n");
+        return level;
+    }
+    /* LINUX-APP-OK printed by the app itself. */
+
+    if (spawn_wait("/bin/win-hello.exe", "win-hello", 0, &code) != 0 ||
+        code != 9) {
+        klog(LOG_ERROR, "m6", "win-hello failed code=%d",
+             (int64_t)code);
+        serial_puts("M6-SELFTEST-FAIL\n");
+        return level;
+    }
+    /* WINDOWS-APP-OK printed by the app itself. */
+
+    /* Same PE at a non-preferred base: DIR64 relocations must
+     * make it run identically. */
+    if (spawn_wait("/bin/win-hello.exe", "win-hello",
+                   0x150000000ULL, &code) != 0 || code != 9) {
+        klog(LOG_ERROR, "m6", "win-hello reloc failed code=%d",
+             (int64_t)code);
+        serial_puts("M6-SELFTEST-FAIL\n");
+        return level;
+    }
+    serial_puts("PE-RELOC-OK\n");
+
+    uint64_t frames_after = frames_free_count();
+    if (frames_after != frames_before) {
+        klog(LOG_ERROR, "m6",
+             "frame leak: before=%u after=%u",
+             frames_before, frames_after);
+        serial_puts("M6-SELFTEST-FAIL\n");
+        return level;
+    }
+    serial_puts("COMPAT-REAP-OK\n");
+    serial_puts("TUSHI-NEXT-M6-OK\n");
+    return 6;
+}

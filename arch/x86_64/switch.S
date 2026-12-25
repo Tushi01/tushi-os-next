@@ -40,28 +40,29 @@ task_trampoline:
     ud2 /* trampoline_c exits via task_exit, never returns */
     .size task_trampoline, . - task_trampoline
 
-/* _Noreturn void enter_user(uint64_t rip, uint64_t rsp, uint64_t arg)
+/* _Noreturn void enter_user(uint64_t rip, uint64_t rsp,
+ *                           uint64_t arg, uint64_t arg2)
  * iretq to ring 3: CS = user code | 3, SS = user data | 3,
- * RFLAGS = IF + reserved. RDI = arg, other registers zeroed so no
- * kernel state leaks into user mode. */
+ * RFLAGS = IF + reserved. Entry registers: RDI = RCX = arg,
+ * RSI = RDX = arg2 (native/Linux read RDI/RSI, Windows reads
+ * RCX/RDX = image base / PEB), everything else zeroed so no
+ * kernel state leaks into user mode. FS/GS selectors are left
+ * alone: their bases were programmed per-task by the scheduler
+ * (Linux TLS / Windows TEB) and loading a selector would zero
+ * the base. */
     .globl enter_user
     .type enter_user, @function
 enter_user:
-    movq %rdi, %rcx        /* rip */
-    movq %rdx, %rdi        /* arg */
+    movq %rdx, %r8         /* arg */
+    movq %rcx, %r9         /* arg2 */
     pushq $0x1b            /* SS: GDT_USER_DS | RPL3 */
     pushq %rsi             /* user rsp */
     pushq $0x202           /* RFLAGS: IF=1 */
     pushq $0x23            /* CS: GDT_USER_CS | RPL3 */
-    pushq %rcx             /* rip */
+    pushq %rdi             /* rip */
     xorq %rax, %rax
     xorq %rbx, %rbx
-    xorq %rcx, %rcx
-    xorq %rdx, %rdx
-    xorq %rsi, %rsi
     xorq %rbp, %rbp
-    xorq %r8, %r8
-    xorq %r9, %r9
     xorq %r10, %r10
     xorq %r11, %r11
     xorq %r12, %r12
@@ -71,10 +72,13 @@ enter_user:
     movw $0x1b, %ax
     movw %ax, %ds
     movw %ax, %es
-    xorw %ax, %ax
-    movw %ax, %fs
-    movw %ax, %gs
     xorq %rax, %rax
+    movq %r8, %rdi
+    movq %r8, %rcx
+    movq %r9, %rsi
+    movq %r9, %rdx
+    xorq %r8, %r8
+    xorq %r9, %r9
     iretq
     .size enter_user, . - enter_user
 

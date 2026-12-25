@@ -25,6 +25,15 @@
 #define PRIO_NORMAL 1
 #define PRIO_HIGH 2
 
+/* Process personality (M5/M6): which syscall ABI the task speaks.
+ * Detected at exec: ELF with Tushi note = native, ELF without =
+ * Linux, PE32+ = Windows. Kernel threads are PERSONALITY_NATIVE. */
+enum personality {
+    PERSONALITY_NATIVE = 0,
+    PERSONALITY_LINUX = 1,
+    PERSONALITY_WINDOWS = 2
+};
+
 enum task_state {
     TASK_FREE = 0,
     TASK_RUNNABLE,
@@ -50,6 +59,12 @@ typedef struct task {
     struct task *wait_next;    /* wait-queue link */
     struct task *join_waiters; /* tasks waiting for this one to exit */
     int is_user;
+    int personality;   /* enum personality (M5) */
+    int uid;           /* 0 = root; file perms enforced vs this (M5) */
+    int parent_pid;
+    int orphaned;      /* parent died: idle reaps when zombie */    /* spawner pid, 0 for kernel-created (M5) */
+    uint64_t fs_base;  /* MSR_FS_BASE, Linux TLS (M6) */
+    uint64_t gs_base;  /* MSR_GS_BASE, Windows TEB (M5/M6) */
     uint64_t pml4_phys;
     void *proc; /* process_t when is_user */
     uint64_t syscall_count;

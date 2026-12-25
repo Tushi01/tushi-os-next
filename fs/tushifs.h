@@ -167,6 +167,8 @@ typedef struct tushifs_stat {
     uint8_t is_dir;
     uint64_t size;
     uint16_t perms;
+    uint32_t owner_uid;  /* M5/M6 review: real owner bits */
+    uint32_t generation; /* bumped on unlink: fd identity */
 } tushifs_stat_t;
 
 /* CRC32 (IEEE 802.3, reflected, poly 0xEDB88320), exposed for tests. */
@@ -188,11 +190,18 @@ int tushifs_mount(tushifs_t *fs, blockdev_t *dev);
 
 int tushifs_stat(tushifs_t *fs, const char *path, tushifs_stat_t *out);
 
+/* Set permission bits (low 9 bits; M5). Single-owner model: the
+ * inode stores no uid, files are owned by root and the VFS enforces
+ * owner bits against the caller's uid (root bypasses). */
+int tushifs_chmod(tushifs_t *fs, const char *path, uint16_t perms);
+
 /* Create a file (is_dir == 0) or directory (is_dir != 0). The parent
  * directory must exist; TUSHIFS_ERR_EXIST if the name is taken,
  * TUSHIFS_ERR_NOSPC if no inode (or no block to grow the parent) is
  * available. New files get perms 0644, directories 0755. */
 int tushifs_create(tushifs_t *fs, const char *path, int is_dir);
+int tushifs_create_owner(tushifs_t *fs, const char *path, int is_dir,
+                         uint32_t owner_uid);
 
 /* Remove a file or an empty directory, freeing its blocks and inode.
  * The root directory cannot be unlinked. */
