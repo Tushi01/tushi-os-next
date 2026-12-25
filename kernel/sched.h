@@ -104,6 +104,9 @@ typedef struct task {
     uint64_t clear_tid_addr;   /* CLONE_CHILD_CLEARTID / set_tid_address */
     int group_exit_code;       /* exit_group propagation to threads */
     int group_exit_pending;
+    int in_kernel;         /* inside syscall_dispatch: signal_tick
+                              must not force-terminate here, the task
+                              may hold a kernel mutex (review) */
     user_frame_t resume; /* fork/clone/thread entry frame */
     uint8_t fxsave[512] __attribute__((aligned(16)));
 } task_t;

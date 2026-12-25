@@ -359,6 +359,42 @@ void _start(void)
                   0, 0, 0) == -LX_ENOSYS, 65);
     CHECK(lx3(999, 0, 0, 0) == -LX_ENOSYS, 66);
     CHECK(lx3(LX_SYS_CLONE, LX_CLONE_FILES, 0, 0) == -LX_ENOSYS, 67);
+
+    /* --- review regressions: SIGKILL a child blocked in a pipe
+     * read (in-kernel): it must die by signal at a safe boundary
+     * and the fs must stay usable afterwards (no wedged mutex).
+     * Futex value mismatch is EAGAIN, wake with no waiter is 0. */
+    CHECK(lx3(LX_SYS_PIPE, (lx_long)fds, 0, 0) == 0, 68);
+    child = lx3(LX_SYS_FORK, 0, 0, 0);
+    CHECK(child >= 0, 69);
+    if (child == 0) {
+        lx_close(fds[1]);
+        char cb[4];
+        lx_read(fds[0], cb, 4); /* blocks: no writer data */
+        lx_exit_group(3);
+    }
+    lx_close(fds[0]);
+    {
+        struct lx_timespec ts3 = {0, 50 * 1000 * 1000};
+        lx3(LX_SYS_NANOSLEEP, (lx_long)&ts3, 0, 0);
+    }
+    CHECK(lx3(LX_SYS_KILL, child, LX_SIGKILL, 0) == 0, 70);
+    st = wait_status(child);
+    CHECK(W_SIGNALED(st) && W_SIG(st) == LX_SIGKILL, 71);
+    lx_close(fds[1]);
+    fd = lx_openat(LX_AT_FDCWD, "/etc/motd", LX_O_RDONLY, 0);
+    CHECK(fd >= 0 && lx_read(fd, b4, 4) == 4, 72);
+    lx_close((int)fd);
+    {
+        static volatile int fx = 7;
+        CHECK(lx_sys6(LX_SYS_FUTEX, (lx_long)&fx,
+                      LX_FUTEX_WAIT | LX_FUTEX_PRIVATE, 0, 0, 0, 0) ==
+              -LX_EAGAIN, 73);
+        CHECK(lx_sys6(LX_SYS_FUTEX, (lx_long)&fx,
+                      LX_FUTEX_WAKE | LX_FUTEX_PRIVATE, 1, 0, 0, 0) ==
+              0, 74);
+    }
+    put("LINUX-REVIEW-SIG-FUTEX-OK\n");
     put("LINUX-POSIX-APP-OK\n");
     lx_exit_group(11);
 }

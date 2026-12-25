@@ -1581,10 +1581,18 @@ void syscall_dispatch(syscall_frame_t *f)
     task_t *t = task_current();
     t->syscall_count++;
     sched_count_syscall();
+    t->in_kernel++;
     int64_t ret = (t->personality == PERSONALITY_LINUX)
                       ? linux_dispatch(f)
                       : native_dispatch(f);
+    t->in_kernel--;
     f->rax = (uint64_t)ret;
+    /* Safe boundary: no kernel locks held here. Fatal signals and
+     * group exit deferred by signal_tick while in_kernel land now. */
+    if (t->group_exit_pending && t->personality != PERSONALITY_LINUX) {
+        t->exit_signal = 0;
+        task_exit(t->group_exit_code);
+    }
     if (t->personality == PERSONALITY_LINUX)
         signal_deliver_syscall(f);
 }

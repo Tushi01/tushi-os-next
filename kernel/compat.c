@@ -735,6 +735,15 @@ void signal_tick(task_t *t, int is_current)
         t->state == TASK_ZOMBIE || t->state == TASK_REAPING)
         return;
     if (t->group_exit_pending) {
+        /* Never force-terminate a task inside a syscall: it may
+         * hold a kernel mutex, and a zombie mutex owner wedges
+         * every later locker. Wake sleepers so their blocking
+         * loop returns and the syscall-return boundary exits. */
+        if (t->in_kernel) {
+            if (t->state == TASK_SLEEPING)
+                t->state = TASK_RUNNABLE;
+            return;
+        }
         if (is_current) {
             irq_eoi_tick();
             t->exit_signal = 0;
@@ -759,7 +768,13 @@ void signal_tick(task_t *t, int is_current)
                 t->state = TASK_RUNNABLE; /* EINTR path delivers */
             return;
         }
-        /* Fatal default. */
+        /* Fatal default. Same in-kernel rule as group exit:
+         * defer to the syscall-return boundary, wake sleepers. */
+        if (t->in_kernel) {
+            if (t->state == TASK_SLEEPING)
+                t->state = TASK_RUNNABLE;
+            return;
+        }
         if (is_current) {
             irq_eoi_tick();
             t->exit_signal = sig;
@@ -834,6 +849,17 @@ int64_t futex_wait(uint64_t user_addr, uint32_t expected,
         return -TUSHI_EAGAIN;
     uint64_t fl = hal_read_rflags();
     hal_cli();
+    /* Re-check under cli (review): between the first check and
+     * registering as a waiter, another thread could store a new
+     * value and FUTEX_WAKE with no waiter registered yet; the
+     * wake would be lost and this wait would sleep forever.
+     * Tasks run only on the BSP, so cli makes check+register
+     * atomic against other tasks. */
+    if (copy_from_user(&val, user_addr, 4) != 0 || val != expected) {
+        if (fl & (1ULL << 9))
+            hal_sti();
+        return -TUSHI_EAGAIN;
+    }
     futex_t *fx = futex_find(p, user_addr, 1);
     if (!fx) {
         if (fl & (1ULL << 9))
