@@ -559,11 +559,12 @@ static void seed_fhs(void)
         return;
     static const char *const dirs[] = {
         "/bin", "/usr", "/usr/bin", "/usr/lib", "/lib", "/etc",
-        "/var", "/var/tmp", "/dev", "/proc"
+        "/var", "/dev", "/proc"
     };
     for (unsigned i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++)
         seed_dir(dirs[i], 0755);
     seed_dir("/tmp", 01777);
+    seed_dir("/var/tmp", 01777);
     seed_dir("/root", 0700);
     if (seed_dir("/home", 0755))
         (void)tushifs_chown(&g_fs, "/home", 1000, 1000);

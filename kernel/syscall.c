@@ -757,7 +757,7 @@ static int64_t linux_stat_fill(const tushi_stat_t *st, uint64_t mode,
     memcpy(buf + 24, &mode, 4);                /* st_mode (u32) */
     memcpy(buf + 28, &uid, 4);
     memcpy(buf + 32, &gid, 4);
-    memcpy(buf + 40, &st->rdev, 8);            /* st_rdev (M14) */
+    memcpy(buf + 40, &(uint64_t){st->rdev}, 8); /* st_rdev (M14) */
     memcpy(buf + 48, &st->size, 8);            /* st_size */
     memcpy(buf + 56, &blksize, 8);             /* st_blksize */
     memcpy(buf + 64, &blocks, 8);              /* st_blocks */

@@ -135,7 +135,7 @@ App nominate: `docs/LINUX_APPLICATION_MATRIX.md`.
   non-crypto dichiarato, stessa classe di getrandom), tty =
   console seriale COM1 (stesso ring/lock di fd 0/1/2,
   TIOCGWINSZ 80x24, FIONREAD, O_NONBLOCK; niente termios:
-  TCGETS ENOTTY, isatty falso, dichiarato). Major/minor Linux,
+  TCGETS ENOTTY, isatty vero (musl sonda TIOCGWINSZ), TCGETS ENOTTY, dichiarato). Major/minor Linux,
   st_rdev vero, DT_CHR in getdents, fsync char EINVAL,
   ftruncate/truncate device no-op, poll/pread/pwrite reali.
 - **/proc virtuale** da stato kernel vero: self->pid (symlink,
@@ -174,7 +174,8 @@ EHOSTUNREACH / slirp socket NOT TESTED (loopback locale e UDP
 esterno via stack M9 implementati, track D); niente hardlink
 (EPERM), /proc senza self/exe, self/fd, self/maps, self/environ
 (ENOENT onesto), snapshot proc a open, tty senza termios (isatty
-vero), namespace /proc+/dev read-only (EROFS, niente mknod),
+vero (musl sonda TIOCGWINSZ), TCGETS ENOTTY),
+namespace /proc+/dev read-only (EROFS, niente mknod),
 setuid/setgid memorizzati mai onorati, job control/process group
 (kill pid<=0 ENOSYS, waitid P_PGID ENOSYS, WSTOPPED EINVAL),
 SA_RESTART (EINTR), COW (fork eager), MAP_SHARED, timestamp
@@ -182,7 +183,7 @@ SA_RESTART (EINTR), COW (fork eager), MAP_SHARED, timestamp
 getrandom/AT_RANDOM non crittografici (SECURITY.md), fd max
 32, path max 127, execve
 argv/envp max 32+32 stringhe / 8 KiB totali, ioctl termios
-TCGETS = ENOTTY (isatty falso sulla seriale), fd aperto su file
+TCGETS = ENOTTY (isatty vero (musl sonda TIOCGWINSZ), TCGETS ENOTTY sulla seriale), fd aperto su file
 unlinkato o su destinazione sostituita da rename: identity
 check EBADF (Linux continuerebbe a leggere; l'fd sorgente di
 un rename invece segue il nuovo nome, come la cwd rinominata

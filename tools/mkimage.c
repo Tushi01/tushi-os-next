@@ -387,6 +387,8 @@ int main(int argc, char **argv)
     if (tushifs_chmod(&fs, "/tmp", 01777) != 0)
         die("chmod /tmp sticky", -1);
     make_parents(&fs, "/var/tmp", 1);
+    if (tushifs_chmod(&fs, "/var/tmp", 01777) != 0)
+        die("chmod /var/tmp sticky", -1);
     make_parents(&fs, "/dev", 1);
     make_parents(&fs, "/proc", 1);
     make_parents(&fs, "/root", 1);

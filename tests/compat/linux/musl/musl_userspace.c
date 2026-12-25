@@ -124,7 +124,7 @@ int main(int argc, char **argv)
     }
 
     /* /dev/tty is the serial console: winsize real, termios
-     * absent (isatty false, declared), not seekable. */
+     * absent (TCGETS ENOTTY; musl isatty probes winsize, true), not seekable. */
     CHECK(stat("/dev/tty", &st) == 0 && S_ISCHR(st.st_mode) &&
           major(st.st_rdev) == 5 && minor(st.st_rdev) == 0, 33);
     fd = open("/dev/tty", O_RDWR | O_NONBLOCK);
@@ -134,7 +134,11 @@ int main(int argc, char **argv)
     struct winsize { unsigned short r, c, x, y; } ws;
     CHECK(ioctl(fd, TIOCGWINSZ, &ws) == 0 && ws.c == 80 &&
           ws.r == 24, 36);
-    CHECK(isatty(fd) == 0, 37); /* no termios, declared */
+    /* musl isatty probes TIOCGWINSZ: true. Termios (TCGETS)
+     * still absent, honest ENOTTY. */
+    CHECK(isatty(fd) == 1, 37);
+    errno = 0;
+    CHECK(ioctl(fd, 0x5401, buf) == -1 && errno == ENOTTY, 137);
     errno = 0;
     CHECK(lseek(fd, 0, SEEK_SET) == -1 && errno == ESPIPE, 38);
     CHECK(write(fd, "MUSL-USERSPACE-TTY\n", 19) == 19, 39);

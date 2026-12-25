@@ -33,7 +33,7 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 | 13 | rt_sigaction | IMPLEMENTATA+TESTATA | handler/mask/restorer; KILL/STOP EINVAL | EINVAL EFAULT | linux-posix |
 | 14 | rt_sigprocmask | IMPLEMENTATA+TESTATA | BLOCK/UNBLOCK/SETMASK | EINVAL EFAULT | linux-posix |
 | 15 | rt_sigreturn | IMPLEMENTATA+TESTATA | frame ucontext gregset | EFAULT | linux-posix |
-| 16 | ioctl | IMPLEMENTATA+TESTATA | TIOCGWINSZ console+/dev/tty, FIONREAD console/tty; TCGETS ENOTTY (niente termios, isatty falso dichiarato) | EBADF ENOTTY EFAULT | musl-userspace/linux-posix |
+| 16 | ioctl | IMPLEMENTATA+TESTATA | TIOCGWINSZ console+/dev/tty, FIONREAD console/tty; TCGETS ENOTTY (niente termios, isatty vero (musl sonda TIOCGWINSZ), TCGETS ENOTTY dichiarato) | EBADF ENOTTY EFAULT | musl-userspace/linux-posix |
 | 17 | pread64 | IMPLEMENTATA+TESTATA | offset non si muove; write-only EBADF; fd invalido EBADF, pipe/console ESPIPE; buffer su stack kernel | EBADF ESPIPE EFAULT | linux-m12/linux-posix |
 | 18 | pwrite64 | IMPLEMENTATA+TESTATA | offset NON si muove (fix M11); buffer su stack kernel | EBADF ESPIPE EFAULT | linux-m12 |
 | 19 | readv | IMPLEMENTATA+TESTATA | max 64 iov | EFAULT EBADF | musl stdio |

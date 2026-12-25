@@ -284,6 +284,7 @@ int main(int argc, char **argv)
         if (tushifs_create(&fs, dirs[i], 1) != 0)
             return fail("mkdir");
     if (tushifs_chmod(&fs, "/tmp", 01777) != 0 ||
+        tushifs_chmod(&fs, "/var/tmp", 01777) != 0 ||
         tushifs_chmod(&fs, "/root", 0700) != 0)
         return fail("chmod tmp/root");
     if (tushifs_symlink(&fs, "/etc/mtab", "/proc/mounts", 0,
