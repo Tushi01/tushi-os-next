@@ -50,7 +50,7 @@ def find_ovmf():
 
 
 def run_qemu(esp_img, serial_log, screendump=None, wait_marker=None,
-             timeout=30, mem_mib=256, disk_img=None):
+             timeout=30, mem_mib=256, disk_img=None, extra_args=None):
     """Boot QEMU, wait for wait_marker in serial log (or timeout), then
     optionally screendump via the monitor and quit. Returns serial text."""
     code, vars_src = find_ovmf()
@@ -74,6 +74,8 @@ def run_qemu(esp_img, serial_log, screendump=None, wait_marker=None,
     if disk_img:
         cmd += ["-drive", f"if=none,format=raw,file={disk_img},id=vd0",
                 "-device", "virtio-blk-pci,drive=vd0"]
+    if extra_args:
+        cmd += extra_args
     err_log = open(serial_log + ".qemu-stderr", "wb")
     proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=err_log)
     text = ""
@@ -138,7 +140,22 @@ def read_ppm(path):
 
 
 
-def run_qemu_shell(esp_img, disk_img, timeout=90):
+def esp_variant(esp, name, files):
+    """Copy the ESP image and add small files to its FAT partition
+    (offset 1 MiB, see scripts/make-esp.sh) via mtools."""
+    img = os.path.join(BUILD, f"esp-{name}.img")
+    shutil.copy(esp, img)
+    for fname, content in files.items():
+        tmp = os.path.join(BUILD, f".variant-{fname}")
+        with open(tmp, "w") as f:
+            f.write(content)
+        subprocess.run(["mcopy", "-o", "-i", f"{img}@@1048576", tmp,
+                        f"::/{fname}"], check=True, capture_output=True)
+        os.unlink(tmp)
+    return img
+
+
+def run_qemu_shell(esp_img, disk_img, timeout=120):
     """Boot with serial on a unix socket, drive the interactive
     native shell with real UART input, return the transcript."""
     code, vars_src = find_ovmf()
@@ -168,9 +185,11 @@ def run_qemu_shell(esp_img, disk_img, timeout=90):
     deadline = time.time() + timeout
     commands = [b"help\n", b"ls /bin\n", b"cat /etc/motd\n",
                 b"echo ciao-shell\n", b"run /bin/hello world\n",
+                b"hwinfo\n", b"run /bin/crashclient\n",
                 b"exit\n"]
     sent = 0
     prompts_seen = 0
+    f2_sent = False
     try:
         while time.time() < deadline:
             if sock is None:
@@ -203,6 +222,19 @@ def run_qemu_shell(esp_img, disk_img, timeout=90):
                 continue
             # Send the next command each time a fresh prompt
             # appears after the previous command's output.
+            # Desktop-reliability proof: after the crashing client
+            # is reaped (WINDOW-DEAD from the desktop itself), F2
+            # must still toggle the theme.
+            if "WINDOW-DEAD CrashTest" in text and not f2_sent:
+                f2_sent = True
+                try:
+                    with socket.socket(socket.AF_UNIX) as ms:
+                        ms.settimeout(2)
+                        ms.connect(mon_path)
+                        ms.sendall(b"sendkey f2\n")
+                        time.sleep(0.5)
+                except OSError:
+                    pass
             prompts = text.count("tushi> ")
             if sent < len(commands) and prompts > prompts_seen:
                 prompts_seen = prompts
@@ -240,7 +272,8 @@ class GuiSession:
     cursor into the top-left corner in <=100px steps, since larger
     deltas overflow PS/2 packets) + screendumps."""
 
-    def __init__(self, esp_img, disk_img, serial_log):
+    def __init__(self, esp_img, disk_img, serial_log,
+                 width=1280, height=800):
         code, vars_src = find_ovmf()
         vars_copy = os.path.join(BUILD, "OVMF_VARS.gui.fd")
         shutil.copy(vars_src, vars_copy)
@@ -274,7 +307,8 @@ class GuiSession:
             except OSError:
                 time.sleep(0.2)
         self.mon.settimeout(0.2)
-        self.pos = [640, 400]  # kernel starts cursor centred
+        self.width, self.height = width, height
+        self.pos = [width // 2, height // 2]  # cursor centred
 
     def cmd(self, c):
         self.mon.sendall((c + "\n").encode())
@@ -318,7 +352,8 @@ class GuiSession:
         return w, h, px
 
     def calibrate(self):
-        for _ in range(14):
+        steps = max(self.width, self.height) // 100 + 4
+        for _ in range(steps):
             self.cmd("mouse_move -100 -100")
         time.sleep(0.4)
         self.pos = [0, 0]
@@ -343,8 +378,8 @@ class GuiSession:
 
     def dock_click(self, i):
         # Dock geometry (apps/desktop.c): 7 apps, icon centres
-        # x=454+i*62, y=744 at 1280x800.
-        self.click(454 + i * 62, 744)
+        # x=W/2-186+i*62, y=H-56 (454+i*62, 744 at 1280x800).
+        self.click(self.width // 2 - 186 + i * 62, self.height - 56)
 
     def key(self, k):
         self.cmd(f"sendkey {k}")
@@ -508,6 +543,84 @@ def run_gui_scenario(esp):
         g.close()
 
 
+def run_hw_scenarios(esp):
+    """M11 fase 4/6: SMP -smp 4, PIC+PIT fallback, GOP resolutions
+    with scaled dock input + screendump assertions."""
+    # SMP: 4 CPUs online, AP counters/IPI/jobs proven in-kernel.
+    disk = os.path.join(BUILD, "test-disk-smp.img")
+    shutil.copy(os.path.join(BUILD, "disk.img"), disk)
+    serial = run_qemu(esp, os.path.join(BUILD, "serial-smp4.log"),
+                      wait_marker="TUSHI-NEXT-M7-OK", timeout=90,
+                      disk_img=disk, extra_args=["-smp", "4"])
+    m = re.search(r"SMP-OK cpus=4 ap_timer_ticks=(\d+) ipi=ok jobs=(\d+)",
+                  serial)
+    check("m11 smp4: SMP-OK cpus=4 counters+ipi+jobs",
+          bool(m) and int(m.group(1)) > 0 and int(m.group(2)) >= 3
+          and "APIC-OK" in serial and "HWREPORT" in serial
+          and "cpus=4/4" in serial
+          and "TUSHI-NEXT-M7-OK" in serial
+          and "TUSHI-NEXT-PANIC" not in serial,
+          serial.strip()[-400:])
+
+    # Fallback: \NOAPIC forces PIC+PIT, desktop still comes up.
+    img = esp_variant(esp, "noapic", {"NOAPIC": "1\n"})
+    disk = os.path.join(BUILD, "test-disk-noapic.img")
+    shutil.copy(os.path.join(BUILD, "disk.img"), disk)
+    serial = run_qemu(img, os.path.join(BUILD, "serial-noapic.log"),
+                      wait_marker="TUSHI-NEXT-M7-OK", timeout=90,
+                      disk_img=disk)
+    check("m11 fallback: NOAPIC -> PIC+PIT, desktop ok",
+          "APIC-FALLBACK reason=forced-noapic pic-pit" in serial
+          and "SMP-SKIP reason=apic-inactive" in serial
+          and "irq=pic-pit" in serial
+          and "TUSHI-NEXT-M7-OK" in serial
+          and "TUSHI-NEXT-PANIC" not in serial,
+          serial.strip()[-400:])
+
+    # Multi-resolution GOP via \video.cfg.
+    for w, h in [(1024, 768), (1920, 1080)]:
+        img = esp_variant(esp, f"video{w}",
+                          {"video.cfg": f"{w}x{h}\n"})
+        disk = os.path.join(BUILD, f"test-disk-video{w}.img")
+        shutil.copy(os.path.join(BUILD, "disk.img"), disk)
+        g = GuiSession(img, disk,
+                       os.path.join(BUILD, f"serial-video{w}.log"),
+                       width=w, height=h)
+        try:
+            ok = g.wait("TUSHI-NEXT-M7-OK", 90)
+            serial = g.serial()
+            m = re.search(rf"GFX-OK {w}x{h} frame_ticks_x10=(\d+)",
+                          serial)
+            check(f"m11 gop {w}x{h}: mode+desktop+frame cost",
+                  ok and f"GOP-MODE {w}x{h}" in serial
+                  and f"FB={w}x{h}" in serial and bool(m)
+                  and "DESKTOP-FAIL" not in serial
+                  and "TUSHI-NEXT-PANIC" not in serial,
+                  serial.strip()[-300:])
+            if m:
+                print(f"INFO compositor {w}x{h} frame_ticks_x10="
+                      f"{m.group(1)} (tenths of 10ms tick/frame)")
+            time.sleep(1.0)
+            shot = g.dump(f"desktop-{w}x{h}")
+            pix_ok = False
+            if shot:
+                sw, sh, px = shot
+                ti = (17 * sw + 300) * 3       # top bar
+                di = ((h - 56) * sw + (w // 2 - 186)) * 3  # dock icon
+                pix_ok = (sw == w and sh == h and px[ti] < 80
+                          and px[di + 1] > 100)
+            check(f"m11 gop {w}x{h}: screendump dims+pixels", pix_ok,
+                  f"shot={shot[:2] if shot else None}")
+            # Scaled dock input: launch Terminal from the dock.
+            g.calibrate()
+            g.dock_click(2)
+            check(f"m11 gop {w}x{h}: scaled dock click launches app",
+                  g.wait("APP-TERMINAL-OK", 20),
+                  g.serial().strip()[-300:])
+        finally:
+            g.close()
+
+
 def main():
     global skipped
     if not shutil.which("qemu-system-x86_64") or not find_ovmf()[0]:
@@ -536,6 +649,14 @@ def main():
           bool(m) and 100 <= int(m.group(1)) <= 256,
           m.group(0) if m else "missing")
     check("rsdp marker", "RSDP=present" in serial)
+    check("m11 apic: LAPIC+IOAPIC tick, single-cpu SMP skip",
+          "APIC-OK lapic_id=" in serial
+          and "SMP-SKIP reason=single-cpu cpus=1" in serial
+          and "APIC-FALLBACK" not in serial,
+          serial.strip()[-300:])
+    check("m11 hwreport marker",
+          "HWREPORT cpu=" in serial and "HWREPORT-OK" in serial
+          and "irq=apic" in serial, serial.strip()[-300:])
     check("mem regions marker", bool(re.search(r"MEM_REGIONS=[1-9]\d*", serial)))
     for marker in ["GDT-OK", "IDT-OK", "PMM-OK", "VMM-OK", "HEAP-OK",
                    "TIMER-OK", "TUSHI-NEXT-M2-OK",
@@ -812,6 +933,18 @@ def main():
           and serial.count("tushi> ") >= 2
           and "TUSHI-NEXT-PANIC" not in serial,
           serial.strip()[-400:])
+    check("m11 hwinfo shell: cpu/pci/driver report",
+          "CPU " in serial and "core presenti=" in serial
+          and "PCI dispositivi=" in serial and "driver=" in serial
+          and "HWREPORT-OK" in serial,
+          serial.strip()[-400:])
+    check("m11 desktop survives crashing client",
+          "APP-CRASHCLIENT-OK" in serial
+          and "WINDOW-DEAD CrashTest" in serial
+          and "CRASHCLIENT-SURVIVED" not in serial
+          and "DESKTOP-RESPAWN" not in serial
+          and "THEME-LIGHT" in serial,
+          serial.strip()[-400:])
 
     # M9+M10: hardware/networking devices, GPT, installer, update.
     from boot_m9m10 import run_m9_m10
@@ -819,6 +952,9 @@ def main():
 
     # M7+M8: desktop interaction via injected PS/2 input.
     run_gui_scenario(esp)
+
+    # M11 fase 4/6: SMP, fallback, multi-resolution.
+    run_hw_scenarios(esp)
 
     # M11 Secure Boot: signed bootloader boots under OVMF Secure
     # Boot (snakeoil TEST key), unsigned is refused. SKIP declared

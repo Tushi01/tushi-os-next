@@ -19,9 +19,11 @@ e ripresa trasparente via `iretq`.
 
 ## Sincronizzazione
 
-- Spinlock con `cli`/irqsave: sicuri contro IRQ e preemption su
-  single CPU. Heap, PMM e VMM kernel sono protetti così (in M2 non
-  erano IRQ-safe; ora lo sono).
+- Spinlock con `cli`/irqsave: atomici, sicuri contro IRQ,
+  preemption e contesa tra CPU (audit M11 fase 4). Heap, PMM e
+  VMM kernel sono protetti così. Scheduler e processi girano
+  ancora solo sul BSP: gli AP eseguono idle/timer/IPI/work/TLB
+  shootdown, niente runqueue per-CPU ancora (ADR-012).
 - Mutex bloccante con wait queue (owner verificato: unlock di
   non-owner e lock ricorsivo sono panic kernel; niente priority
   inheritance), semaforo contatore. Mai da IRQ.

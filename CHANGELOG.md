@@ -1,5 +1,36 @@
 # Changelog — Tushi OS NEXT
 
+## M11 fase 4 hardware + parte fase 6 (2026-12-25)
+- APIC reale da MADT (ADR-012): LAPIC+IOAPIC, override IRQ,
+  timer LAPIC calibrato contro PIT, IRQ legacy su vettori 32-47
+  via IOAPIC, fallback PIC+PIT dichiarato e forzabile (\NOAPIC),
+  x2APIC in fallback. Marker APIC-OK / APIC-FALLBACK.
+- SMP: AP via INIT/SIPI (trampolino real-mode temporaneo),
+  GDT/TSS/timer per-CPU, IPI ping, work-queue, TLB shootdown su
+  kernel_unmap. SMP-OK cpus=4 in QEMU -smp 4 (contatori che
+  avanzano, IPI risposte, job completati); scheduler/processi
+  restano sul BSP, limite dichiarato. -smp 1 resta verde.
+- GOP multi-risoluzione: \video.cfg (SetMode esatto o
+  GOP-MODE-UNAVAILABLE senza schermo nero), desktop provato a
+  1024x768, 1280x800, 1920x1080 con screendump dimensioni+pixel e
+  click dock a coordinate scalate; frame cost compositor misurato
+  in QEMU/TCG (GFX-OK frame_ticks_x10, vedi TESTING.md).
+- Hardware report: syscall hwinfo + comando shell `hwinfo`
+  (CPU vendor/model/core, RAM, ACPI, PCI con driver associato),
+  marker HWREPORT-OK al boot e da shell.
+- NVMe polling completo: admin+IO queue, identify controller/
+  namespace, read/write/flush chunk 8 KiB PRP1+PRP2, TushiFS su
+  finestra sicura, persistenza due-boot (NVME-OK,
+  NVME-TUSHIFS-OK, NVME-PERSIST-OK), registry VFS, mai
+  auto-format. Namespace 1 e LBA 512 soltanto. xHCI resta
+  PIANIFICATO (una sola aggiunta storage per fase).
+- Desktop reliability: /bin/crashclient crasha in finestra; il
+  desktop lo reapa (WINDOW-DEAD) e resta vivo (F2 tema dopo il
+  crash), test permanente.
+- docs/REAL-HARDWARE-PLAN.md: primo boot live USB su ASUS/Acer,
+  Secure Boot off poi on/MOK, foto/log, recovery, criteri
+  pass/fail, HCL. Hardware reale NOT TESTED.
+
 ## M11 fase 3 — Sicurezza (2026-12-25)
 - Multiuser vero (ADR-010): uid/gid per processo, sessione
   desktop/shell/app uid/gid 1000, desktop sola CAP_DISPLAY, root

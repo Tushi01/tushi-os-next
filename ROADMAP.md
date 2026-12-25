@@ -145,7 +145,19 @@ Secure Boot di produzione: provisioning documentato in
 SECURITY.md, NON fatto. Login/password, SMAP/SMEP, KASLR/ASLR:
 non fatti, dichiarati.
 
+Fase 4 hardware + parte fase 6 IMPLEMENTATE + TESTATE (QEMU):
+APIC LAPIC+IOAPIC da MADT con timer calibrato e fallback PIC+PIT
+dichiarato (\NOAPIC), SMP con AP via INIT/SIPI (timer per-CPU, IPI
+ping, work-queue, TLB shootdown; scheduler/processi ancora solo
+BSP, dichiarato — ADR-012), GOP multi-risoluzione 1024x768 /
+1280x800 / 1920x1080 via \video.cfg con input scalato, report
+hardware (hwinfo/HWREPORT-OK), NVMe polling completo (admin+IO
+queue, TushiFS, persistenza due-boot), desktop che sopravvive a
+un client che crasha (test permanente). Piano primo boot reale:
+docs/REAL-HARDWARE-PLAN.md. Hardware reale NOT TESTED.
+
 ## Oltre M11 (non fatto, dichiarato)
-Hardware reale con Tushi (boot su ASUS/Acer, HCL vera), compatibilita'
-app terze Linux/Windows oltre le app nominate, SMP/APIC, NVMe/xHCI/HDA,
-journaling TushiFS, provisioning chiavi di produzione, login.
+Hardware reale con Tushi (boot su ASUS/Acer, HCL vera),
+compatibilita' app terze Linux/Windows oltre le app nominate,
+scheduler multi-core (runqueue per-CPU), xHCI/HDA, journaling
+TushiFS, provisioning chiavi di produzione, login.

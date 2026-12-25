@@ -3,17 +3,17 @@
 Regole: ogni feature ha una strategia di test; SKIP non e' mai PASS;
 un test non eseguito si dichiara NOT TESTED.
 
-## Suite (stato attuale M11 fase 3)
+## Suite (stato attuale M11 fase 4)
 
-1. **Host unit test** (`make test-host`, 14 suite in `tests/host/`,
+1. **Host unit test** (`make test-host`, 15 suite in `tests/host/`,
    ASan/UBSan): logica pura condivisa — ELF64/PE32+ ostili, PMM/VMM/
    heap/GDT/IDT, PCI/VirtIO decode, TushiFS, FAT32+SHA256/legacy
    pkg rifiutato, GPT, ACPI, net parser, gfx/scancode,
-   AHCI/UHCI/AC97 decode, **security** (cred/capability, SHA-512
-   FIPS, Ed25519 RFC 8032 + negativi, pacchetto v2).
-   Baseline M11 fase 3: **817 PASS / 0 FAIL** totali (103+35+115+
-   48+57+52+43+97+54+9+60+57+45+42; fat32 57->54: i check HMAC v1
-   sono diventati rifiuto legacy, copertura v2 in security).
+   AHCI/UHCI/AC97/NVMe decode, **security** (cred/capability,
+   SHA-512 FIPS, Ed25519 RFC 8032 + negativi, pacchetto v2).
+   Baseline M11 fase 4: **836 PASS / 0 FAIL** totali (103+35+115+
+   48+57+52+47+97+54+9+60+15+57+45+42; fase 4: ACPI 43->47 con
+   MADT CPU/IOAPIC/override, nuova suite NVMe 15).
 2. **Boot test QEMU** (`make test-boot`, `tests/boot_test.py` +
    `tests/boot_m9m10.py`): boot ESP/GPT con OVMF, marker seriali
    esatti M1-M11, screendump PPM pixel-check (+PNG se PIL presente,
@@ -21,14 +21,25 @@ un test non eseguito si dichiara NOT TESTED.
    firmato, fault indotti firmati, RAM 128/256/512 MiB, persistenza
    due-boot, corruzione FS rifiutata, shell interattiva, compat
    Linux/Windows, GUI con input PS/2 iniettato,
-   AHCI/UHCI/AC97/virtio-net con peer Python, installer su disco
+   AHCI/NVMe/UHCI/AC97/virtio-net con peer Python (NVMe pattern +
+   TushiFS + persistenza due-boot), installer su disco
    virtuale, sessione installata uid1000 senza self-test, update
    corrupt/wrongkey/legacy rifiutati, trial boot confermato e
    rollback automatico dopo 3 panic, Secure Boot OVMF snakeoil
-   (firmato boota, non firmato rifiutato).
-   Baseline M11 fase 3: **BOOT-TESTS PASS=137 FAIL=0 SKIP=0**
+   (firmato boota, non firmato rifiutato), APIC-OK + SMP-SKIP
+   single-cpu, HWREPORT-OK, shell `hwinfo`, desktop che
+   sopravvive a client che crasha (WINDOW-DEAD + F2 tema),
+   `-smp 4` SMP-OK cpus=4 (contatori/IPI/job), fallback `\NOAPIC`
+   PIC+PIT, GOP 1024x768 e 1920x1080 via `\video.cfg`
+   (screendump dimensioni+pixel, click dock scalato).
+   Baseline M11 fase 4: **BOOT-TESTS PASS=154 FAIL=0 SKIP=0**
    (con PIL, `make clean && make test` rc=0, 2026-12-25).
    Senza QEMU/OVMF la suite esce 1: uno skip non e' un pass.
+   Performance compositor misurata in QEMU/TCG (frame full-screen,
+   `GFX-OK frame_ticks_x10`, decimi di tick da 10 ms): 1280x800
+   ~8, 1024x768 ~44, 1920x1080 ~14 — varianza TCG alta, sono
+   misure di quel contesto, non performance hardware reale.
+   Hardware reale: NOT TESTED (docs/REAL-HARDWARE-PLAN.md).
 
 I risultati per milestone sotto sono lo storico registrato al momento
 di ciascuna chiusura; i conteggi correnti sono le baseline qui sopra.
@@ -266,22 +277,22 @@ quota shm per processo, lock output seriale unico klog/console.
   sollecitato/coerente. Limiti residui dichiarati: root-from-AHCI
   NOT TESTED, niente trial-boot counter, processi uid 0.
 
-## CI (M11 fase 2, conteggi fase 3)
+## CI (M11 fase 2, conteggi fase 4)
 
 `.github/workflows/ci.yml`, tre job paralleli su ubuntu-24.04,
 trigger push/pull_request/workflow_dispatch, log come artifact
 (`upload-artifact`, `if: always()`, retention 14 giorni):
 
 1. **host** (timeout 20m): apt clang/lld/gcc/make/python3/mtools,
-   `make` completa, `make test-host` con assert conteggi: 14 suite,
-   PASS totale >= 817, FAIL = 0.
+   `make` completa, `make test-host` con assert conteggi: 15 suite,
+   PASS totale >= 836, FAIL = 0.
 2. **boot** (timeout job 60m, step 50m): apt come sopra +
    qemu-system-x86/ovmf/python3-pil/sbsigntool (PIL apposta: niente
    SKIP PNG), verifica esplicita QEMU/OVMF/PIL presenti (assenza =
    failure), `make test-boot` — QEMU UEFI M1-M10 inclusi compat
    Linux/Windows, installer e update A/B/rollback/recovery, che
    stanno dentro la suite boot — con assert
-   `BOOT-TESTS PASS>=137 FAIL=0 SKIP=0`. Artifact: log, seriali,
+   `BOOT-TESTS PASS>=154 FAIL=0 SKIP=0`. Artifact: log, seriali,
    screendump PPM, WAV.
 3. **release** (timeout 20m): `make release`, `sha256sum -c
    SHA256SUMS`, artifact con immagini+note+log. Artefatto CI interno,
@@ -290,20 +301,21 @@ trigger push/pull_request/workflow_dispatch, log come artifact
 
 SKIP mai successo silenzioso: baseline PASS dichiarate nel workflow
 e qui; abbassarle e' una regressione di copertura, alzarle quando si
-aggiungono test. Escluso da CI, con motivo: hardware reale/SMP
-(niente device; Secure Boot OVMF snakeoil e' invece nella suite
-boot), rete slirp/Internet (peer locale nella suite), power-loss
-(restart pulito soltanto). Comandi CI simulati uno per uno in
-locale (M11 fase 3): make clean && make test rc=0, host 817/0,
-boot 137/0/0,
+aggiungono test. Escluso da CI, con motivo: hardware reale
+(niente device; Secure Boot OVMF snakeoil, SMP -smp 4 e NVMe
+sono invece nella suite boot), rete slirp/Internet (peer locale
+nella suite), power-loss (restart pulito soltanto). Comandi CI
+simulati uno per uno in locale (M11 fase 4): make clean && make
+test rc=0, host 836/0, boot 154/0/0,
 YAML valido. La prova CI vera resta **NOT TESTED** finche' il push
 del branch non produce una run GitHub Actions verde: fino ad allora
 non dichiarare "CI verde".
 
 ## NOT TESTED (dichiarati)
 
-Hardware reale, Secure Boot reale/di produzione, SMP/APIC, risoluzioni GOP diverse da
-1280x800 (desktop non provato oltre), GPU acceleration, NVMe/xHCI/
+Hardware reale, Secure Boot reale/di produzione, scheduler
+multi-core (AP solo kernel idle/work, ADR-012), risoluzioni GOP
+oltre 1024x768/1280x800/1920x1080, GPU acceleration, xHCI/
 HDA/e1000, dischi fisici, rete su slirp/Internet reale (peer locale
 soltanto, vedi sopra), durabilità
 power-loss (persistenza provata solo su restart QEMU pulito),
