@@ -280,6 +280,13 @@ $(BUILD)/compat/linux-posix: tests/compat/linux/linux_posix.c \
 	$(LLD) --build-id=none -z noexecstack \
 	    -T tests/compat/linux/linux.ld -o $@ \
 	    $(BUILD)/compat/linux_posix.o
+$(BUILD)/compat/linux-m12: tests/compat/linux/linux_m12.c \
+    tests/compat/linux/linux_sys.h tests/compat/linux/linux.ld | $(BUILD)
+	mkdir -p $(BUILD)/compat
+	$(CLANG) $(LINUX_CFLAGS) -c tests/compat/linux/linux_m12.c \
+	    -o $(BUILD)/compat/linux_m12.o
+	$(LLD) -T tests/compat/linux/linux.ld -o $@ \
+	    $(BUILD)/compat/linux_m12.o
 $(BUILD)/compat/libtushilinux.so.1: compat/linux/libtushilinux.c | $(BUILD)
 	mkdir -p $(dir $@)
 	$(CLANG) $(LINUX_CFLAGS) -fPIC -shared \
@@ -409,6 +416,7 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(BUILD)/compat/linux-hello $(BUILD)/compat/win-hello.exe \
     $(BUILD)/compat/win-bad.exe $(BUILD)/compat/kernel32.dll \
     $(BUILD)/compat/linux-posix $(BUILD)/compat/linux-dynamic \
+    $(BUILD)/compat/linux-m12 \
     $(BUILD)/compat/ld-tushi.so.1 \
     $(BUILD)/compat/libtushilinux.so.1 \
     $(BUILD)/compat/win-posix.exe $(BUILD)/compat/win-gui.exe \
@@ -424,6 +432,7 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
 	    $(BUILD)/compat/kernel32.dll:/lib/kernel32.dll \
 	    $(BUILD)/compat/linux-posix:/bin/linux-posix \
 	    $(BUILD)/compat/linux-dynamic:/bin/linux-dynamic \
+    $(BUILD)/compat/linux-m12:/bin/linux-m12 \
 	    $(BUILD)/compat/ld-tushi.so.1:/lib/ld-tushi.so.1 \
 	    $(BUILD)/compat/libtushilinux.so.1:/lib/libtushilinux.so.1 \
 	    $(BUILD)/compat/win-posix.exe:/bin/win-posix.exe \

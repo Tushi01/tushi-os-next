@@ -1,0 +1,616 @@
+/* linux-m12: named Linux-ABI app proving the M12 Linux
+ * Foundation surface — execve (argv/envp/fd/CLOEXEC/handler
+ * reset/rollback/dynamic interp/de-exec threads), cwd/dirfd,
+ * rename/truncate/fsync/umask/statx/readlink/waitid/prctl,
+ * madvise/mremap, signals (INT/TERM/CHLD/ABRT/sigsuspend),
+ * multithread futex mutex+barrier exact counter.
+ * Exit 13 on full success; M12-FAIL <n> + exit n otherwise.
+ * Modes (argv[1]): exec-target, exec-thread-target. */
+#include "linux_sys.h"
+
+static int slen(const char *s) { int n = 0; while (s[n]) n++; return n; }
+static void put(const char *s) { lx_write(1, s, (lx_ulong)slen(s)); }
+static int seq(const char *a, const char *b)
+{
+    int i = 0;
+    while (a[i] && a[i] == b[i]) i++;
+    return a[i] == b[i];
+}
+static void fail(int n)
+{
+    char buf[16] = "M12-FAIL ";
+    int i = 9;
+    if (n >= 100) buf[i++] = (char)('0' + n / 100);
+    if (n >= 10) buf[i++] = (char)('0' + (n / 10) % 10);
+    buf[i++] = (char)('0' + n % 10);
+    buf[i++] = '\n';
+    lx_write(1, buf, (lx_ulong)i);
+    lx_exit_group(n);
+}
+#define CHECK(cond, n) do { if (!(cond)) fail(n); } while (0)
+static long S(long n, long a, long b, long c)
+{ return lx_sys6(n, a, b, c, 0, 0, 0); }
+static long S6(long n, long a, long b, long c, long d, long e, long f)
+{ return lx_sys6(n, a, b, c, d, e, f); }
+static int atoi_(const char *s)
+{
+    int v = 0;
+    while (*s >= '0' && *s <= '9') v = v * 10 + (*s++ - '0');
+    return v;
+}
+static int wait_code(long pid)
+{
+    int st = 0;
+    long r;
+    do {
+        r = S6(LX_SYS_WAIT4, pid, (long)&st, 0, 0, 0, 0);
+    } while (r == -LX_EINTR); /* SIGCHLD handler installed */
+    if (r != pid)
+        return -1;
+    if ((st & 0x7f) != 0)
+        return -2;
+    return (st >> 8) & 0xff;
+}
+static void install(int sig, void *handler)
+{
+    struct lx_sigaction sa;
+    for (int i = 0; i < (int)sizeof(sa); i++) ((char *)&sa)[i] = 0;
+    sa.handler = handler;
+    if (S6(LX_SYS_RT_SIGACTION, sig, (long)&sa, 0, 8, 0, 0) != 0)
+        fail(200);
+}
+static volatile int g_int, g_term, g_chld, g_abrt, g_usr1;
+static void h_int(int s) { (void)s; g_int++; }
+static void h_term(int s) { (void)s; g_term++; }
+static void h_chld(int s) { (void)s; g_chld++; }
+static void h_abrt(int s) { (void)s; g_abrt++; }
+static void h_usr1(int s) { (void)s; g_usr1++; }
+
+/* clone thread trampoline (same pattern as linux-posix) */
+__asm__(
+    ".globl m12_clone_thread\n"
+    "m12_clone_thread:\n"
+    "  push %rbx\n  push %r12\n  push %r13\n  push %r14\n  push %r15\n"
+    "  mov %rdi, %r12\n"
+    "  mov %rsi, %r13\n"
+    "  mov %rdx, %rsi\n"
+    "  mov %rcx, %rdi\n"
+    "  mov %r8, %rdx\n"
+    "  mov %r9, %r10\n"
+    "  mov 48(%rsp), %r8\n"
+    "  xor %r9d, %r9d\n"
+    "  mov $56, %eax\n  syscall\n"
+    "  test %rax, %rax\n  jnz m12_clone_parent\n"
+    "  mov %r13, %rdi\n  call *%r12\n"
+    "  mov %rax, %rdi\n  mov $60, %eax\n  syscall\n"
+    "  hlt\n"
+    "m12_clone_parent: pop %r15\n  pop %r14\n  pop %r13\n"
+    "  pop %r12\n  pop %rbx\n  ret\n");
+extern long m12_clone_thread(void *fn, void *arg, void *stack_top,
+                             unsigned long flags, int *ptid, int *ctid,
+                             void *tls);
+#define THREAD_FLAGS (LX_CLONE_VM | LX_CLONE_FS | LX_CLONE_SIGHAND | \
+                      LX_CLONE_THREAD | LX_CLONE_PARENT_SETTID | \
+                      LX_CLONE_CHILD_SETTID | LX_CLONE_CHILD_CLEARTID)
+
+/* futex mutex + barrier for the multithread counter */
+static volatile int g_mutex, g_counter, g_barrier_gen, g_barrier_n;
+static void mutex_lock(void)
+{
+    for (;;) {
+        int expected = 0;
+        if (__atomic_compare_exchange_n(&g_mutex, &expected, 1, 0,
+                                        __ATOMIC_ACQUIRE,
+                                        __ATOMIC_RELAXED))
+            return;
+        S6(LX_SYS_FUTEX, (long)&g_mutex,
+           LX_FUTEX_WAIT | LX_FUTEX_PRIVATE, 1, 0, 0, 0);
+    }
+}
+static void mutex_unlock(void)
+{
+    __atomic_store_n(&g_mutex, 0, __ATOMIC_RELEASE);
+    S6(LX_SYS_FUTEX, (long)&g_mutex,
+       LX_FUTEX_WAKE | LX_FUTEX_PRIVATE, 1, 0, 0, 0);
+}
+static void barrier(int total)
+{
+    int gen = __atomic_load_n(&g_barrier_gen, __ATOMIC_ACQUIRE);
+    if (__atomic_add_fetch(&g_barrier_n, 1, __ATOMIC_ACQ_REL) ==
+        total) {
+        __atomic_store_n(&g_barrier_n, 0, __ATOMIC_RELEASE);
+        __atomic_add_fetch(&g_barrier_gen, 1, __ATOMIC_ACQ_REL);
+        S6(LX_SYS_FUTEX, (long)&g_barrier_gen,
+           LX_FUTEX_WAKE | LX_FUTEX_PRIVATE, total, 0, 0, 0);
+    } else {
+        while (__atomic_load_n(&g_barrier_gen, __ATOMIC_ACQUIRE) ==
+               gen)
+            S6(LX_SYS_FUTEX, (long)&g_barrier_gen,
+               LX_FUTEX_WAIT | LX_FUTEX_PRIVATE, gen, 0, 0, 0);
+    }
+}
+#define NTHREADS 4
+#define PER_THREAD 5000
+static long counter_fn(void *arg)
+{
+    (void)arg;
+    barrier(NTHREADS);
+    for (int i = 0; i < PER_THREAD; i++) {
+        mutex_lock();
+        g_counter++;
+        mutex_unlock();
+    }
+    barrier(NTHREADS);
+    return 0;
+}
+static long sleeper_fn(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        struct lx_timespec ts = {5, 0};
+        S(LX_SYS_NANOSLEEP, (long)&ts, 0, 0);
+    }
+    return 0;
+}
+
+static int exec_target(int argc, char **argv, char **envp)
+{
+    /* argv: prog exec-target <keepfd> <cloexecfd> */
+    CHECK(argc == 4, 101);
+    CHECK(seq(argv[1], "exec-target"), 102);
+    int env_ok = 0;
+    for (int i = 0; envp[i]; i++)
+        if (seq(envp[i], "M12_ENV=present"))
+            env_ok = 1;
+    CHECK(env_ok, 103);
+    int keepfd = atoi_(argv[2]);
+    int cloexecfd = atoi_(argv[3]);
+    char buf[8];
+    /* inherited fd, shared offset: parent read 4, we read next 4 */
+    CHECK(lx_read(keepfd, buf, 4) == 4, 104);
+    CHECK(buf[0] != 'B', 105); /* not the start of the motd */
+    /* CLOEXEC fd is closed */
+    CHECK(lx_read(cloexecfd, buf, 1) == -LX_EBADF, 106);
+    /* handler reset: SIGUSR1 caught -> DFL, SIGUSR2 IGN kept */
+    struct lx_sigaction old;
+    for (int i = 0; i < (int)sizeof(old); i++) ((char *)&old)[i] = 0;
+    CHECK(S6(LX_SYS_RT_SIGACTION, LX_SIGUSR1, 0, (long)&old, 8, 0,
+             0) == 0, 107);
+    CHECK(old.handler == LX_SIG_DFL, 108);
+    CHECK(S6(LX_SYS_RT_SIGACTION, LX_SIGUSR2, 0, (long)&old, 8, 0,
+             0) == 0, 109);
+    CHECK(old.handler == LX_SIG_IGN, 110);
+    /* blocked mask preserved: SIGUSR1 was blocked pre-exec */
+    unsigned long mask = 0;
+    CHECK(S6(LX_SYS_RT_SIGPROCMASK, LX_SIG_BLOCK, 0, (long)&mask, 8,
+             0, 0) == 0, 111);
+    CHECK(mask & (1UL << (LX_SIGUSR1 - 1)), 112);
+    put("M12-EXEC-TARGET-OK\n");
+    return 43;
+}
+
+int m12_main(long *sp)
+{
+    long argc = sp[0];
+    char **argv = (char **)(sp + 1);
+    char **envp = argv + argc + 1;
+    if (argc >= 2 && seq(argv[1], "exec-target"))
+        return exec_target((int)argc, argv, envp);
+    if (argc >= 2 && seq(argv[1], "exec-thread-target")) {
+        put("M12-EXEC-THREAD-OK\n");
+        return 44;
+    }
+    long pid = lx_getpid();
+    CHECK(pid > 0, 1);
+    CHECK(S(LX_SYS_GETTID, 0, 0, 0) == pid, 2);
+    CHECK(S(LX_SYS_GETPPID, 0, 0, 0) > 0, 3);
+    CHECK(S(218, 0, 0, 0) == pid, 4); /* set_tid_address */
+
+    /* ---------- execve failures: rollback, process alive ------ */
+    char *bad_argv[] = {(char *)"x", 0};
+    char *bad_envp[] = {0};
+    CHECK(S6(LX_SYS_EXECVE, (long)"/bin/non-esiste", (long)bad_argv,
+             (long)bad_envp, 0, 0, 0) == -LX_ENOENT, 5);
+    {
+        long bfd = lx_openat(LX_AT_FDCWD, "/home/badexec",
+                             LX_O_WRONLY | LX_O_CREAT | LX_O_TRUNC,
+                             0755);
+        CHECK(bfd >= 0, 6);
+        lx_write(bfd, "not an elf", 10);
+        lx_close((int)bfd);
+        S(LX_SYS_CHMOD, (long)"/home/badexec", 0755, 0);
+    }
+    CHECK(S6(LX_SYS_EXECVE, (long)"/home/badexec", (long)bad_argv,
+             (long)bad_envp, 0, 0, 0) == -LX_ENOEXEC, 6);
+    CHECK(S6(LX_SYS_EXECVE, (long)"/bin", (long)bad_argv,
+             (long)bad_envp, 0, 0, 0) == -LX_EACCES, 7);
+    CHECK(S6(LX_SYS_EXECVE, 0x1000, (long)bad_argv, (long)bad_envp,
+             0, 0, 0) == -LX_EFAULT, 8);
+    CHECK(S6(LX_SYS_EXECVE, (long)"/bin/linux-m12", 0x1000,
+             (long)bad_envp, 0, 0, 0) == -LX_EFAULT, 9);
+    long nfd = lx_openat(LX_AT_FDCWD, "/home/noexec",
+                         LX_O_WRONLY | LX_O_CREAT | LX_O_TRUNC, 0600);
+    CHECK(nfd >= 0, 10);
+    lx_write(nfd, "x", 1);
+    lx_close((int)nfd);
+    CHECK(S6(LX_SYS_EXECVE, (long)"/home/noexec", (long)bad_argv,
+             (long)bad_envp, 0, 0, 0) == -LX_EACCES, 11);
+    put("M12-EXEC-ROLLBACK-OK\n");
+
+    /* ---------- execve success via fork ----------------------- */
+    long keepfd = lx_openat(LX_AT_FDCWD, "/etc/motd", LX_O_RDONLY, 0);
+    long cloexecfd = lx_openat(LX_AT_FDCWD, "/etc/motd",
+                               LX_O_RDONLY | LX_O_CLOEXEC, 0);
+    CHECK(keepfd >= 3 && cloexecfd >= 3, 12);
+    char b4[4];
+    CHECK(lx_read(keepfd, b4, 4) == 4, 13);
+    long child = S(LX_SYS_FORK, 0, 0, 0);
+    CHECK(child >= 0, 14);
+    if (child == 0) {
+        install(LX_SIGUSR1, (void *)h_usr1);
+        install(LX_SIGUSR2, LX_SIG_IGN);
+        unsigned long block = 1UL << (LX_SIGUSR1 - 1);
+        S6(LX_SYS_RT_SIGPROCMASK, LX_SIG_BLOCK, (long)&block, 0, 8,
+           0, 0);
+        char kbuf[8], cbuf[8];
+        kbuf[0] = (char)('0' + keepfd);
+        kbuf[1] = 0;
+        cbuf[0] = (char)('0' + cloexecfd);
+        cbuf[1] = 0;
+        char *eargv[] = {(char *)"linux-m12", (char *)"exec-target",
+                         kbuf, cbuf, 0};
+        char *eenvp[] = {(char *)"M12_ENV=present", 0};
+        S6(LX_SYS_EXECVE, (long)"/bin/linux-m12", (long)eargv,
+           (long)eenvp, 0, 0, 0);
+        lx_exit_group(3); /* exec returned: failure */
+    }
+    CHECK(wait_code(child) == 43, 15);
+    /* dynamic ELF through execve (PT_INTERP ld-tushi) */
+    child = S(LX_SYS_FORK, 0, 0, 0);
+    if (child == 0) {
+        char *dargv[] = {(char *)"linux-dynamic", 0};
+        char *denv[] = {0};
+        S6(LX_SYS_EXECVE, (long)"/bin/linux-dynamic", (long)dargv,
+           (long)denv, 0, 0, 0);
+        lx_exit_group(3);
+    }
+    CHECK(wait_code(child) == 12, 16);
+    lx_close((int)keepfd);
+    lx_close((int)cloexecfd);
+    put("M12-EXEC-OK\n");
+
+    /* ---------- execve with live thread (de-exec) ------------- */
+    child = S(LX_SYS_FORK, 0, 0, 0);
+    if (child == 0) {
+        void *stack = (void *)lx_mmap(0, 65536,
+                                      LX_PROT_READ | LX_PROT_WRITE,
+                                      LX_MAP_PRIVATE |
+                                          LX_MAP_ANONYMOUS,
+                                      -1, 0);
+        int ptid = 0, ctid = 0;
+        long tid = m12_clone_thread((void *)sleeper_fn, 0,
+                                    (char *)stack + 65536,
+                                    THREAD_FLAGS, &ptid, &ctid, 0);
+        if (tid <= 0)
+            lx_exit_group(4);
+        char *targv[] = {(char *)"linux-m12",
+                         (char *)"exec-thread-target", 0};
+        char *tenv[] = {0};
+        S6(LX_SYS_EXECVE, (long)"/bin/linux-m12", (long)targv,
+           (long)tenv, 0, 0, 0);
+        lx_exit_group(5);
+    }
+    CHECK(wait_code(child) == 44, 17);
+    put("M12-EXEC-DEEXEC-OK\n");
+
+    /* ---------- cwd / dirfd / FS ------------------------------ */
+    CHECK(S(LX_SYS_UMASK, 022, 0, 0) >= 0, 20);
+    S(LX_SYS_UNLINK, (long)"/home/m12dir/f1", 0, 0);
+    S(LX_SYS_UNLINK, (long)"/home/m12dir/f2", 0, 0);
+    S(84, (long)"/home/m12dir/sub", 0, 0);
+    S(84, (long)"/home/m12dir", 0, 0);
+    CHECK(S(LX_SYS_MKDIR, (long)"/home/m12dir", 0755, 0) == 0, 21);
+    CHECK(S(LX_SYS_MKDIR, (long)"/home/m12dir", 0755, 0) == -LX_EEXIST,
+          22);
+    CHECK(S(LX_SYS_CHDIR, (long)"/home/m12dir", 0, 0) == 0, 23);
+    char cwd[128];
+    CHECK(S(LX_SYS_GETCWD, (long)cwd, sizeof(cwd), 0) > 0, 24);
+    CHECK(seq(cwd, "/home/m12dir"), 25);
+    CHECK(S(LX_SYS_CHDIR, (long)"/etc/motd", 0, 0) == -LX_ENOTDIR,
+          26);
+    CHECK(S(LX_SYS_CHDIR, (long)"/non-esiste", 0, 0) == -LX_ENOENT,
+          27);
+    /* relative create with mode+umask: 0666 & ~022 = 0644 */
+    long fd = lx_openat(LX_AT_FDCWD, "f1",
+                        LX_O_RDWR | LX_O_CREAT | LX_O_TRUNC, 0666);
+    CHECK(fd >= 0, 28);
+    struct lx_stat st;
+    CHECK(S(LX_SYS_FSTAT, fd, (long)&st, 0) == 0, 29);
+    CHECK((st.st_mode & 0777) == 0644, 30);
+    CHECK(lx_write(fd, "0123456789", 10) == 10, 31);
+    /* pwrite does not move offset; pread neither */
+    CHECK(S6(LX_SYS_PWRITE64, fd, (long)"AB", 2, 2, 0, 0) == 2, 32);
+    CHECK(S6(LX_SYS_LSEEK, fd, 0, LX_SEEK_CUR, 0, 0, 0) == 10, 33);
+    char buf[64];
+    CHECK(S6(LX_SYS_PREAD64, fd, (long)buf, 10, 0, 0, 0) == 10, 34);
+    CHECK(buf[2] == 'A' && buf[3] == 'B' && buf[9] == '9', 35);
+    CHECK(S(LX_SYS_FSYNC, fd, 0, 0) == 0, 36);
+    CHECK(S(LX_SYS_FDATASYNC, fd, 0, 0) == 0, 37);
+    /* ftruncate + truncate */
+    CHECK(S(LX_SYS_FTRUNCATE, fd, 4, 0) == 0, 38);
+    CHECK(S(LX_SYS_FSTAT, fd, (long)&st, 0) == 0 && st.st_size == 4,
+          39);
+    CHECK(S(LX_SYS_TRUNCATE, (long)"f1", 12, 0) == 0, 40);
+    CHECK(S(LX_SYS_STAT, (long)"./f1", (long)&st, 0) == 0 &&
+              st.st_size == 12,
+          41);
+    lx_close((int)fd);
+    /* dirfd operations */
+    long dfd = lx_openat(LX_AT_FDCWD, "/home/m12dir",
+                         LX_O_RDONLY | LX_O_DIRECTORY, 0);
+    CHECK(dfd >= 0, 42);
+    fd = lx_openat(dfd, "f1", LX_O_RDONLY, 0);
+    CHECK(fd >= 0, 43);
+    CHECK(lx_read(fd, buf, 4) == 4 && buf[0] == '0', 44);
+    lx_close((int)fd);
+    CHECK(lx_openat(dfd, "../m12dir/f1", LX_O_RDONLY, 0) >= 0, 45);
+    CHECK(S6(LX_SYS_NEWFSTATAT, dfd, (long)"f1", (long)&st, 0, 0,
+             0) == 0,
+          46);
+    CHECK(S6(262, dfd, (long)"", (long)&st, LX_AT_EMPTY_PATH, 0, 0) ==
+              0 &&
+              (st.st_mode & 0170000) == 0040000,
+          47);
+    CHECK(S6(LX_SYS_MKDIRAT, dfd, (long)"sub", 0755, 0, 0, 0) == 0,
+          48);
+    CHECK(S6(LX_SYS_RENAMEAT, dfd, (long)"f1", dfd, (long)"f2", 0, 0) ==
+              0,
+          49);
+    CHECK(S(LX_SYS_STAT, (long)"f1", (long)&st, 0) == -LX_ENOENT,
+          50);
+    CHECK(S(LX_SYS_STAT, (long)"f2", (long)&st, 0) == 0, 51);
+    /* rename replace existing file */
+    fd = lx_openat(LX_AT_FDCWD, "f1", LX_O_WRONLY | LX_O_CREAT, 0644);
+    CHECK(fd >= 0, 52);
+    lx_write(fd, "new", 3);
+    lx_close((int)fd);
+    CHECK(S(LX_SYS_RENAME, (long)"f1", (long)"f2", 0) == 0, 53);
+    fd = lx_openat(LX_AT_FDCWD, "f2", LX_O_RDONLY, 0);
+    CHECK(lx_read(fd, buf, 3) == 3 && buf[0] == 'n', 54);
+    lx_close((int)fd);
+    /* unlink/rmdir errno distinction */
+    CHECK(S(LX_SYS_UNLINK, (long)"sub", 0, 0) == -LX_EISDIR, 55);
+    CHECK(S(84, (long)"f2", 0, 0) == -LX_ENOTDIR, 56);
+    CHECK(S6(LX_SYS_UNLINKAT, dfd, (long)"sub", LX_AT_REMOVEDIR, 0,
+             0, 0) == 0,
+          57);
+    /* readlink/symlink honest errors */
+    CHECK(S6(LX_SYS_READLINKAT, dfd, (long)"f2", (long)buf, 64, 0,
+             0) == -LX_EINVAL,
+          58);
+    CHECK(S6(LX_SYS_READLINK, (long)"/non-esiste", (long)buf, 64, 0,
+             0, 0) == -LX_ENOENT,
+          59);
+    CHECK(S(LX_SYS_SYMLINK, (long)"f2", (long)"link", 0) == -LX_EPERM,
+          60);
+    /* access/faccessat with real mode check */
+    CHECK(S(LX_SYS_CHMOD, (long)"f2", 0000, 0) == 0, 61);
+    CHECK(S(LX_SYS_ACCESS, (long)"f2", 4, 0) == -LX_EACCES, 62);
+    CHECK(S6(LX_SYS_FACCESSAT, dfd, (long)"f2", 4, 0, 0, 0) ==
+              -LX_EACCES,
+          63);
+    CHECK(S6(LX_SYS_FACCESSAT2, dfd, (long)"f2", 0, 0, 0, 0) == 0,
+          64);
+    CHECK(S(LX_SYS_CHMOD, (long)"f2", 0644, 0) == 0, 65);
+    CHECK(S(LX_SYS_ACCESS, (long)"f2", 6, 0) == 0, 66);
+    /* statx */
+    unsigned char stx[256];
+    for (int i = 0; i < 256; i++) stx[i] = 0;
+    CHECK(S6(LX_SYS_STATX, dfd, (long)"f2", 0, 0x7ff, (long)stx, 0) ==
+              0,
+          67);
+    CHECK(*(unsigned short *)(stx + 28) ==
+              (unsigned short)(0100000 | 0644),
+          68);
+    CHECK(*(long *)(stx + 40) == 3, 69); /* stx_size */
+    /* fchdir */
+    CHECK(S(LX_SYS_CHDIR, (long)"/", 0, 0) == 0, 70);
+    CHECK(S(LX_SYS_FCHDIR, dfd, 0, 0) == 0, 71);
+    CHECK(S(LX_SYS_GETCWD, (long)cwd, sizeof(cwd), 0) > 0 &&
+              seq(cwd, "/home/m12dir"),
+          72);
+    lx_close((int)dfd);
+    CHECK(S(LX_SYS_CHDIR, (long)"/", 0, 0) == 0, 73);
+    put("M12-FS-OK\n");
+
+    /* ---------- prctl / arch / groups / prlimit --------------- */
+    CHECK(S(LX_SYS_PRCTL, 15, (long)"m12name", 0) == 0, 74);
+    char namebuf[16];
+    CHECK(S(LX_SYS_PRCTL, 16, (long)namebuf, 0) == 0, 75);
+    CHECK(seq(namebuf, "m12name"), 76);
+    CHECK(S(LX_SYS_PRCTL, 3, 0, 0) == 1, 77);
+    CHECK(S(LX_SYS_PRCTL, 4, 0, 0) == 0, 78);
+    CHECK(S(LX_SYS_PRCTL, 3, 0, 0) == 0, 79);
+    CHECK(S(LX_SYS_PRCTL, 4, 1, 0) == 0, 80);
+    CHECK(S(LX_SYS_PRCTL, 9999, 0, 0) == -LX_EINVAL, 81);
+    unsigned long gs = 0;
+    static char gs_area[64];
+    CHECK(S(LX_SYS_ARCH_PRCTL, LX_ARCH_SET_GS, (long)gs_area, 0) == 0,
+          82);
+    CHECK(S(LX_SYS_ARCH_PRCTL, LX_ARCH_GET_GS, (long)&gs, 0) == 0 &&
+              gs == (unsigned long)gs_area,
+          83);
+    CHECK(S(LX_SYS_ARCH_PRCTL, 0x1001, 0, 0) == 0, 84);
+    int groups[4];
+    CHECK(S(LX_SYS_GETGROUPS, 4, (long)groups, 0) == 1, 85);
+    unsigned long rlim[2];
+    CHECK(S6(LX_SYS_PRLIMIT64, 0, 7, 0, (long)rlim, 0, 0) == 0 &&
+              rlim[0] == 32,
+          86);
+    put("M12-PRCTL-OK\n");
+
+    /* ---------- memory ---------------------------------------- */
+    void *page = (void *)lx_mmap(0, 8192,
+                                 LX_PROT_READ | LX_PROT_WRITE,
+                                 LX_MAP_PRIVATE | LX_MAP_ANONYMOUS,
+                                 -1, 0);
+    CHECK((long)page > 0, 87);
+    ((volatile int *)page)[0] = 111;
+    ((volatile int *)page)[1024] = 222;
+    CHECK(S(LX_SYS_MADVISE, (long)page, 4096, LX_MADV_DONTNEED) == 0,
+          88);
+    CHECK(((volatile int *)page)[0] == 0, 89);
+    CHECK(((volatile int *)page)[1024] == 222, 90);
+    CHECK(S(LX_SYS_MADVISE, (long)page, 4096, 999) == -LX_EINVAL,
+          91);
+    /* mremap grow with copy, shrink in place */
+    void *grown = (void *)S6(LX_SYS_MREMAP, (long)page, 8192, 16384,
+                             LX_MREMAP_MAYMOVE, 0, 0);
+    CHECK((long)grown > 0, 92);
+    CHECK(((volatile int *)grown)[1024] == 222, 93);
+    ((volatile int *)grown)[3000] = 333;
+    CHECK(((volatile int *)grown)[3000] == 333, 94);
+    void *shrunk = (void *)S6(LX_SYS_MREMAP, (long)grown, 16384,
+                              4096, 0, 0, 0);
+    CHECK(shrunk == grown, 95);
+    /* partial munmap: second page survives */
+    void *two = (void *)lx_mmap(0, 8192, LX_PROT_READ | LX_PROT_WRITE,
+                                LX_MAP_PRIVATE | LX_MAP_ANONYMOUS,
+                                -1, 0);
+    CHECK((long)two > 0, 96);
+    ((volatile int *)two)[1024] = 777;
+    CHECK(lx_munmap(two, 4096) == 0, 97);
+    CHECK(((volatile int *)two)[1024] == 777, 98);
+    child = S(LX_SYS_FORK, 0, 0, 0);
+    if (child == 0) {
+        install(LX_SIGSEGV, LX_SIG_DFL);
+        volatile int v = ((volatile int *)two)[0];
+        lx_exit_group(v == 777 ? 0 : 3);
+    }
+    {
+        int st2 = 0;
+        CHECK(S6(LX_SYS_WAIT4, child, (long)&st2, 0, 0, 0, 0) ==
+                  child,
+              99);
+        CHECK((st2 & 0x7f) == LX_SIGSEGV, 100);
+    }
+    /* MAP_SHARED honest ENOSYS, hostile pointers EFAULT */
+    CHECK(lx_mmap(0, 4096, LX_PROT_READ | LX_PROT_WRITE,
+                  LX_MAP_SHARED | LX_MAP_ANONYMOUS, -1, 0) == -38,
+          120);
+    CHECK(lx_read(0, (void *)0x1000, 4) == -LX_EFAULT, 121);
+    CHECK(S(LX_SYS_STAT, (long)"/etc/motd", 0x1000, 0) == -LX_EFAULT,
+          122);
+    /* brk grow/shrink */
+    long brk0 = lx_brk(0);
+    CHECK(brk0 > 0, 123);
+    CHECK(lx_brk((void *)(brk0 + 8192)) == brk0 + 8192, 124);
+    ((volatile char *)brk0)[0] = 5;
+    CHECK(((volatile char *)brk0)[0] == 5, 125);
+    CHECK(lx_brk((void *)brk0) == brk0, 126);
+    put("M12-MEM-OK\n");
+
+    /* ---------- signals --------------------------------------- */
+    install(LX_SIGINT, (void *)h_int);
+    install(LX_SIGTERM, (void *)h_term);
+    install(LX_SIGABRT, (void *)h_abrt);
+    CHECK(S(LX_SYS_KILL, pid, LX_SIGINT, 0) == 0 && g_int == 1, 130);
+    CHECK(S(LX_SYS_KILL, pid, LX_SIGTERM, 0) == 0 && g_term == 1,
+          131);
+    CHECK(S(LX_SYS_KILL, pid, LX_SIGABRT, 0) == 0 && g_abrt == 1,
+          132);
+    CHECK(S(LX_SYS_KILL, 99999, LX_SIGTERM, 0) == -LX_ESRCH, 133);
+    /* SIGCHLD + waitid */
+    install(LX_SIGCHLD, (void *)h_chld);
+    child = S(LX_SYS_FORK, 0, 0, 0);
+    if (child == 0)
+        lx_exit_group(9);
+    unsigned char info[128];
+    for (int i = 0; i < 128; i++) info[i] = 0;
+    long wr = S6(LX_SYS_WAITID, 1, child, (long)info, 4, 0, 0);
+    CHECK(wr == 0 || wr == -LX_EINTR, 134);
+    if (wr == -LX_EINTR) {
+        wr = S6(LX_SYS_WAITID, 1, child, (long)info, 4, 0, 0);
+        CHECK(wr == 0, 135);
+    }
+    CHECK(*(int *)(info + 16) == (int)child, 136); /* si_pid */
+    CHECK(*(int *)(info + 24) == 9, 137);          /* si_status */
+    CHECK(*(int *)(info + 8) == 1, 138);           /* CLD_EXITED */
+    /* waitid WNOHANG with running child: zeroed siginfo */
+    child = S(LX_SYS_FORK, 0, 0, 0);
+    if (child == 0) {
+        struct lx_timespec ts = {0, 200 * 1000 * 1000};
+        S(LX_SYS_NANOSLEEP, (long)&ts, 0, 0);
+        lx_exit_group(6);
+    }
+    for (int i = 0; i < 128; i++) info[i] = 0xaa;
+    CHECK(S6(LX_SYS_WAITID, 1, child, (long)info, 4 | 1, 0, 0) == 0,
+          139);
+    CHECK(*(int *)(info + 16) == 0, 140);
+    CHECK(wait_code(child) == 6, 141);
+    CHECK(S6(LX_SYS_WAITID, 1, 99999, (long)info, 4, 0, 0) ==
+              -LX_ECHILD,
+          142);
+    /* rt_sigsuspend: child wakes us with SIGUSR1 */
+    install(LX_SIGUSR1, (void *)h_usr1);
+    child = S(LX_SYS_FORK, 0, 0, 0);
+    if (child == 0) {
+        struct lx_timespec ts = {0, 50 * 1000 * 1000};
+        S(LX_SYS_NANOSLEEP, (long)&ts, 0, 0);
+        S(LX_SYS_KILL, pid, LX_SIGUSR1, 0);
+        lx_exit_group(0);
+    }
+    unsigned long empty_mask = 0;
+    long sr = S6(LX_SYS_RT_SIGSUSPEND, (long)&empty_mask, 8, 0, 0, 0,
+                 0);
+    CHECK(sr == -LX_EINTR && g_usr1 >= 1, 143);
+    CHECK(wait_code(child) == 0, 144);
+    put("M12-SIGNAL-OK\n");
+
+    /* ---------- threads: exact counter under futex mutex ------ */
+    g_counter = 0;
+    g_barrier_gen = 0;
+    g_barrier_n = 0;
+    int ctids[NTHREADS];
+    for (int i = 0; i < NTHREADS; i++) {
+        void *stack = (void *)lx_mmap(0, 65536,
+                                      LX_PROT_READ | LX_PROT_WRITE,
+                                      LX_MAP_PRIVATE |
+                                          LX_MAP_ANONYMOUS,
+                                      -1, 0);
+        CHECK((long)stack > 0, 150);
+        int ptid = 0;
+        ctids[i] = 0;
+        long tid = m12_clone_thread((void *)counter_fn, 0,
+                                    (char *)stack + 65536,
+                                    THREAD_FLAGS, &ptid, &ctids[i],
+                                    0);
+        CHECK(tid > 0 && ptid == (int)tid, 151);
+    }
+    for (int i = 0; i < NTHREADS; i++) {
+        int spins = 0;
+        while (ctids[i] != 0 && spins < 500) {
+            struct lx_timespec to = {0, 100 * 1000 * 1000};
+            S6(LX_SYS_FUTEX, (long)&ctids[i],
+               LX_FUTEX_WAIT | LX_FUTEX_PRIVATE, ctids[i], (long)&to,
+               0, 0);
+            spins++;
+        }
+        CHECK(ctids[i] == 0, 152);
+    }
+    CHECK(g_counter == NTHREADS * PER_THREAD, 153);
+    put("M12-THREAD-OK\n");
+    put("M12-APP-OK\n");
+    return 13;
+}
+
+__asm__(
+    ".globl _start\n"
+    "_start:\n"
+    "  mov %rsp, %rdi\n"
+    "  and $-16, %rsp\n"
+    "  call m12_main\n"
+    "  mov %rax, %rdi\n"
+    "  mov $231, %eax\n"
+    "  syscall\n"
+    "  hlt\n");

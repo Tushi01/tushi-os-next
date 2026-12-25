@@ -918,6 +918,15 @@ def main():
           and "LINUX-FAIL" not in serial
           and "WIN-FAIL" not in serial,
           serial.strip()[-300:])
+    check("m12 linux foundation: execve/fs/mem/signal/thread markers",
+          all(m in serial for m in ["M12-EXEC-ROLLBACK-OK",
+              "M12-EXEC-TARGET-OK", "M12-EXEC-OK",
+              "M12-EXEC-THREAD-OK", "M12-EXEC-DEEXEC-OK",
+              "M12-FS-OK", "M12-PRCTL-OK", "M12-MEM-OK",
+              "M12-SIGNAL-OK", "M12-THREAD-OK", "M12-APP-OK",
+              "COMPAT-LINUX-M12-OK"])
+          and "M12-FAIL" not in serial,
+          serial.strip()[-300:])
     check("m11 fase5 compat: posix/dynamic/win32 markers",
           all(m in serial for m in ["LINUX-SIGNAL-OK",
               "LINUX-PIPE-OK", "LINUX-SIGPIPE-OK", "LINUX-FORK-OK",

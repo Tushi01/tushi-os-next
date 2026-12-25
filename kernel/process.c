@@ -1539,6 +1539,30 @@ void process_exec_warmup(void)
             frame_free(pa);
         }
     }
+    /* Kernel-stack slots (M12): a slot used for the first time
+     * allocates a kernel page-table page (1 PT covers 2 slots)
+     * that is never freed, which frame accounting would report
+     * as a leak when concurrency first reaches that slot.
+     * Pre-create every slot's tables the same way. A slot in
+     * use already has its tables: kernel_map fails and the
+     * probe frame is freed. */
+    for (int slot = 0; slot < TASK_MAX; slot += 2) {
+        uint64_t va = KSTACK_BASE + (uint64_t)slot * KSTACK_SLOT +
+                      PAGE;
+        uint64_t pa = frame_alloc_zero();
+        if (!pa)
+            return;
+        if (kernel_map(va, pa,
+                       VMM_PRESENT | VMM_WRITE | VMM_NX) == 0) {
+            uint64_t old = 0;
+            if (kernel_unmap(va, &old) == 0) {
+                hal_invlpg(va);
+                frame_free(old);
+            }
+        } else {
+            frame_free(pa);
+        }
+    }
 }
 
 /* Load a program image (ELF native/Linux or PE Windows) into a
@@ -1867,6 +1891,19 @@ int process_execve(const char *path, int argc,
         }
         int waited = 0;
         while (op->refcount > 1 && waited < 500) {
+            /* Reap zombie threads ourselves: they are not wait4
+             * children and idle only reaps orphans, so refcount
+             * would never drop. */
+            for (int i = 0; i < TASK_MAX; i++) {
+                task_t *o = task_by_index(i);
+                if (o && o != t && o->proc == op &&
+                    o->state == TASK_ZOMBIE) {
+                    int code, sig;
+                    task_wait_nohang_ex(o->id, &code, &sig);
+                }
+            }
+            if (op->refcount <= 1)
+                break;
             task_sleep(1);
             waited++;
         }
@@ -1917,6 +1954,10 @@ int process_execve(const char *path, int argc,
     klog(LOG_INFO, "proc", "execve %s pid=%u pers=%u entry=%x",
          t->name, (uint64_t)t->id, (uint64_t)personality,
          np->entry);
+    {
+        void linux_exec_staging_unlock(void); /* syscall.c */
+        linux_exec_staging_unlock();
+    }
     process_enter_current();
 }
 

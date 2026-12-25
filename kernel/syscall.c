@@ -718,6 +718,13 @@ static int linux_kill_perm(task_t *t, task_t *dst)
 /* ---- M12: execve staging (argv/envp kernel copies) ---- */
 static mutex_t g_linux_exec_mutex;
 static int g_linux_exec_mutex_ready;
+/* Called by process_execve at commit, before entering ring 3:
+ * the staging buffers are no longer needed and the success path
+ * never returns to unlock here. */
+void linux_exec_staging_unlock(void)
+{
+    mutex_unlock(&g_linux_exec_mutex);
+}
 
 static int linux_copy_strvec(uint64_t user_vec, char *buf, int *off,
                              const char **ptrs, int max, int *count)

@@ -534,8 +534,10 @@ int64_t vfs_open_path(task_t *t, const char *path_in, uint64_t flags,
         return rc;
     }
     tushifs_stat_t st;
+    int just_created = 0;
     rc = tushifs_stat(&g_fs, path, &st);
     if (rc == TUSHIFS_ERR_NOENT && (flags & TUSHI_OPEN_CREATE)) {
+        just_created = 1;
         int prc = parent_write_ok(t, path);
         if (prc != 0) {
             g_open[idx].used = 0;
@@ -551,7 +553,9 @@ int64_t vfs_open_path(task_t *t, const char *path_in, uint64_t flags,
         if (rc == 0)
             rc = tushifs_stat(&g_fs, path, &st);
     }
-    if (rc == 0 && !st.is_dir) {
+    /* Linux: a just-created file is opened without the inode
+     * permission check (mode 0 + O_CREAT|O_WRONLY succeeds). */
+    if (rc == 0 && !st.is_dir && !just_created) {
         uint32_t need = (can_read ? 4u : 0u) | (can_write ? 2u : 0u);
         if (!perm_ok(t, &st, need)) {
             g_open[idx].used = 0;

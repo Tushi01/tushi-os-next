@@ -105,6 +105,17 @@ int m6_selftest(int level)
         return level;
     }
     serial_puts("COMPAT-LINUX-DYNAMIC-OK\n");
+
+    /* M12 Linux Foundation app: execve/cwd/dirfd/fs/mem/signals/
+     * threads, exit 13. */
+    if (spawn_wait("/bin/linux-m12", "linux-m12", 0, &code) != 0 ||
+        code != 13) {
+        klog(LOG_ERROR, "m6", "linux-m12 failed code=%d",
+             (int64_t)code);
+        serial_puts("M6-SELFTEST-FAIL\n");
+        return level;
+    }
+    serial_puts("COMPAT-LINUX-M12-OK\n");
     task_sleep(2);
     klog(LOG_INFO, "m6", "frames after COMPAT-LINUX-DYNAMIC-OK: %u",
          frames_free_count());

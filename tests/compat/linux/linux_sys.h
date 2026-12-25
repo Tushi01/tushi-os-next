@@ -269,3 +269,49 @@ static inline lx_long lx3(lx_long n, lx_long a, lx_long b, lx_long c)
 { return lx_sys6(n, a, b, c, 0, 0, 0); }
 
 #endif /* LINUX_SYS_H */
+
+/* ---- M12 Linux Foundation ---- */
+#define LX_SYS_RENAME 82
+#define LX_SYS_TRUNCATE 76
+#define LX_SYS_FTRUNCATE 77
+#define LX_SYS_FSYNC 74
+#define LX_SYS_FDATASYNC 75
+#define LX_SYS_UMASK 95
+#define LX_SYS_READLINK 89
+#define LX_SYS_SYMLINK 88
+#define LX_SYS_CHMOD 90
+#define LX_SYS_FCHMOD 91
+#define LX_SYS_CHOWN 92
+#define LX_SYS_MADVISE 28
+#define LX_SYS_MREMAP 25
+#define LX_SYS_GETGROUPS 115
+#define LX_SYS_PRCTL 157
+#define LX_SYS_WAITID 247
+#define LX_SYS_MKDIRAT 258
+#define LX_SYS_RENAMEAT 264
+#define LX_SYS_READLINKAT 267
+#define LX_SYS_FCHMODAT 268
+#define LX_SYS_UNLINKAT 263
+#define LX_SYS_FACCESSAT 269
+#define LX_SYS_RENAMEAT2 316
+#define LX_SYS_STATX 332
+#define LX_SYS_FACCESSAT2 439
+#define LX_SYS_PRLIMIT64 302
+#define LX_SYS_FCHDIR 81
+#define LX_SYS_GETRUSAGE 98
+#define LX_AT_REMOVEDIR 0x200
+#define LX_AT_EMPTY_PATH 0x1000
+#define LX_MADV_DONTNEED 4
+#define LX_MREMAP_MAYMOVE 1
+#define LX_EPERM 1
+#define LX_ENOENT 2
+#define LX_ESRCH 3
+#define LX_EBADF 9
+#define LX_EACCES 13
+#define LX_EEXIST 17
+#define LX_ENOTDIR 20
+#define LX_EISDIR 21
+#define LX_ENOEXEC 8
+#define LX_ARCH_SET_GS 0x1001
+#define LX_ARCH_GET_GS 0x1004
+#define LX_ARCH_GET_FS 0x1003
