@@ -90,7 +90,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang lld gcc make python3 mtools \
-            qemu-system-x86 ovmf python3-pil
+            qemu-system-x86 ovmf python3-pil sbsigntool
       - name: Verifica QEMU/OVMF presenti (assenza = failure, non skip)
         run: |
           qemu-system-x86_64 --version

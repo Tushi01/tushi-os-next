@@ -582,6 +582,40 @@ def run_m9_m10(check, build, find_ovmf, read_ppm, esp, disk):
           "INSTALLED-USER-OK" in serial and
           "[boot] kernel slot A loaded" in serial,
           serial[-800:])
+    # M11: installed system runs no destructive self-tests, desktop
+    # and shell are uid 1000, serviced is the declared root broker,
+    # kernel signature verified by the bootloader.
+    check("m11: installed no self-test, uid1000 session",
+          "SELFTEST-SKIP" in serial and
+          "DESKTOP-UID1000" in serial and
+          "SHELL-UID1000" in serial and
+          "SERVICED-READY uid=0" in serial and
+          "KERNEL-SIG-OK slot=a" in serial and
+          all(m not in serial for m in [
+              "TUSHI-NEXT-M3-OK", "TUSHI-NEXT-M4-OK",
+              "TUSHI-NEXT-M5-OK", "TUSHI-NEXT-M6-OK",
+              "PERSIST-WROTE", "SELFTEST-GATE-OK"]),
+          serial[-800:])
+
+    # M11: uid 1000 shell cannot write /etc, cannot run installer
+    # directly, cannot claim the framebuffer by running a binary
+    # named desktop; home write works.
+    serial, _ = installed_boot("m11security", commands=[
+        "id",
+        "touch /etc/evil",
+        "touch /home/security-ok",
+        "run /bin/installer 1 --yes tushi",
+        "run /bin/desktop",
+        "ls /bin",
+    ], wait_marker="serviced")
+    check("m11: uid1000 denied etc/installer/fb, home ok",
+          "uid=1000 gid=1000 caps=0" in serial and
+          "touch /etc/evil" in serial and
+          "must run as root" in serial and
+          "DESKTOP-FAIL fb claim" in serial and
+          "bad-elf" not in serial and
+          "win-bad" not in serial,
+          serial[-1200:])
     check("m10: installed screendump", shot is not None)
     if shot:
         w, h, px = read_ppm(shot)
@@ -590,21 +624,38 @@ def run_m9_m10(check, build, find_ovmf, read_ppm, esp, disk):
         check("m10: installed desktop non-blank",
               nonblack > (len(px) // 300) * 0.5)
 
-    # Corrupt update rejected, good update applied.
+    # Corrupt/wrong-key/legacy updates rejected, good update armed
+    # as trial; version NOT committed before the trial boot.
     serial, _ = installed_boot("m10update", commands=[
         "admin updater apply /update/corrupt.tupd",
+        "admin updater apply /update/wrongkey.tupd",
+        "admin updater apply /update/legacy.tupd",
         "admin updater apply /update/pkg.tupd",
         "admin updater status",
     ], wait_marker="UPDATER-STATUS-OK")
-    check("m10: corrupt update rejected",
-          "UPDATE-REJECTED" in serial, serial[-800:])
-    check("m10: good update applied slot B",
-          "UPDATE-OK version=2 slot=b" in serial, serial[-800:])
+    check("m11: corrupt+wrongkey+legacy updates rejected",
+          serial.count("UPDATE-REJECTED") >= 3 and
+          "UPDATE-REJECTED legacy-hmac" in serial, serial[-1200:])
+    check("m11: good update armed as trial, version uncommitted",
+          "UPDATE-OK version=2 slot=b trial" in serial and
+          "trial pending slot=b tries=0 version=2" in serial and
+          "installed package version 1" in serial, serial[-1200:])
 
-    serial, _ = installed_boot("m10slotb")
-    check("m10: reboot on updated slot B",
+    serial, _ = installed_boot("m10slotb", wait_marker="BOOT-CONFIRMED")
+    check("m11: trial slot B confirmed after desktop",
+          "TRIAL-BOOT slot=b tries=1" in serial and
+          "KERNEL-SIG-OK slot=b" in serial and
           "[boot] kernel slot B loaded" in serial and
-          "INSTALLED-USER-OK" in serial, serial[-500:])
+          "BOOT-CONFIRMED slot=b version=2" in serial and
+          "INSTALLED-USER-OK" in serial, serial[-800:])
+
+    serial, _ = installed_boot("m11confirmed", commands=[
+        "admin updater status",
+    ], wait_marker="UPDATER-STATUS-OK")
+    check("m11: confirmed slot B, version committed, no trial",
+          "[boot] kernel slot B loaded" in serial and
+          "trial: none" in serial and
+          "installed package version 2" in serial, serial[-800:])
 
     serial, _ = installed_boot("m10rollback", commands=[
         "admin updater rollback",
@@ -615,6 +666,61 @@ def run_m9_m10(check, build, find_ovmf, read_ppm, esp, disk):
     serial, _ = installed_boot("m10slota")
     check("m10: reboot back on slot A",
           "[boot] kernel slot A loaded" in serial, serial[-500:])
+
+    # M11 trial rollback: signed fault kernel in slot B + armed
+    # trial; 3 panicking boots consume the attempts, the 4th rolls
+    # back automatically to committed slot A.
+    trial_target = os.path.join(build, "trial-disk.img")
+    shutil.copy(target, trial_target)
+    fault_elf = os.path.join(build, "kernel-fault-div0.elf")
+    fault_sig = os.path.join(build, "kernel-fault-div0.sig")
+    root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    subprocess.run(["python3",
+                    os.path.join(root_dir, "tools", "update_pkg.py"),
+                    "sign-file", "--signing-key-file",
+                    os.path.join(build, "update-test-seed.hex"),
+                    "--in", fault_elf, "--out", fault_sig, "--force"],
+                   check=True, capture_output=True)
+    trial_cfg = os.path.join(build, "trial.cfg")
+    with open(trial_cfg, "w") as f:
+        f.write("trial=b\ntries=0\nversion=3\n")
+    slot_cfg = os.path.join(build, "slot-a.cfg")
+    with open(slot_cfg, "w") as f:
+        f.write("slot=a\n")
+    offset = 2048 * 512
+    for src, dst in [(fault_elf, "::/KERNELB.ELF"),
+                     (fault_sig, "::/KERNELB.SIG"),
+                     (trial_cfg, "::/TRIAL.CFG"),
+                     (slot_cfg, "::/TUSHI.CFG")]:
+        subprocess.run(["mcopy", "-o", "-i",
+                        f"{trial_target}@@{offset}", src, dst],
+                       check=True, capture_output=True)
+
+    def trial_boot(name, marker):
+        q = Qemu(build, find_ovmf, name, [
+            "-drive", f"if=none,format=raw,file={trial_target},id=vd0",
+            "-device", "virtio-blk-pci,drive=vd0",
+        ])
+        try:
+            q.wait(marker, 60)
+            return q.serial()
+        finally:
+            q.close()
+
+    for attempt in (1, 2, 3):
+        serial = trial_boot(f"m11trial{attempt}", "TUSHI-NEXT-PANIC")
+        check(f"m11: trial attempt {attempt} panics unconfirmed",
+              f"TRIAL-BOOT slot=b tries={attempt}" in serial and
+              "TUSHI-NEXT-PANIC" in serial and
+              "BOOT-CONFIRMED" not in serial,
+              serial[-500:])
+    serial = trial_boot("m11trialrollback", "TUSHI-NEXT-BOOT-OK")
+    check("m11: automatic rollback to slot A after 3 failures",
+          "TRIAL-ROLLBACK" in serial and
+          "[boot] kernel slot A loaded" in serial and
+          "TUSHI-NEXT-BOOT-OK" in serial and
+          "DESKTOP-UID1000" in serial,
+          serial[-800:])
 
     # Recovery: corrupt slot A on the ESP host-side (ESP at LBA 2048,
     # mtools offset syntax), cfg still says slot=a, bootloader must

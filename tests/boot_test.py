@@ -646,8 +646,18 @@ def main():
     ]
     for name, want_cr2, err_pred in fault_expect:
         img = os.path.join(BUILD, f"esp-fault-{name}.img")
+        fault_elf = os.path.join(BUILD, f"kernel-fault-{name}.elf")
+        fault_sig = os.path.join(BUILD, f"kernel-fault-{name}.sig")
+        # Bootloader refuses unsigned kernels (M11): sign the fault
+        # kernel with the published test key so it can run and fault.
+        subprocess.run([sys.executable,
+                        os.path.join(ROOT, "tools", "update_pkg.py"),
+                        "sign-file", "--signing-key-file",
+                        os.path.join(BUILD, "update-test-seed.hex"),
+                        "--in", fault_elf, "--out", fault_sig, "--force"],
+                       check=True, capture_output=True)
         subprocess.run([os.path.join(ROOT, "scripts", "make-esp.sh"), img,
-                        efi, os.path.join(BUILD, f"kernel-fault-{name}.elf")],
+                        efi, fault_elf, fault_sig],
                        check=True, capture_output=True)
         serial = run_qemu(img, os.path.join(BUILD, f"serial-fault-{name}.log"),
                           wait_marker="TUSHI-NEXT-PANIC", timeout=25)
@@ -688,6 +698,8 @@ def main():
     check("disk boot1: M5 userspace markers",
           all(m in serial for m in ["HELLO-OK", "MMAP-OK",
               "EXEC-FS-OK", "SHELL-OK", "PERM-DENIED-OK",
+              "SECURITY-USER-OK", "KERNEL-SIG-OK slot=a",
+              "SELFTEST-GATE-OK",
               "EXEC-REJECT-OK", "PE-REJECT-OK",
               "TUSHI-NEXT-M5-OK"])
           and "M5-SELFTEST-FAIL" not in serial
@@ -807,6 +819,21 @@ def main():
 
     # M7+M8: desktop interaction via injected PS/2 input.
     run_gui_scenario(esp)
+
+    # M11 Secure Boot: signed bootloader boots under OVMF Secure
+    # Boot (snakeoil TEST key), unsigned is refused. SKIP declared
+    # only when the environment lacks secboot OVMF/sbsigntool.
+    sb = subprocess.run(
+        [os.path.join(ROOT, "scripts", "secure-boot-test.sh"), BUILD],
+        capture_output=True, text=True, timeout=180)
+    if sb.returncode == 2:
+        skipped += 1
+        print(f"SKIP secure boot: {sb.stdout.strip()}")
+    else:
+        check("m11: secure boot signed boots, unsigned refused",
+              sb.returncode == 0 and "SECURE-BOOT-OK" in sb.stdout
+              and "SECURE-BOOT-REJECT-OK" in sb.stdout,
+              sb.stdout.strip()[-400:] + sb.stderr.strip()[-200:])
 
     print(f"BOOT-TESTS PASS={passed} FAIL={failed} SKIP={skipped}")
     return 1 if failed else 0
