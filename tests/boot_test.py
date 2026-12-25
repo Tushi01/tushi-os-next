@@ -807,8 +807,11 @@ def main():
     # two boots, M5 userspace + M6 Linux/Windows apps, corrupt.
     disk = os.path.join(BUILD, "test-disk.img")
     shutil.copy(os.path.join(BUILD, "disk.img"), disk)
+    # Review: wait for BOOT-OK (end of M5/M6 self-tests), not
+    # M4-OK: the checks below assert M6 markers that only appear
+    # seconds after M4, so the old marker raced the 1s grace.
     serial = run_qemu(esp, os.path.join(BUILD, "serial-disk1.log"),
-                      wait_marker="TUSHI-NEXT-M4-OK", timeout=40,
+                      wait_marker="TUSHI-NEXT-BOOT-OK", timeout=60,
                       disk_img=disk)
     check("disk boot1: pci+virtio+persist wrote",
           all(m in serial for m in ["PCI-OK", "VIRTIO-BLK-OK",
