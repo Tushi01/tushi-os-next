@@ -37,14 +37,26 @@ Prove registrate in TESTING.md; screenshot docs/m2-boot.png.
 Limiti dichiarati fin da ora: niente user space (M3), niente swap,
 niente APIC/SMP, hardware reale e Secure Boot NOT TESTED.
 
-## M3 — Multitasking — PIANIFICATO
-Scheduler, context switch, thread, processi, separazione kernel/user,
-syscall native, IPC base, primitive di sincronizzazione.
+## M3 — Multitasking — IMPLEMENTATO + TESTATO (prove in TESTING.md)
+Scheduler preemptive su PIT (quanto 3 tick, 3 priorita'), context
+switch asm, thread kernel, mutex/semaforo/spinlock IRQ-safe,
+processi ring 3 con address space per-processo e loader ELF64
+minimale W^X, syscall native SYSCALL/SYSRET (ADR-007) con
+validazione puntatori utente, IPC mailbox bloccante, isolamento
+fault utente, exit/wait con reap completo. Screenshot
+docs/m3-boot.png, dettagli docs/SCHEDULER.md.
+Limiti: un thread per processo, programmi embedded, niente
+segnali/mmap utente, SMP/APIC NOT TESTED.
 
-## M4 — Storage e filesystem — PIANIFICATO
-Enumerazione PCI, block device, VirtIO block, VFS, TushiFS v1
-(superblock, allocazione, directory, permessi, integrity check),
-operazioni file persistenti testate in QEMU.
+## M4 — Storage e filesystem — IMPLEMENTATO + TESTATO (prove in TESTING.md)
+PCI legacy scan, VirtIO block transitional (polling, bounce DMA),
+block device abstraction, TushiFS v1 (superblock CRC32, bitmap,
+inode con checksum, indiretto, directory), VFS con fd per-processo
+collegati alle syscall. Persistenza provata su due boot stessa
+immagine, immagine corrotta rifiutata. Screenshot docs/m4-boot.png,
+dettagli docs/STORAGE.md.
+Limiti: niente journaling, permessi non enforced, niente
+AHCI/NVMe/USB, hardware reale NOT TESTED.
 
 ## M5 — Userspace e fondamenta compat — PIANIFICATO
 Loader nativo + ELF64 + PE32+, strutture di processo (PEB/TEB lato

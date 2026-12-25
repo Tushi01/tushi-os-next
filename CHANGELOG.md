@@ -1,5 +1,33 @@
 # Changelog — Tushi OS NEXT
 
+## M4 — Storage e filesystem (2026-12-25)
+- PCI scan legacy + BAR decode, VirtIO block transitional con
+  virtqueue split, polling, bounce DMA, flush; PMM contiguous.
+- TushiFS v1: superblock/bitmap/inode con CRC32, file fino a
+  ~4 MiB con blocco indiretto, directory, truncate/unlink/list,
+  mount che rifiuta corruzione (fsck-lite bitmap/blocchi condivisi),
+  auto-format solo su disco interamente zero.
+- VFS root mount + fd per-processo: open/read/write/close/seek/
+  stat/listdir da ring 3 via syscall.
+- Test: host pci 35 + tushifs 115, boot disco due passaggi con
+  persistenza byte-exact 200 KiB, immagine corrotta rifiutata con
+  kernel vivo. Screenshot docs/m4-boot.png.
+
+## M3 — Multitasking (2026-12-25)
+- Scheduler preemptive PIT 100 Hz, thread kernel, idle, sleep,
+  priorita'; spinlock IRQ-safe attorno a heap/PMM/VMM, mutex e
+  semaforo bloccanti.
+- Processi ring 3: PML4 per processo (meta' kernel condivisa),
+  loader ELF64 embedded con W^X, stack utente con guard page,
+  fault utente che termina solo il processo.
+- Syscall native SYSCALL/SYSRET (ADR-007): write/exit/getpid/
+  yield/sleep/ipc, copy_from/to_user validata, argomenti ostili
+  respinti con errori. IPC mailbox 8x64B bloccante.
+- Test: marker SCHED/MUTEX/SEM/USER/EXIT/SYSCALL/IPC/ISOLATION,
+  ping-pong IPC 100 round trip da ring 3, isolamento same-VA,
+  4 fault utente, accounting frame esatto. Screenshot
+  docs/m3-boot.png.
+
 ## M2 — Kernel foundation (2026-12-25)
 - Kernel higher-half a 0xFFFFFFFF80000000 (mcmodel=kernel) caricato
   fisicamente a 1 MiB, trampoline entry, page table proprie: direct

@@ -32,22 +32,19 @@
 #include "pmm.h"
 #include "vmm.h"
 #include "heap.h"
+#include "kernel.h"
+#include "sched.h"
+#include "syscall.h"
+#include "vfs.h"
 
 #ifndef FAULT_MODE
 #define FAULT_MODE 0
 #endif
 
-/* VA layout (ADR-006). */
-#define KERNEL_VBASE 0xFFFFFFFF80000000ULL
-#define KERNEL_PBASE 0x100000ULL
-#define DIRECT_BASE  0xFFFF800000000000ULL
-#define FB_VBASE     0xFFFF900000000000ULL
-#define HEAP_VBASE   0xFFFFA00000000000ULL
-#define HEAP_PAGES   256u /* 1 MiB fixed arena in M2 */
-#define STACK_VBASE  0xFFFFB00000000000ULL /* guard page at base */
+/* VA layout in kernel.h (ADR-006). */
+#define HEAP_PAGES   256u /* 1 MiB fixed arena */
 #define STACK_PAGES  16u
 #define STACK_TOP    (STACK_VBASE + 4096 + STACK_PAGES * 4096ULL)
-#define IST_VBASE    0xFFFFB00000100000ULL /* guard page at base */
 #define IST_PAGES    4u
 #define IST_TOP      (IST_VBASE + 4096 + IST_PAGES * 4096ULL)
 #define SCRATCH_VA   0xFFFFC00000000000ULL
@@ -77,9 +74,9 @@ int g_fb_ok;
 
 static tushi_boot_info g_boot;
 static uint8_t g_memmap_copy[128 * 1024];
-static pmm_t g_pmm;
-static vmm_t g_vmm;
-static heap_t g_heap;
+pmm_t g_pmm;
+vmm_t g_vmm;
+heap_t g_heap;
 static uint64_t g_max_phys;
 static uint64_t g_bitmap_phys;
 static uint64_t g_ram_mib;
@@ -334,8 +331,12 @@ static void cpu_enable_nxe(void)
 static void cpu_enable_protections(void)
 {
     hal_wrmsr(HAL_MSR_PAT, 0x0007040100070406ULL); /* PA4=WC, rest default */
-    hal_write_cr4(hal_read_cr4() | (1ULL << 5) | (1ULL << 7)); /* PAE|PGE */
-    hal_write_cr0(hal_read_cr0() | HAL_CR0_WP);
+    /* PAE|PGE|OSFXSR|OSXMMEXCPT: FXSAVE/FXRSTOR + SSE for ring 3,
+     * saved/restored per task by the scheduler (M3 review). */
+    hal_write_cr4(hal_read_cr4() | (1ULL << 5) | (1ULL << 7) |
+                  (1ULL << 9) | (1ULL << 10));
+    hal_write_cr0((hal_read_cr0() | HAL_CR0_WP | (1ULL << 1)) &
+                  ~(1ULL << 2)); /* WP|MP, EM=0 */
     hal_write_cr3(g_vmm.pml4_phys); /* flush stale PAT/TLB state */
 }
 
@@ -429,13 +430,87 @@ void kernel_main(const tushi_boot_info *info)
 
 /* ---------------- phase 2: higher-half ---------------- */
 
-static void *kmalloc(uint64_t size)
+/* IRQ/preemption-safe allocator wrappers (M3): spinlock + cli on
+ * single CPU, so a timer preemption or IRQ can never observe a
+ * half-updated heap/PMM/VMM. */
+static spinlock_t g_heap_lock, g_pmm_lock, g_vmm_lock;
+
+void *kmalloc(uint64_t size)
 {
-    return heap_alloc(&g_heap, size, 16);
+    uint64_t f = spin_lock_irqsave(&g_heap_lock);
+    void *p = heap_alloc(&g_heap, size, 16);
+    spin_unlock_irqrestore(&g_heap_lock, f);
+    return p;
 }
-static void kfree(void *ptr)
+void kfree(void *ptr)
 {
-    CHECK(heap_free(&g_heap, ptr) == 0, "KFREE INVALID POINTER");
+    uint64_t f = spin_lock_irqsave(&g_heap_lock);
+    int rc = heap_free(&g_heap, ptr);
+    spin_unlock_irqrestore(&g_heap_lock, f);
+    CHECK(rc == 0, "KFREE INVALID POINTER");
+}
+uint64_t frame_alloc(void)
+{
+    uint64_t f = spin_lock_irqsave(&g_pmm_lock);
+    uint64_t pa = pmm_alloc_frame(&g_pmm);
+    spin_unlock_irqrestore(&g_pmm_lock, f);
+    return pa;
+}
+uint64_t frame_alloc_zero(void)
+{
+    uint64_t pa = frame_alloc();
+    if (pa)
+        memset(phys_ptr(pa), 0, PAGE);
+    return pa;
+}
+void frame_free(uint64_t pa)
+{
+    uint64_t f = spin_lock_irqsave(&g_pmm_lock);
+    int rc = pmm_free_frame(&g_pmm, pa);
+    spin_unlock_irqrestore(&g_pmm_lock, f);
+    CHECK(rc == 0, "FRAME DOUBLE FREE");
+}
+uint64_t frames_alloc_contiguous(uint32_t n)
+{
+    uint64_t f = spin_lock_irqsave(&g_pmm_lock);
+    uint64_t pa = pmm_alloc_contiguous(&g_pmm, n);
+    spin_unlock_irqrestore(&g_pmm_lock, f);
+    if (pa)
+        memset(phys_ptr(pa), 0, (uint64_t)n * PAGE);
+    return pa;
+}
+uint64_t frames_free_count(void)
+{
+    return g_pmm.free_frames;
+}
+void *phys_ptr(uint64_t pa)
+{
+    return (void *)(uintptr_t)(DIRECT_BASE + pa);
+}
+uint64_t kernel_pml4_phys(void)
+{
+    return g_vmm.pml4_phys;
+}
+int kernel_map(uint64_t va, uint64_t pa, uint64_t flags)
+{
+    uint64_t f = spin_lock_irqsave(&g_vmm_lock);
+    int rc = vmm_map(&g_vmm, va, pa, flags);
+    spin_unlock_irqrestore(&g_vmm_lock, f);
+    return rc;
+}
+int kernel_unmap(uint64_t va, uint64_t *old_pa)
+{
+    uint64_t f = spin_lock_irqsave(&g_vmm_lock);
+    int rc = vmm_unmap(&g_vmm, va, old_pa);
+    spin_unlock_irqrestore(&g_vmm_lock, f);
+    return rc;
+}
+size_t kstrlen(const char *s)
+{
+    size_t n = 0;
+    while (s[n])
+        n++;
+    return n;
 }
 
 static void selftest_pmm(void)
@@ -623,7 +698,8 @@ static void draw_screen(void)
     int32_t tw = fb_text_width(title, scale);
     fb_draw_text(&g_fb, (w - tw) / 2, py + 40, title, 0xffffff, scale);
 
-    const char *sub = "KERNEL FOUNDATION - MILESTONE 2";
+    const char *sub = vfs_mounted() ? "STORAGE + TUSHIFS - MILESTONE 4"
+                                    : "MULTITASKING - MILESTONE 3";
     int32_t sw = fb_text_width(sub, 3);
     fb_draw_text(&g_fb, (w - sw) / 2, py + 40 + 7 * scale + 24, sub,
                  0x9fe8dc, 3);
@@ -634,9 +710,12 @@ static void draw_screen(void)
     pos = buf_putu(line, pos, g_ram_mib);
     pos = buf_puts(line, pos, " MIB  FREE ");
     pos = buf_putu(line, pos, g_pmm.free_frames * PAGE / (1024 * 1024));
-    pos = buf_puts(line, pos, " MIB  TICKS ");
+    pos = buf_puts(line, pos, " MIB  TASKS ");
+    pos = buf_putu(line, pos, (uint64_t)task_count_active());
+    pos = buf_puts(line, pos, "  SYSCALLS ");
+    pos = buf_putu(line, pos, sched_total_syscalls());
+    pos = buf_puts(line, pos, "  TICKS ");
     pos = buf_putu(line, pos, pit_ticks());
-    pos = buf_puts(line, pos, "  W-X ON");
     int32_t lw = fb_text_width(line, 2);
     fb_draw_text(&g_fb, (w - lw) / 2, py + ph - 56, line, 0xd7e6f5, 2);
     klog(LOG_INFO, "fb", "identity screen drawn");
@@ -689,10 +768,23 @@ void kernel_main_high(void)
 #if FAULT_MODE != 0
     trigger_fault();
 #endif
+    serial_puts("TUSHI-NEXT-M2-OK\n");
+
+    /* M3: scheduler + syscalls + multitasking self-tests. The
+     * current context becomes the init task; PIT ticks now drive
+     * preemption through sched_tick. */
+    sched_init(STACK_TOP);
+    syscall_init(STACK_TOP);
+    pit_set_tick_callback(sched_tick);
+    {
+        extern void m3_selftest(void);
+        extern void m4_selftest(void);
+        m3_selftest();
+        m4_selftest();
+    }
 
     draw_screen();
-    serial_puts("TUSHI-NEXT-M2-OK\n");
     serial_puts("TUSHI-NEXT-BOOT-OK\n");
     for (;;)
-        hal_hlt(); /* idle; timer IRQ keeps ticking */
+        hal_hlt(); /* init idle-waits; scheduler runs other tasks */
 }

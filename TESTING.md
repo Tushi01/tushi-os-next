@@ -74,6 +74,81 @@ copriva buchi MMIO in write-back (ora solo regioni RAM descritte),
 claim docs su heap on-demand/sleep, allineamento stack fase 2,
 validazione descrittori memmap e layout kernel nel bootloader.
 
+## Risultati M3 (2026-12-25)
+
+Suite estesa: host test con validazione range utente e ring IPC;
+boot test con marker M3 contati esattamente una volta
+(`SCHED-OK MUTEX-OK SEM-OK USER-OK EXIT-OK SYSCALL-OK IPC-OK
+ISOLATION-OK TUSHI-NEXT-M3-OK`) piu' assert su output ring 3
+(USER-HELLO, HOSTILE-OK, IPC-PINGPONG-OK, DATA-OK-*, 4 USER-FAULT).
+Self-test in kernel: alternanza yield, preemption di thread busy
+(contatori entrambi >10^7 in 600 ms), starvation priorita', sleep,
+mutex 4x25000=100000 esatto con controprova racy che perde
+aggiornamenti, semaforo 500, processo ring 3 exit 42 con accounting
+frame PMM identico prima/dopo reap, argomenti syscall ostili
+respinti, IPC ping-pong 100 round trip verificati, isolamento
+same-VA tra due processi, 4 fault utente (kernel addr, unmapped,
+div0, exec NX) terminati singolarmente con kernel vivo.
+
+Run `make clean && make test` (QEMU/OVMF, VM q35):
+
+- Host: `HOST-TESTS PASS=103 FAIL=0 SKIP=0` (ASan/UBSan)
+- Boot: `BOOT-TESTS PASS=52 FAIL=0 SKIP=0` (regressioni M1+M2 incluse;
+  run finale tranche M3+M4: boot 61/0/0, vedi sotto)
+- Screendump M3 verificato a pixel e visivamente: `docs/m3-boot.png`
+
+Bug trovato dai test in sviluppo: ingresso syscall con swapgs si
+rompeva quando una syscall bloccava/usciva cambiando contesto
+(stato GS trapelato tra processi); corretto con blocco per-CPU
+RIP-relative e stack utente nel frame (ADR-007).
+
+Revisione avversaria indipendente M3: 4 finding ALTA corretti con
+regressioni permanenti in kernel (marker `REVIEW-M3-OK`): ELF con
+segmento memsz=0 che mappava una pagina USER nella metà kernel,
+sender IPC bloccato su mailbox piena con destinatario uscito
+(ora ESRCH, `IPC-FILL-OK`), doppio reap con due waiter, stato
+FPU/XMM non salvato tra task (ora FXSAVE/FXRSTOR per task,
+`FPU-OK-1/2`). Corrette anche: syscall con IF mascherata (ora sti
+nel dispatch), propagazione entry PML4 kernel nuove, OOM stack
+kernel come errore non panic, IPC verso task kernel rifiutata,
+mutex owner-check, write atomica multi-chunk.
+
+## Risultati M4 (2026-12-25)
+
+Host: PCI/VirtIO decode+init-reject, TushiFS su RAM disk (format/
+mount, file con indiretto, directory, unlink/accounting, truncate,
+sparse, remount, disco pieno, corruzione, blank). Boot QEMU:
+disco VirtIO 16 MiB creato da zero, boot1 formatta e scrive
+persist 200 KiB (`PERSIST-WROTE`), boot2 stessa immagine verifica
+byte-per-byte (`PERSIST-OK`), directory/list/truncate/unlink,
+file da ring 3 via syscall (`FILE-RING3-OK`), immagine corrotta
+rifiutata con kernel vivo, boot senza disco degradato
+(`M4-SKIP-NODISK`). Marker: `PCI-OK VIRTIO-BLK-OK TUSHIFS-OK
+VFS-OK TUSHI-NEXT-M4-OK`.
+
+Run finale `make clean && make test` (2026-12-25, QEMU/OVMF q35):
+
+- Host principale: `HOST-TESTS PASS=103 FAIL=0 SKIP=0`
+- Host PCI: `35 PASS / 0 FAIL / 0 SKIP`
+- Host TushiFS: `SUMMARY pass=115 fail=0`
+- Boot: `BOOT-TESTS PASS=61 FAIL=0 SKIP=0` (regressioni M1+M2+M3
+  incluse, RAM 128/256/512 MiB, fault indotti, persistenza due
+  boot, corruzione rifiutata)
+- Screendump: `docs/m3-boot.png`, `docs/m4-boot.png`
+
+Revisione avversaria indipendente M4: finding corretti con
+regressioni host permanenti — auto-format solo su device
+interamente zero (scan completo; zero-superblock con dati dopo =
+CORRUPT), selftest storage mai panicking e su nomi
+`/.tushi-selftest*` (errori = boot degradato), fd chiusi
+all'uscita del processo, claim crash-consistency ridimensionata
+all'ordine scritture senza barriere, fsck-lite al mount (bitmap
+azzerata/blocchi condivisi rifiutati), leak blocco indiretto su
+ENOSPC, fd path+inode con EBADF su unlink+recreate, disco RO con
+EROFS, slot open riservato prima delle mutazioni, dirent con nomi
+illegali rifiutate, seek overflow, fd troncati, BAR PCI tipo 01,
+INTx-disable in polling, used.len VirtIO validata.
+
 ## CI
 
 `.github/workflows/ci.yml`: build + host test. Il boot test QEMU in CI
@@ -81,6 +156,7 @@ e' **NOT TESTED** finche' una run CI reale non lo esegue verde.
 
 ## NOT TESTED (dichiarati)
 
-Hardware reale, Secure Boot, SMP/APIC, user mode (M3), risoluzioni
-GOP diverse da quella di default OVMF/QEMU, dischi fisici, boot QEMU
-in CI. Vedi ROADMAP per quando arrivano.
+Hardware reale, Secure Boot, SMP/APIC, risoluzioni GOP diverse da
+quella di default OVMF/QEMU, dischi fisici/AHCI/NVMe, durabilità
+power-loss (persistenza provata solo su restart QEMU pulito),
+boot QEMU in CI. Vedi ROADMAP per quando arrivano.
