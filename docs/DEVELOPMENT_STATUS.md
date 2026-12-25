@@ -16,8 +16,8 @@ niente push/PR senza Tushi.
   clone3 onesti, alarm/setitimer, auxv completa. Dettaglio:
   LINUX_COMPATIBILITY_STATUS.md, matrice app in
   LINUX_APPLICATION_MATRIX.md, glibc solo audit.
-- Baseline nuove: host 963 PASS, boot 162/0/0 (da confermare a
-  fine suite completa `make clean && make test`, TESTING.md).
+- Baseline nuove: host 963 PASS, boot 162/0/0, confermate da
+  `make clean && make test` rc=0 (2026-12-25, TESTING.md).
   CI installa musl-tools in tutti i job; assenza toolchain =
   failure rumoroso, mai skip. Nessun blob musl nel repo.
 

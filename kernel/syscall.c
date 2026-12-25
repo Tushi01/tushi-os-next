@@ -1613,8 +1613,8 @@ static int64_t linux_dispatch(syscall_frame_t *f)
     case 63: { /* uname */
         char buf[6 * 65];
         memset(buf, 0, sizeof(buf));
-        const char *fields[6] = {"TushiOS", "tushi-next", "0.12.0",
-                                 "M12", "x86_64", ""};
+        const char *fields[6] = {"TushiOS", "tushi-next", "0.13.0",
+                                 "M13", "x86_64", ""};
         for (int i = 0; i < 6; i++) {
             uint64_t n = kstrlen(fields[i]);
             memcpy(buf + i * 65, fields[i], (size_t)n);
