@@ -399,8 +399,12 @@ void _start(void)
     put("LINUX-REVIEW-SIG-FUTEX-OK\n");
     /* Review: pread/mmap through a write-only fd must fail;
      * CLOCK_REALTIME must return a plausible epoch. */
+    /* Mode 0644, not 0: with mode 0 the file persists on the
+     * disk with perms 000 and every later boot of the same
+     * disk fails here with EACCES (found by swarm track E
+     * reboot-persistence testing). */
     fd = lx_openat(LX_AT_FDCWD, "/home/pread-probe",
-                   LX_O_WRONLY | LX_O_CREAT, 0);
+                   LX_O_WRONLY | LX_O_CREAT, 0644);
     CHECK(fd >= 0, 75);
     CHECK(lx_write(fd, "secret", 6) == 6, 76);
     {
