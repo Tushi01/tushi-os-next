@@ -171,7 +171,10 @@ App nominate: `docs/LINUX_APPLICATION_MATRIX.md`.
 
 ## Limiti dichiarati (non fake)
 
-glibc NOT TESTED (solo audit in LINUX_RUNTIME.md); TCP esterno
+glibc provata solo per app nominate track C (hello/fileio/
+pthread exit 51-53 via ld-linux reale + sed/grep di sistema
+non modificati exit 0; statfs/sigaltstack/sendfile ENOSYS
+con fallback, dettaglio LINUX_RUNTIME.md); TCP esterno
 EHOSTUNREACH / slirp socket NOT TESTED (loopback locale e UDP
 esterno via stack M9 implementati, track D); niente hardlink
 (EPERM), /proc senza self/exe, self/fd, self/maps, self/environ

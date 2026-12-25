@@ -4,8 +4,8 @@ Solo app nominate effettivamente eseguite in QEMU (self-test M6,
 exit code assertiti, leak frame esatto). Nessuna claim generica
 "compatibile Linux". Toolchain musl: musl-gcc (musl-tools
 1.2.4, Ubuntu 24.04), sorgenti in `tests/compat/linux/musl/`,
-build da Makefile. glibc: NOT TESTED (solo audit in
-LINUX_RUNTIME.md).
+build da Makefile. glibc: app nominate track C sotto
+(gcc+glibc host Ubuntu 24.04/2.39, ld-linux reale).
 
 ## App nostdlib (M6-M12)
 
@@ -144,4 +144,17 @@ Limitazioni per app: vedi limiti dichiarati in
 LINUX_RUNTIME.md (MAP_SHARED, robust owner-death, /proc senza
 self/exe+fd+maps, tty senza termios, TCP esterno/slirp socket NOT TESTED,
 glibc NOT TESTED). Superficie syscall esercitata:
+## App glibc dinamiche (track C, gcc host, ld-linux reale)
+
+| App | Tipo/librerie | Prova | Exit |
+|---|---|---|---|
+| glibc-hello | PIE, PT_INTERP /lib64/ld-linux-x86-64.so.2, DT_NEEDED libc.so.6 (versioni GLIBC_2.x) | printf/snprintf/puts, getuid, getauxval PAGESZ, uname TushiOS 0.13.0, malloc, IFUNC memcpy/strlen, GLIBC-HELLO-OK | 51 |
+| glibc-fileio | come sopra | stdio fopen/fprintf/fgets/fseek/ftell, stat/access/unlink, malloc/calloc/realloc 64 alloc + 1-2 MiB pattern, qsort, %f snprintf/sscanf, getenv, mincore presente/ENOMEM/EINVAL, copy_file_range esatto+offset+flags EINVAL, GLIBC-FILEIO-OK | 52 |
+| glibc-pthread | come sopra | 4 thread mutex contatore esatto 40000, condvar broadcast, __thread exe (DTV ld-linux), join, GLIBC-PTHREAD-OK | 53 |
+| sed-sys | `/usr/bin/sed` host NON modificato (copia build-time) + libacl/libselinux/libc | `sed -n s/Tushi/GLIBC-SED-OK/p /etc/motd` -> "Benvenuto su GLIBC-SED-OK OS NEXT"; statfs ENOSYS con fallback | 0 |
+| grep-sys | `/usr/bin/grep` host NON modificato + libpcre2/libc | `grep Benvenuto /etc/motd` -> riga motd; mincore vero, sigaltstack ENOSYS con fallback | 0 |
+
+Limitazioni per app: vedi limiti dichiarati in
+LINUX_RUNTIME.md (MAP_SHARED, robust owner-death, /proc,
+socket, statfs/sigaltstack/sendfile ENOSYS con fallback). Superficie syscall esercitata:
 tabella in LINUX_SYSCALL_STATUS.md (colonna Test).

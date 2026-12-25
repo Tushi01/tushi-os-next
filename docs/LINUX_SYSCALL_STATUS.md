@@ -1,8 +1,8 @@
 # Linux syscall status (x86-64)
 
 Audit M12 su main M11 `1479350`, aggiornato a chiusura M13 +
-track D IPC/socket + M14 userspace (base M13 `fee81f5`)
-(2026-12-25): app di prova `linux-m12` (exit 13),
+track D IPC/socket + M14 userspace (base M13 `fee81f5`) +
+SWARM track C glibc (2026-12-25): app di prova `linux-m12` (exit 13),
 `musl-userspace` (exit 46, FHS/dev/proc/symlink) +
 `linux-posix`/`linux-hello`/`linux-dynamic` + app musl nominate
 (statiche exit 31-37, dinamiche 41-45, vedi
@@ -26,7 +26,7 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 | 6 | lstat | IMPLEMENTATA+TESTATA | link finale non seguito (M14), S_IFLNK+size target | ENOENT | musl-userspace/linux-m12 |
 | 7 | poll | IMPLEMENTATA+TESTATA | POLLIN/OUT/HUP/ERR/NVAL | EFAULT EINTR EINVAL | linux-posix |
 | 8 | lseek | IMPLEMENTATA+TESTATA | pipe/console ESPIPE | EBADF EINVAL ESPIPE | linux-posix |
-| 9 | mmap | IMPLEMENTATA+TESTATA | anon+file MAP_PRIVATE (copia); MAP_FIXED/NOREPLACE in arena+finestra brk (M13, segmenti ld-musl); SHARED ENOSYS dichiarato; hint ignorato; flag ignoti EINVAL | EINVAL ENOMEM EBADF EEXIST ENOSYS | musl-dyn-*/musl-syscall/linux-posix |
+| 9 | mmap | IMPLEMENTATA+TESTATA | anon+file MAP_PRIVATE (copia); MAP_FIXED/NOREPLACE in arena+finestra brk (M13, segmenti ld-musl); DENYWRITE/EXECUTABLE/LOCKED accettati (track C, segmenti ld-linux MAP_COPY: copia privata, deny-write sul file non modellato dichiarato); SHARED ENOSYS dichiarato; hint ignorato; flag ignoti EINVAL | EINVAL ENOMEM EBADF EEXIST ENOSYS | musl-dyn-*/musl-syscall/linux-posix |
 | 10 | mprotect | IMPLEMENTATA+TESTATA | incl PROT_NONE; W+X EINVAL | EINVAL ENOMEM | linux-posix |
 | 11 | munmap | IMPLEMENTATA+TESTATA | arena mmap + finestra brk; parziale ok | EINVAL | musl-*/linux-posix |
 | 12 | brk | IMPLEMENTATA+TESTATA | fallimento ritorna break vecchio | - | linux-hello |
@@ -42,6 +42,7 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 | 22 | pipe | IMPLEMENTATA+TESTATA |  | ENOMEM | linux-posix |
 | 24 | sched_yield | IMPLEMENTATA NON TESTATA |  | - | - |
 | 25 | mremap | IMPLEMENTATA+TESTATA | arena: shrink in place, grow MAYMOVE+copy, bounce su stack kernel | EINVAL ENOMEM EFAULT | linux-m12 |
+| 27 | mincore | IMPLEMENTATA+TESTATA | bit0 present vero (walk PTE); PROT_NONE=0; pagina non mappata ENOMEM; addr non allineato EINVAL | EINVAL ENOMEM EFAULT | glibc-fileio/grep-sys |
 | 28 | madvise | IMPLEMENTATA+TESTATA | DONTNEED/FREE azzerano arena anonima (M13); advisory noti 0-4,10-25 no-op su range validato; REMOVE ENOSYS; ignoti EINVAL | EINVAL ENOMEM ENOSYS | musl-syscall/linux-m12 |
 | 32 | dup | IMPLEMENTATA+TESTATA |  | EBADF | linux-posix |
 | 33 | dup2 | IMPLEMENTATA+TESTATA |  | EBADF EINVAL | linux-posix |
@@ -124,6 +125,7 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 | 302 | prlimit64 | IMPLEMENTATA+TESTATA | get+set veri (M13): NOFILE enforcement EMFILE, AS per-mmap, STACK memorizzato (stack main fisso dichiarato); soft>hard EINVAL, raise hard non-root EPERM, NOFILE hard>32 EINVAL; altri pid ESRCH | ESRCH EINVAL EPERM EFAULT | musl-syscall/linux-m12 |
 | 316 | renameat2 | IMPLEMENTATA+TESTATA | flags 0 (flags != 0 EINVAL dichiarato); rename sul link, replace symlink, sticky EPERM src/dst | ENOENT EISDIR ENOTDIR ENOTEMPTY EINVAL EPERM | musl-userspace/linux-m12 |
 | 318 | getrandom | IMPLEMENTATA+TESTATA | NON crittografico dichiarato | EINVAL EFAULT | linux-hello |
+| 326 | copy_file_range | IMPLEMENTATA+TESTATA | copia vera file regolari pread/pwrite su fd pinnati; offset NULL usa/avanza, espliciti aggiornati in place; flags!=0 EINVAL; overlap stesso inode EINVAL; append+offset esplicito EBADF; cap 1 MiB/chiamata dichiarato (short count) | EINVAL EBADF EISDIR EFAULT | glibc-fileio |
 | 332 | statx | IMPLEMENTATA+TESTATA | mask basic senza timestamp, AT_EMPTY_PATH, NOFOLLOW vero, stx_rdev per char dev | ENOENT EINVAL | musl-userspace/linux-m12 |
 | 81 | fchdir | IMPLEMENTATA+TESTATA | da fd directory | EBADF ENOTDIR EACCES | linux-m12 |
 | 82 | rename | IMPLEMENTATA+TESTATA | come renameat; fd aperto sulla destinazione sostituita: EBADF (identity), fd sorgente segue il nuovo nome | ENOENT EISDIR ENOTDIR | linux-m12 |

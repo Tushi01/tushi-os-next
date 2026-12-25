@@ -58,7 +58,8 @@ static int spawn_wait(const char *path, const char *argv0,
     return 0;
 }
 
-/* Spawn with a full argv (BusyBox applet dispatch + sh script). */
+/* Spawn with a full argv (BusyBox applet dispatch, sh script,
+ * unmodified system sed/grep glibc stretch apps). */
 static int spawn_argv(const char *path, const char *const *argv,
                       int argc, int *code_out)
 {
@@ -343,6 +344,56 @@ int m6_selftest(int level)
         }
     }
     serial_puts("COMPAT-BUSYBOX-OK\n");
+    task_sleep(2);
+
+    /* SWARM track C: real glibc dynamic apps through the real
+     * ld-linux (/lib64/ld-linux-x86-64.so.2 + libc.so.6 from
+     * the host, build-time copies), then the unmodified system
+     * sed/grep stretch. Named apps only, exit codes asserted. */
+    {
+        static const struct { const char *path; int code; }
+        glibc_apps[] = {
+            {"/bin/glibc-hello", 51},
+            {"/bin/glibc-fileio", 52},
+            {"/bin/glibc-pthread", 53},
+        };
+        for (unsigned i = 0;
+             i < sizeof(glibc_apps) / sizeof(glibc_apps[0]); i++) {
+            if (spawn_wait(glibc_apps[i].path,
+                           glibc_apps[i].path + 5, 0,
+                           &code) != 0 ||
+                code != glibc_apps[i].code) {
+                klog(LOG_ERROR, "m6", "%s failed code=%d",
+                     glibc_apps[i].path, (int64_t)code);
+                serial_puts("M6-SELFTEST-FAIL\n");
+                return level;
+            }
+        }
+    }
+    serial_puts("COMPAT-GLIBC-OK\n");
+    {
+        static const char *const sed_argv[] = {
+            "sed", "-n", "s/Tushi/GLIBC-SED-OK/p", "/etc/motd",
+        };
+        if (spawn_argv("/bin/sed-sys", sed_argv, 4,
+                            &code) != 0 || code != 0) {
+            klog(LOG_ERROR, "m6", "sed-sys failed code=%d",
+                 (int64_t)code);
+            serial_puts("M6-SELFTEST-FAIL\n");
+            return level;
+        }
+        static const char *const grep_argv[] = {
+            "grep", "Benvenuto", "/etc/motd",
+        };
+        if (spawn_argv("/bin/grep-sys", grep_argv, 3,
+                            &code) != 0 || code != 0) {
+            klog(LOG_ERROR, "m6", "grep-sys failed code=%d",
+                 (int64_t)code);
+            serial_puts("M6-SELFTEST-FAIL\n");
+            return level;
+        }
+    }
+    serial_puts("COMPAT-GLIBC-SYS-OK\n");
     task_sleep(2);
 
     /* LoadLibrary/TLS/CreateThread app. */
