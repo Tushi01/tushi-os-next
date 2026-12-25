@@ -12,10 +12,10 @@
 #include "sched.h"
 #include "idt.h" /* regs_t */
 
-#define PROCESS_MAX_FRAMES 4096 /* ~16 MiB/process incl. tables (M7:
+#define PROCESS_MAX_FRAMES 8192 /* ~32 MiB/process incl. tables:
                                    desktop backbuffer+wallpaper at
-                                   1280x800; higher resolutions NOT
-                                   TESTED, static table size) */
+                                   1920x1080 is ~4050 pages alone
+                                   (M11 fase 4 multi-resolution) */
 #define PROCESS_MAX_SHM 16
 
 typedef struct process {

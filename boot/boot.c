@@ -74,6 +74,19 @@ static void serial_putc(char c)
     for (int i = 0; i < 100000 && (inb(0x3fd) & 0x20) == 0; i++) { }
     outb(0x3f8, (uint8_t)c);
 }
+static void serial_putu(uint32_t v)
+{
+    char buf[12];
+    int i = 0;
+    if (v == 0)
+        buf[i++] = '0';
+    while (v) {
+        buf[i++] = (char)('0' + v % 10);
+        v /= 10;
+    }
+    while (i)
+        serial_putc(buf[--i]);
+}
 static void serial_puts(const char *s)
 {
     while (*s) {
@@ -280,6 +293,31 @@ efi_status efi_main(efi_handle image, efi_system_table *st)
             noapic = 1;
             gate->close(gate);
             serial_puts("[boot] NOAPIC present (PIC+PIT forced)\n");
+        }
+    }
+
+    /* \video.cfg on the ESP: "WIDTHxHEIGHT\n" requests a GOP mode
+     * (M11 fase 4 multi-resolution). Strict parse, sane bounds;
+     * absent/invalid = firmware default mode. If the firmware does
+     * not offer the mode, boot continues at the default and says
+     * so (GOP-MODE-UNAVAILABLE), never a black screen by request. */
+    uint32_t want_w = 0, want_h = 0;
+    {
+        char buf[32];
+        int n = read_small(root, L"\\video.cfg", buf, sizeof(buf));
+        if (n > 0) {
+            int pos = 0;
+            uint32_t w = 0, h = 0;
+            if (parse_uint(buf, n, &pos, &w) == 0 && pos < n &&
+                buf[pos] == 'x' && (++pos, parse_uint(buf, n, &pos,
+                                                      &h) == 0) &&
+                pos == n - 1 && buf[pos] == '\n' &&
+                w >= 640 && w <= 3840 && h >= 480 && h <= 2160) {
+                want_w = w;
+                want_h = h;
+            } else {
+                serial_puts("[boot] video.cfg ignored (want WxH)\n");
+            }
         }
     }
 
@@ -513,7 +551,38 @@ efi_status efi_main(efi_handle image, efi_system_table *st)
                             : 0);
 
     efi_gop *gop = NULL;
-    if (!EFI_ERROR(bs->locate_protocol(&EFI_GOP_GUID, NULL, (void **)&gop)) &&
+    if (!EFI_ERROR(bs->locate_protocol(&EFI_GOP_GUID, NULL,
+                                       (void **)&gop)) &&
+        gop && want_w) {
+        typedef efi_status (*gop_query_fn)(efi_gop *, uint32_t,
+                                           uint64_t *,
+                                           efi_gop_mode_info **);
+        typedef efi_status (*gop_set_fn)(efi_gop *, uint32_t);
+        gop_query_fn query = (gop_query_fn)gop->query_mode;
+        gop_set_fn set_mode = (gop_set_fn)gop->set_mode;
+        int done = 0;
+        if (query && set_mode && gop->mode) {
+            for (uint32_t m = 0; m <= gop->mode->max_mode && !done;
+                 m++) {
+                uint64_t sz = 0;
+                efi_gop_mode_info *mi = NULL;
+                if (EFI_ERROR(query(gop, m, &sz, &mi)) || !mi)
+                    continue;
+                int match = mi->horizontal_resolution == want_w &&
+                            mi->vertical_resolution == want_h &&
+                            mi->pixel_format <= 1; /* RGBX/BGRX */
+                bs->free_pool(mi);
+                if (match && !EFI_ERROR(set_mode(gop, m)))
+                    done = 1;
+            }
+        }
+        serial_puts(done ? "GOP-MODE " : "GOP-MODE-UNAVAILABLE ");
+        serial_putu(want_w);
+        serial_puts("x");
+        serial_putu(want_h);
+        serial_puts("\n");
+    }
+    if (gop &&
         gop->mode && gop->mode->info &&
         gop->mode->info->pixels_per_scan_line >=
             gop->mode->info->horizontal_resolution &&
