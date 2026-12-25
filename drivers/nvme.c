@@ -47,6 +47,7 @@ static struct {
     uint64_t sectors;
     char model[NVME_MODEL_MAX + 1];
     uint16_t next_cid;
+    uint32_t chunk_sectors; /* MDTS-clamped, <= NVME_CHUNK_SECTORS */
 } g;
 
 static uint32_t reg_read(uint32_t off) { return g.regs[off / 4]; }
@@ -85,7 +86,7 @@ static int submit(queue_t *q, const nvme_sqe_t *sqe)
     copy_bytes(&sq[q->tail], sqe, sizeof(*sqe));
     __asm__ volatile("" ::: "memory");
     q->tail = (q->tail + 1) % NVME_QUEUE_DEPTH;
-    reg_write(REG_DOORBELL + (2 * q->qid) * g.doorbell_stride,
+    reg_write(nvme_doorbell_offset(g.doorbell_stride, q->qid, 0),
               q->tail);
     uint32_t spin = 0;
     while (nvme_cqe_phase(&cq[q->head]) != (int)q->phase) {
@@ -103,7 +104,7 @@ static int submit(queue_t *q, const nvme_sqe_t *sqe)
         q->head = 0;
         q->phase ^= 1u;
     }
-    reg_write(REG_DOORBELL + (2 * q->qid + 1) * g.doorbell_stride,
+    reg_write(nvme_doorbell_offset(g.doorbell_stride, q->qid, 1),
               q->head);
     if (status != 0) {
         klog(LOG_ERROR, "nvme", "command status=%x qid=%u",
@@ -146,9 +147,9 @@ static int nvme_rw(void *ctx, uint64_t lba, uint32_t count, void *buf,
         return BLOCK_ERR_RANGE;
     uint8_t *p = buf;
     while (count) {
-        uint32_t chunk = count > NVME_CHUNK_SECTORS
-                             ? NVME_CHUNK_SECTORS
-                             : count;
+        uint32_t max_chunk = g.chunk_sectors ? g.chunk_sectors
+                                             : NVME_CHUNK_SECTORS;
+        uint32_t chunk = count > max_chunk ? max_chunk : count;
         uint32_t bytes = chunk * BLOCK_SECTOR_SIZE;
         if (is_write)
             copy_bytes(phys_ptr(g.bounce_pa), p, bytes);
@@ -233,7 +234,20 @@ int nvme_init(blockdev_t *out)
         return BLOCK_ERR_UNSUPP; /* needs >4 KiB host pages */
     if ((cap & CAP_MQES_MASK) + 1 < NVME_QUEUE_DEPTH)
         return BLOCK_ERR_UNSUPP;
+    if (!((cap >> 37) & 1u))
+        return BLOCK_ERR_UNSUPP; /* CAP.CSS: no NVM command set */
     g.doorbell_stride = 4u << ((cap >> CAP_DSTRD_SHIFT) & 0xFu);
+    /* Review: doorbells live at 0x1000 + n*stride; with DSTRD>0
+     * they fall outside the initial 8 KiB window. Remap the full
+     * register space the doorbells need (first VA leaked, safe). */
+    if (nvme_mmio_size(g.doorbell_stride) > 0x2000) {
+        regs = kernel_mmio_map(bar.addr,
+                               nvme_mmio_size(g.doorbell_stride));
+        if (!regs)
+            return BLOCK_ERR_NOMEM;
+        g.regs = regs;
+    }
+    g.chunk_sectors = NVME_CHUNK_SECTORS;
 
     /* DMA memory: admin SQ/CQ, I/O SQ/CQ, bounce (2 pages),
      * identify (1 page). Contiguous allocation, page aligned. */
@@ -277,6 +291,11 @@ int nvme_init(blockdev_t *out)
     if (admin_identify(1, 0) != BLOCK_OK) /* controller */
         return BLOCK_ERR_IO;
     nvme_identify_model(phys_ptr(g.identify_pa), g.model);
+    /* MDTS (byte 77): clamp transfers to the controller limit. */
+    g.chunk_sectors = nvme_mdts_chunk_sectors(
+        ((const uint8_t *)phys_ptr(g.identify_pa))[77]);
+    if (g.chunk_sectors == 0)
+        return BLOCK_ERR_UNSUPP;
     if (admin_identify(0, 1) != BLOCK_OK) /* namespace 1 */
         return BLOCK_ERR_IO;
     const uint8_t *ns = phys_ptr(g.identify_pa);

@@ -229,8 +229,10 @@ static void test_update_pkg(void)
      * trailing byte, nonzero flags, unterminated target */
     memcpy(buf, PKG_FIXTURE, sizeof(buf));
     {
+        /* 256 + wrap wraps to sizeof(buf): the old equality
+         * check accepted this and read far out of bounds. */
         uint64_t wrap = UINT64_MAX - UPDATE_PKG_HEADER_LEN + 1 +
-                        sizeof(buf);
+                        sizeof(buf) - UPDATE_PKG_HEADER_LEN;
         for (int i = 0; i < 8; i++)
             buf[UPDATE_PKG_OFF_PAYLOAD_LEN + i] =
                 (uint8_t)(wrap >> (8 * i));

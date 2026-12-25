@@ -122,6 +122,37 @@ static inline void nvme_identify_model(const uint8_t id[4096],
     out[n] = '\0';
 }
 
+/* Doorbell register offset: 0x1000 + (2*qid + cq) * stride,
+ * stride = 4 << CAP.DSTRD. Review: with DSTRD > 0 the I/O queue
+ * doorbells sit beyond an 8 KiB MMIO window. */
+static inline uint32_t nvme_doorbell_offset(uint32_t stride,
+                                            uint32_t qid, int cq)
+{
+    return 0x1000u + (2u * qid + (cq ? 1u : 0u)) * stride;
+}
+static inline uint64_t nvme_mmio_size(uint32_t stride)
+{
+    return (uint64_t)nvme_doorbell_offset(stride, 1, 1) + 4u;
+}
+/* Max sectors per command from Identify Controller MDTS (byte
+ * 77): max transfer = 2^MDTS * minimum page size (4 KiB here,
+ * MPSMIN==0 enforced); MDTS=0 means no limit. Capped by the
+ * 8 KiB bounce buffer. Returns 0 when even one sector exceeds
+ * the controller limit. */
+static inline uint32_t nvme_mdts_chunk_sectors(uint8_t mdts)
+{
+    if (mdts == 0)
+        return NVME_CHUNK_SECTORS;
+    if (mdts >= 16)
+        return NVME_CHUNK_SECTORS;
+    uint64_t max_bytes = 4096ULL << mdts;
+    uint64_t sectors = max_bytes / 512u;
+    if (sectors == 0)
+        return 0;
+    return sectors > NVME_CHUNK_SECTORS ? NVME_CHUNK_SECTORS
+                                        : (uint32_t)sectors;
+}
+
 /* --- Driver API (singleton, like AHCI) --- */
 int nvme_init(blockdev_t *out);
 int nvme_present(void);

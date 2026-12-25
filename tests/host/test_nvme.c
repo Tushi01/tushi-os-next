@@ -108,6 +108,18 @@ int main(void)
     CHECK("init io bar rejected", nvme_init(&dev) == BLOCK_ERR_UNSUPP);
     CHECK("not present after failures", nvme_present() == 0);
 
+    /* review: doorbell stride/MMIO size + MDTS clamp */
+    CHECK("doorbell dstrd0", nvme_doorbell_offset(4, 1, 1) == 0x100Cu);
+    CHECK("doorbell dstrd4 io cq",
+          nvme_doorbell_offset(64, 1, 1) == 0x1000u + 192u);
+    CHECK("mmio size dstrd15 covers doorbells",
+          nvme_mmio_size(4u << 15) == 0x1000u + 3u * 131072u + 4u);
+    CHECK("mdts 0 unlimited", nvme_mdts_chunk_sectors(0) == 16);
+    CHECK("mdts 1 = 8KiB", nvme_mdts_chunk_sectors(1) == 16);
+    CHECK("mdts large capped", nvme_mdts_chunk_sectors(9) == 16);
+    /* 2^0*4KiB would be 8 sectors but MDTS=0 means unlimited;
+     * sub-sector limits cannot be expressed with 4KiB pages. */
+
     printf("NVME-TESTS PASS=%d FAIL=%d SKIP=0\n", passed, failed);
     return failed ? 1 : 0;
 }
