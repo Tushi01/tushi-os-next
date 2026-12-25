@@ -172,12 +172,21 @@ def run_qemu_shell(esp_img, disk_img, timeout=180):
       out on a fresh prompt, or after the marker + an idle serial
       line (a bare newline first elicits a fresh prompt, so a lost
       prompt byte cannot deadlock the session);
-    - F2 is re-sent every 4 s until THEME-LIGHT appears (theme
-      toggle is idempotent in effect here: dark->light, and the
-      check only requires the light marker once);
-    - if a fresh prompt appears after `exit` without
-      SHELL-RESPAWN, the exit line was lost and is re-sent
-      (max 3 times);
+    - F2 is re-sent every 4 s until THEME-LIGHT appears, max 6
+      sends, only while the desktop is demonstrably alive
+      (WINDOW-DEAD seen, no DESKTOP-RESPAWN/panic). The toggle
+      is NOT idempotent: if an F2 took effect but its marker
+      byte was lost, a re-send toggles back to dark and the
+      next re-send to light again -- bounded oscillation, each
+      toggle emits a marker, and the count is logged. It can
+      never fake the check: THEME-LIGHT must still appear.
+    - `exit` is re-sent (max 3, counted/logged) only on a fresh
+      prompt after the win-gui completion marker with no
+      SHELL-RESPAWN seen. Honest residual risk: if exit worked
+      but the SHELL-RESPAWN marker itself was lost, a re-send
+      exits the respawned shell too (init respawns it again);
+      the bound keeps that from looping, and the check still
+      requires a real SHELL-RESPAWN marker.
     - prompt counting tolerates a dropped trailing space
       ("tushi>" instead of "tushi> ").
     Timeout 180 s (was 120): nine shell commands including a
@@ -226,6 +235,7 @@ def run_qemu_shell(esp_img, disk_img, timeout=180):
     nudged_at = 0.0
     f2_next = 0.0
     exit_resends = 0
+    f2_sends = 0
     prompts_at_exit = None
     respawn_at = None
     try:
@@ -266,8 +276,12 @@ def run_qemu_shell(esp_img, disk_img, timeout=180):
             # lands: one lost PS/2 packet must not fail the check,
             # and a desktop that never toggles still fails it.
             if "WINDOW-DEAD CrashTest" in text \
-                    and "THEME-LIGHT" not in text and now >= f2_next:
+                    and "THEME-LIGHT" not in text \
+                    and "DESKTOP-RESPAWN" not in text \
+                    and "TUSHI-NEXT-PANIC" not in text \
+                    and f2_sends < 6 and now >= f2_next:
                 f2_next = now + 4.0
+                f2_sends += 1
                 try:
                     with socket.socket(socket.AF_UNIX) as ms:
                         ms.settimeout(2)
@@ -305,11 +319,13 @@ def run_qemu_shell(esp_img, disk_img, timeout=180):
                     sent += 1
                     last_send = now
             if sent >= len(commands) and "SHELL-RESPAWN" not in text \
+                    and "WINDOW-CLOSED Win32App" in text \
                     and prompts_at_exit is not None \
                     and prompts > prompts_at_exit \
                     and exit_resends < 3 and now - last_send > 3.0:
-                # A prompt after `exit` with no respawn: the exit
-                # line itself was lost on the wire. Re-send it.
+                # Fresh prompt after win-gui + `exit`, no respawn
+                # marker: the exit line was probably lost. Bounded
+                # re-send (see docstring for the residual risk).
                 exit_resends += 1
                 prompts_at_exit = prompts
                 sock.sendall(b"exit\n")
@@ -339,7 +355,11 @@ def run_qemu_shell(esp_img, disk_img, timeout=180):
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
-    return transcript.decode("utf-8", "replace")
+    # Driver accounting, appended for the log: how many recovery
+    # re-sends were needed. Contains no check marker strings.
+    return (transcript.decode("utf-8", "replace") +
+            f"\nSHELL-DRIVER f2_sends={f2_sends} "
+            f"exit_resends={exit_resends}\n")
 
 
 class GuiSession:
@@ -922,9 +942,13 @@ def main():
           all(m in serial for m in ["M12-EXEC-ROLLBACK-OK",
               "M12-EXEC-TARGET-OK", "M12-EXEC-OK",
               "M12-EXEC-THREAD-OK", "M12-EXEC-DEEXEC-OK",
-              "M12-FS-OK", "M12-PRCTL-OK", "M12-MEM-OK",
+              "M12-DEEXEC-HOSTILE-OK",
+              "M12-EXEC-ROLLBACK-INTACT-OK", "M12-NNP-OK",
+              "M12-FS-OK", "M12-CWD-OK", "M12-PRCTL-OK",
+              "M12-HOSTILE-FD-OK", "M12-MEM-OK", "M12-CONC-OK",
               "M12-SIGNAL-OK", "M12-THREAD-OK", "M12-APP-OK",
-              "COMPAT-LINUX-M12-OK"])
+              "COMPAT-LINUX-M12-OK",
+              "COMPAT-LINUX-CAPS-EXEC-OK"])
           and "M12-FAIL" not in serial,
           serial.strip()[-300:])
     check("m11 fase5 compat: posix/dynamic/win32 markers",

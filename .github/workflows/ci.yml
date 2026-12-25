@@ -7,7 +7,7 @@ name: CI
 # asseriti negli step (FAIL=0, SKIP=0, PASS >= baseline dichiarata);
 # se QEMU/OVMF mancano il boot test esce 1 da solo e lo step di
 # verifica dipendenze fallisce prima ancora.
-# Baseline conteggi (run locale M12, TESTING.md): host 886 PASS totali
+# Baseline conteggi (run locale M12, TESTING.md): host 949 PASS totali
 # nelle 15 suite, boot BOOT-TESTS PASS=159 FAIL=0 SKIP=0.
 # Alzare le baseline quando si aggiungono test, mai abbassarle in
 # silenzio: una baseline che scende e' una regressione di copertura.
@@ -40,7 +40,7 @@ jobs:
           mkdir -p ci-logs
           set -o pipefail
           make 2>&1 | tee ci-logs/build.log
-      - name: Host unit tests (ASan/UBSan, baseline 886 PASS, 0 FAIL)
+      - name: Host unit tests (ASan/UBSan, baseline 949 PASS, 0 FAIL)
         run: |
           set -o pipefail
           make test-host 2>&1 | tee ci-logs/test-host.log
@@ -64,8 +64,8 @@ jobs:
                 f"FAIL total={sum(fails)}")
           if sum(fails) != 0:
               sys.exit("host test FAIL > 0")
-          if sum(passes) < 886:
-              sys.exit(f"host PASS {sum(passes)} < baseline 886: "
+          if sum(passes) < 949:
+              sys.exit(f"host PASS {sum(passes)} < baseline 949: "
                        "copertura persa o suite non eseguita")
           EOF
       - name: Upload logs

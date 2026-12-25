@@ -8,24 +8,42 @@ App nominate: `docs/LINUX_APPLICATION_MATRIX.md`.
 ## Fatto in M12 (provato da linux-m12, exit 13, in boot test)
 
 - **Regressione CI** run 51831626310 (boot 156/2, sessione shell):
-  driver marker/event-driven con nudge su idle, F2 reinviato fino
-  a THEME-LIGHT, exit reinviato se perso, timeout 180 s. Assert
-  invariati. Sessione riprodotta in locale 2/2 (~14 s).
+  driver marker/event-driven con nudge su idle, F2 reinviato
+  (max 6, contati/loggati; il toggle NON e' idempotente, un
+  resend puo' tornare a dark e il successivo a light) fino a
+  THEME-LIGHT con desktop vivo, exit reinviato solo su prompt
+  fresco dopo win-gui senza RESPAWN (max 3, contati/loggati;
+  rischio residuo dichiarato nel driver se il marker RESPAWN
+  stesso si perde), timeout 180 s. Assert invariati.
 - **execve vera**: nuova immagine caricata a parte e commit solo
-  a successo (rollback totale su ENOENT/ENOEXEC/EACCES/EFAULT),
+  a successo (rollback totale su ENOENT/ENOEXEC/EACCES/EFAULT,
+  con fd offset/handler/cwd/umask/thread fratelli intatti),
   stesso pid/tgid, argv/envp/auxv del chiamante, PT_INTERP
   ld-tushi, fd ereditati meno FD_CLOEXEC (offset condiviso),
-  cwd/umask/uid/gid/caps e maschera+pending preservati, handler
-  catturati reset a SIG_DFL, SIG_IGN mantenuto, de-exec dei
-  thread fratelli dopo il load (reap zombie incluso). Exec da
-  non-leader e con fb/shm: ENOSYS dichiarato. Nessun setuid bit
-  in TushiFS: nessuna escalation possibile.
-- **cwd per-processo + dirfd reali**: path relativi, `.`/`..`
-  normalizzati (clamp root), openat/mkdirat/unlinkat/newfstatat/
-  faccessat/renameat/fchmodat/readlinkat/statx su dirfd veri,
-  AT_EMPTY_PATH, getcwd/chdir/fchdir con permessi.
-- **FS**: rename/renameat/renameat2 (replace file/dir vuota,
-  subtree EINVAL, dirent nuovo prima del vecchio), truncate/
+  cwd/umask/uid/gid e maschera+pending preservati, **caps
+  azzerate al commit** (grant di spawn, mai attraverso exec;
+  NO_NEW_PRIVS vero e rispettato), handler catturati reset a
+  SIG_DFL, SIG_IGN mantenuto. De-exec: gate atomico clone/fork
+  (EAGAIN durante exec, exec EAGAIN se creazione in volo, prima
+  di toccare nulla), check non-leader prima del mutex staging,
+  re-scan SIGKILL ogni tick e attesa senza timeout (niente
+  EAGAIN dopo aver ucciso alcuni thread). Exec da non-leader e
+  con fb/shm: ENOSYS dichiarato. Nessun setuid bit in TushiFS:
+  nessuna escalation possibile.
+- **cwd condivisa tra thread + dirfd reali**: path relativi,
+  `.`/`..` normalizzati (clamp root), openat/mkdirat/unlinkat/
+  newfstatat/faccessat/renameat/fchmodat/readlinkat/statx su
+  dirfd veri, AT_EMPTY_PATH, getcwd/chdir/fchdir con permessi.
+  La cwd porta identita inode+generation rivalidata a resolve/
+  getcwd: dir sostituita da rename, rimossa+ricreata o rename
+  sopra che sfonda 128 byte = ENOENT esplicito, mai redirect
+  silenzioso. chdir/umask da un thread muovono tutto il
+  processo (semantica CLONE_FS sempre attiva).
+- **FS**: rename/renameat/renameat2 (replace in-place del
+  dirent destinazione, mai unlink prima: NOSPC non perde dst;
+  non-replace con pre-check spazio e dirent nuovo prima del
+  vecchio; finestre crash senza journaling dichiarate in
+  tushifs.h), truncate/
   ftruncate, fsync/fdatasync (flush device), umask+mode di
   creazione, statx (mask senza timestamp: TushiFS non li ha),
   readlink EINVAL (niente symlink), link/symlink EPERM onesto,
@@ -50,8 +68,12 @@ musl/glibc NOT TESTED (M13); socket Linux ENOSYS; niente
 SA_RESTART (EINTR), COW (fork eager), MAP_SHARED, timestamp
 (utimensat ENOSYS), gruppi supplementari, euid separato,
 getrandom non crittografico, fd max 32, path max 127, execve
-argv/envp max 32+32 stringhe / 8 KiB totali, CLONE_FS non
-condivide cwd tra thread (copia alla clone), ioctl termios
+argv/envp max 32+32 stringhe / 8 KiB totali, ioctl termios
 TCGETS = ENOTTY (isatty falso sulla seriale), fd aperto su file
-unlinkato: identity check EBADF (Linux continuerebbe a leggere;
-rename invece aggiorna fd aperti e cwd).
+unlinkato o su destinazione sostituita da rename: identity
+check EBADF (Linux continuerebbe a leggere; l'fd sorgente di
+un rename invece segue il nuovo nome, come la cwd rinominata
+entro i 128 byte). De-exec aspetta indefinitamente i thread
+fratelli SIGKILLati: un thread parcheggiato in un wait kernel
+non interrompibile ritarderebbe l'exec invece di farlo
+fallire a meta'.

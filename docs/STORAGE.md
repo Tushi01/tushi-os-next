@@ -48,7 +48,11 @@ rifiuta i casi inconsistenti rilevabili. Permessi enforced
 (owner/group/other, owner_uid+owner_gid nell'inode) con sessione
 uid/gid 1000 e root solo servizi dichiarati (ADR-010, audit F1
 chiuso). Niente
-link, timestamp, rename. Il format non azzera i blocchi dati.
+link, timestamp. Rename (M12): replace in-place del dirent
+destinazione (mai unlink prima, NOSPC non perde dst),
+non-replace con pre-check spazio; niente journaling, finestre
+crash dichiarate in fs/tushifs.h (entrambi i nomi / inode
+leaked, mai sorgente persa). Il format non azzera i blocchi dati.
 
 Auto-format: solo su disco interamente zero (scan completo al
 mount, costo lineare nella dimensione, max 256 MiB supportati).

@@ -12,8 +12,16 @@ niente push/PR senza Tushi.
 - M12: execve, cwd/dirfd, rename/truncate/fsync/umask/statx/
   readlink/waitid/prctl/madvise/mremap implementati e provati da
   app nominata linux-m12 (exit 13) + host test path/rename.
-  Baseline nuove: host 886 PASS, boot 159/0/0 (da confermare a
-  fine suite completa, vedi TESTING.md).
+  Baseline nuove: host 949 PASS (886 + 63 fault-injection/
+  NOSPC rename dalla revisione avversaria M12), boot 159/0/0
+  (da confermare a fine suite completa, vedi TESTING.md).
+- Revisione avversaria M12 (2026-12-25): fd 64-bit validati
+  ovunque, buffer bounce su stack, de-exec con gate clone/fork
+  e senza timeout falso, caps azzerate a exec, cwd con identita
+  inode+generation condivisa tra thread, rename replace
+  in-place, docs syscall declassate dove sovra-dichiaravano,
+  driver shell CI con resend contati/boundati e commenti veri.
+  Regressioni permanenti in linux-m12 + host TushiFS.
 
 ## Prossimo gap: M13 Runtime
 
