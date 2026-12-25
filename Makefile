@@ -409,8 +409,9 @@ test-host: | $(BUILD)
 	    -o $(BUILD)/host-tests-net
 	./$(BUILD)/host-tests-net
 	$(HOST_CC) -std=c11 $(WARN) -fsanitize=address,undefined \
-	    $(COMMON_INC) -Ikernel -Idrivers -Ifs \
+	    $(COMMON_INC) -Ikernel -Idrivers -Ifs -Icrypto \
 	    tests/host/test_fat32.c fs/fat32.c kernel/sha256.c \
+	    crypto/sha512.c crypto/ed25519.c \
 	    -o $(BUILD)/host-tests-fat32
 	./$(BUILD)/host-tests-fat32
 	$(HOST_CC) -std=c11 $(WARN) -fsanitize=address,undefined \

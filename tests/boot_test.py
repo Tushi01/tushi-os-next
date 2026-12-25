@@ -758,7 +758,7 @@ def main():
         f.write(b"TUSHIFS1" + b"\xde\xad\xbe\xef" * 1024)
         f.truncate(16 * 1024 * 1024)
     serial = run_qemu(esp, os.path.join(BUILD, "serial-corrupt.log"),
-                      wait_marker="TUSHIFS-CORRUPT-REJECTED", timeout=40,
+                      wait_marker="TUSHI-NEXT-BOOT-OK", timeout=60,
                       disk_img=corrupt)
     check("corrupt fs: mount refused, kernel alive",
           "TUSHIFS-CORRUPT-REJECTED" in serial

@@ -1,14 +1,17 @@
-# Boot — dettagli (M1, aggiornato M2/M10)
+# Boot — dettagli (M1, aggiornato M2/M10/M11)
 
 Stato attuale: bootloader UEFI proprio con slot kernel A/B
-(`\kernel.elf` / `\kernelb.elf`, selezione `\tushi.cfg` strict
-`slot=a|b`, recovery automatica all'altro slot se quello scelto e'
-assente/invalido come ELF; niente trial-boot counter: un kernel valido
-che panica dopo il salto non viene marcato cattivo, audit M11 F3).
-Il kernel e' linkato higher-half a `0xFFFFFFFF80000000` (M2,
-ADR-006) e caricato fisicamente a 1 MiB: i PT_LOAD portano indirizzi
-fisici di caricamento, l'entry virtuale e' tradotta dal bootloader.
-Secure Boot NOT TESTED, bootloader non firmato.
+(`\kernel.elf` / `\kernelb.elf`), `\tushi.cfg` strict `slot=a|b`
+= slot committato, **trial boot** `\trial.cfg` con contatore
+tentativi persistito prima del jump e rollback automatico dopo 3
+boot non confermati (ADR-011), recovery all'altro slot se quello
+scelto e' assente/invalido/**non firmato**: ogni slot richiede la
+firma detached Ed25519 (`\kernel.sig`/`\kernelb.sig`) verificata
+dal bootloader. Gate self-test `\SELFTEST` solo su immagini
+live/test. Il kernel e' linkato higher-half a
+`0xFFFFFFFF80000000` (M2, ADR-006) e caricato fisicamente a 1 MiB.
+Secure Boot provato in OVMF con chiavi TEST snakeoil
+(`scripts/secure-boot-test.sh`); hardware reale NOT TESTED.
 
 Vedi ARCHITECTURE.md per il flusso. Note implementative:
 
@@ -31,4 +34,6 @@ Vedi ARCHITECTURE.md per il flusso. Note implementative:
 - Recovery: kernel assente/corrotto -> `TUSHI-NEXT-ERROR <codice>` su
   COM1 + messaggio su console UEFI + halt. Nessun salto nel vuoto.
   Recovery M10: fallback slot A/B (vedi stato attuale sopra).
-- Secure Boot: NOT TESTED (OVMF senza enforcement in questa config).
+- Secure Boot: provato in QEMU/OVMF secboot+SMM con chiave TEST
+  snakeoil (firmato boota, non firmato Access Denied); produzione
+  e hardware reale NOT TESTED, vedi SECURITY.md.

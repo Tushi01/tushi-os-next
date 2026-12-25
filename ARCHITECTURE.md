@@ -150,11 +150,13 @@ socket netdev (egress UDP host bloccato dalla sandbox).
 
 ## Sicurezza
 
-Separazione kernel/user, W^X/NX, validazione input syscall e
-permessi file esistono; account/autenticazione NON esistono ancora
-(tutti i processi uid 0), update autenticato solo via HMAC con chiave
-condivisa, Secure Boot NOT TESTED e bootloader non firmato. E' il
-primo blocco M11 fase 3: vedi docs/M11-AUDIT.md F1/F2.
+Separazione kernel/user, W^X/NX, validazione input syscall,
+permessi owner/group/other, sessione uid/gid 1000 con capability
+e root solo servizi dichiarati (ADR-010), update/kernel firmati
+Ed25519 con trial boot e rollback automatico (ADR-011), Secure
+Boot provato in OVMF con chiavi TEST. Login/password, chiave di
+produzione e hardware reale restano NOT TESTED/dichiarati:
+vedi SECURITY.md.
 
 ## Rischi architetturali principali
 

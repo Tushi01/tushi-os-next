@@ -130,7 +130,22 @@ Marker: INSTALL-OK UPDATE-OK UPDATE-REJECTED ROLLBACK-OK RECOVERY-OK
 INSTALLED-USER-OK. Screenshot docs/m10-desktop.png.
 ISO ibrida: NON prodotta (formato dichiarato = immagine GPT raw).
 
-## Oltre M10 (non fatto, dichiarato)
+## M11 — Stabilizzazione e sicurezza
+Fase 1 audit (docs/M11-AUDIT.md), fase 2 CI completa. Fase 3
+sicurezza IMPLEMENTATA + TESTATA (QEMU): multiuser uid/gid 1000 +
+capability, root solo serviced dichiarato, FB claim per capability
+non per nome (ADR-010); self-test M3-M6/M9 solo dietro gate
+live/test, installer senza fixture ostili; update v2 firmato
+Ed25519 nostro (RFC 8032) con HMAC v1 rifiutato, firma detached
+kernel verificata dal bootloader, trial boot con contatore
+persistito, conferma a desktop su e rollback automatico dopo 3
+tentativi (ADR-011); Secure Boot provato in OVMF con chiavi TEST
+snakeoil (firmato boota, non firmato rifiutato). Chiave update e
+Secure Boot di produzione: provisioning documentato in
+SECURITY.md, NON fatto. Login/password, SMAP/SMEP, KASLR/ASLR:
+non fatti, dichiarati.
+
+## Oltre M11 (non fatto, dichiarato)
 Hardware reale con Tushi (boot su ASUS/Acer, HCL vera), compatibilita'
 app terze Linux/Windows oltre le app nominate, SMP/APIC, NVMe/xHCI/HDA,
-journaling TushiFS, firma update asimmetrica, Secure Boot.
+journaling TushiFS, provisioning chiavi di produzione, login.

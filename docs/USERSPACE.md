@@ -40,8 +40,10 @@ mismatch read/write = EBADF.
 
 ## Permessi
 
-Owner uid nell'inode: uid 0 bypassa, il proprietario usa i bit
-owner, gli altri i bit other; chmod solo owner o root. Exec
+Owner uid+gid nell'inode: uid 0 bypassa, poi bit owner/group/other
+(ADR-010); sessione utente uid/gid 1000, root solo servizi
+dichiarati (serviced), capability CAP_DISPLAY/CAP_DISK/CAP_NET_RAW
+concesse allo spawn e mai ereditate/delegate da non-root. Exec
 richiede x, create/unlink/mkdir w+x sulla directory padre,
 listdir r+x, e x su ogni directory antenata. Generation
 nell'inode: un fd aperto non viene rediretto da unlink+recreate.
@@ -54,10 +56,12 @@ syscall non e' interrompibile dalla console.
 libtushi con wrapper syscall + string/memory + printf minimale,
 linker script base 0x400000 W^X con nota Tushi). Programmi in
 `apps/`: `hello` (argv/env/auxv/mmap, exit 42 con arg `world`),
-`sh` (shell ring 3: help/ls/cat/echo/run/exit; interattiva su
-seriale con prompt `tushi> `, respawnata da init; `--selftest`
-legge `/etc/shell-script`), `permtest` (uid 1000 deve ricevere
-EACCES su `/etc/secret` 0600).
+`sh` (shell ring 3 uid 1000: help/ls/cat/echo/touch/run/id/
+admin/exit; interattiva su seriale con prompt `tushi> `,
+respawnata da init; `--selftest` legge `/etc/shell-script` solo
+su live/test), `serviced` (broker root installer/updater),
+`permtest` (regressione sicurezza uid 1000: EACCES/EPERM su
+secret, /etc, raw disk, FB, ping, setuid, spawn privilegiato).
 
 ## Immagine disco
 

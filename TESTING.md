@@ -3,23 +3,31 @@
 Regole: ogni feature ha una strategia di test; SKIP non e' mai PASS;
 un test non eseguito si dichiara NOT TESTED.
 
-## Suite (stato attuale M10/M11)
+## Suite (stato attuale M11 fase 3)
 
-1. **Host unit test** (`make test-host`, 13 suite in `tests/host/`,
+1. **Host unit test** (`make test-host`, 14 suite in `tests/host/`,
    ASan/UBSan): logica pura condivisa — ELF64/PE32+ ostili, PMM/VMM/
-   heap/GDT/IDT, PCI/VirtIO decode, TushiFS, FAT32+SHA256/HMAC/update
-   pkg, GPT, ACPI, net parser, gfx/scancode, AHCI/UHCI/AC97 decode.
-   Baseline M11: **778 PASS / 0 FAIL** totali (103+35+115+48+57+52+
-   43+97+57+9+60+57+45).
+   heap/GDT/IDT, PCI/VirtIO decode, TushiFS, FAT32+SHA256/legacy
+   pkg rifiutato, GPT, ACPI, net parser, gfx/scancode,
+   AHCI/UHCI/AC97 decode, **security** (cred/capability, SHA-512
+   FIPS, Ed25519 RFC 8032 + negativi, pacchetto v2).
+   Baseline M11 fase 3: **817 PASS / 0 FAIL** totali (103+35+115+
+   48+57+52+43+97+54+9+60+57+45+42; fat32 57->54: i check HMAC v1
+   sono diventati rifiuto legacy, copertura v2 in security).
 2. **Boot test QEMU** (`make test-boot`, `tests/boot_test.py` +
    `tests/boot_m9m10.py`): boot ESP/GPT con OVMF, marker seriali
-   esatti M1-M10, screendump PPM pixel-check (+PNG se PIL presente,
-   altrimenti SKIP contato), negativi kernel assente/corrotto, fault
-   indotti, RAM 128/256/512 MiB, persistenza due-boot, corruzione FS
-   rifiutata, shell interattiva, compat Linux/Windows, GUI con input
-   PS/2 iniettato, AHCI/UHCI/AC97/virtio-net con peer Python,
-   installer su disco virtuale, update A/B/rollback/recovery.
-   Baseline M11: **BOOT-TESTS PASS=129 FAIL=0 SKIP=0** (con PIL).
+   esatti M1-M11, screendump PPM pixel-check (+PNG se PIL presente,
+   altrimenti SKIP contato), negativi kernel assente/corrotto/non
+   firmato, fault indotti firmati, RAM 128/256/512 MiB, persistenza
+   due-boot, corruzione FS rifiutata, shell interattiva, compat
+   Linux/Windows, GUI con input PS/2 iniettato,
+   AHCI/UHCI/AC97/virtio-net con peer Python, installer su disco
+   virtuale, sessione installata uid1000 senza self-test, update
+   corrupt/wrongkey/legacy rifiutati, trial boot confermato e
+   rollback automatico dopo 3 panic, Secure Boot OVMF snakeoil
+   (firmato boota, non firmato rifiutato).
+   Baseline M11 fase 3: **BOOT-TESTS PASS=137 FAIL=0 SKIP=0**
+   (con PIL, `make clean && make test` rc=0, 2026-12-25).
    Senza QEMU/OVMF la suite esce 1: uno skip non e' un pass.
 
 I risultati per milestone sotto sono lo storico registrato al momento
@@ -258,42 +266,43 @@ quota shm per processo, lock output seriale unico klog/console.
   sollecitato/coerente. Limiti residui dichiarati: root-from-AHCI
   NOT TESTED, niente trial-boot counter, processi uid 0.
 
-## CI (M11 fase 2)
+## CI (M11 fase 2, conteggi fase 3)
 
 `.github/workflows/ci.yml`, tre job paralleli su ubuntu-24.04,
 trigger push/pull_request/workflow_dispatch, log come artifact
 (`upload-artifact`, `if: always()`, retention 14 giorni):
 
 1. **host** (timeout 20m): apt clang/lld/gcc/make/python3/mtools,
-   `make` completa, `make test-host` con assert conteggi: 13 suite,
-   PASS totale >= 778, FAIL = 0.
+   `make` completa, `make test-host` con assert conteggi: 14 suite,
+   PASS totale >= 817, FAIL = 0.
 2. **boot** (timeout job 60m, step 50m): apt come sopra +
-   qemu-system-x86/ovmf/python3-pil (PIL installata apposta: niente
+   qemu-system-x86/ovmf/python3-pil/sbsigntool (PIL apposta: niente
    SKIP PNG), verifica esplicita QEMU/OVMF/PIL presenti (assenza =
    failure), `make test-boot` — QEMU UEFI M1-M10 inclusi compat
    Linux/Windows, installer e update A/B/rollback/recovery, che
    stanno dentro la suite boot — con assert
-   `BOOT-TESTS PASS>=129 FAIL=0 SKIP=0`. Artifact: log, seriali,
+   `BOOT-TESTS PASS>=137 FAIL=0 SKIP=0`. Artifact: log, seriali,
    screendump PPM, WAV.
 3. **release** (timeout 20m): `make release`, `sha256sum -c
    SHA256SUMS`, artifact con immagini+note+log. Artefatto CI interno,
    non release pubblica: il system image contiene fixture di test
-   (chiave update pubblicata, pacchetti, app bad-*).
+   (seed test pubblicato, pacchetti fixture, app bad-*).
 
 SKIP mai successo silenzioso: baseline PASS dichiarate nel workflow
 e qui; abbassarle e' una regressione di copertura, alzarle quando si
-aggiungono test. Escluso da CI, con motivo: hardware reale/Secure
-Boot/SMP (niente device), rete slirp/Internet (peer locale nella
-suite), power-loss (restart pulito soltanto). Comandi CI simulati
-uno per uno in locale (M11): make, test-host+assert 778/0,
-verifica QEMU/OVMF/PIL, test-boot 129/0/0, release+sha256 OK,
+aggiungono test. Escluso da CI, con motivo: hardware reale/SMP
+(niente device; Secure Boot OVMF snakeoil e' invece nella suite
+boot), rete slirp/Internet (peer locale nella suite), power-loss
+(restart pulito soltanto). Comandi CI simulati uno per uno in
+locale (M11 fase 3): make clean && make test rc=0, host 817/0,
+boot 137/0/0,
 YAML valido. La prova CI vera resta **NOT TESTED** finche' il push
 del branch non produce una run GitHub Actions verde: fino ad allora
 non dichiarare "CI verde".
 
 ## NOT TESTED (dichiarati)
 
-Hardware reale, Secure Boot, SMP/APIC, risoluzioni GOP diverse da
+Hardware reale, Secure Boot reale/di produzione, SMP/APIC, risoluzioni GOP diverse da
 1280x800 (desktop non provato oltre), GPU acceleration, NVMe/xHCI/
 HDA/e1000, dischi fisici, rete su slirp/Internet reale (peer locale
 soltanto, vedi sopra), durabilità

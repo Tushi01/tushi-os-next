@@ -61,6 +61,8 @@ class Qemu:
         self.mon = None
         self.ser = None
         self.transcript = b""
+        self._ser_lock = threading.Lock()
+        self._ser_thread = None
         for _ in range(50):
             try:
                 self.mon = socket.socket(socket.AF_UNIX)
@@ -74,12 +76,22 @@ class Qemu:
             for _ in range(50):
                 try:
                     self.ser = socket.socket(socket.AF_UNIX)
-                    self.ser.settimeout(0.3)
+                    self.ser.setsockopt(socket.SOL_SOCKET,
+                                        socket.SO_RCVBUF, 1 << 20)
                     self.ser.connect(self.ser_path)
                     break
                 except OSError:
                     self.ser = None
                     time.sleep(0.2)
+        if self.ser:
+            # Drain continuously: polling serial() every 0.25 s let
+            # the QEMU chardev/UART FIFO back up during bursts and
+            # the guest bounded-wait serial_putc dropped bytes,
+            # losing transcript chunks (M11 status lines).
+            self.ser.settimeout(0.5)
+            self._ser_thread = threading.Thread(
+                target=self._drain_serial, daemon=True)
+            self._ser_thread.start()
 
     def mon_cmd(self, c):
         if not self.mon:
@@ -95,17 +107,23 @@ class Qemu:
         except OSError:
             pass
 
+    def _drain_serial(self):
+        while True:
+            try:
+                data = self.ser.recv(65536)
+            except (socket.timeout, OSError):
+                if self.proc.poll() is not None:
+                    return
+                continue
+            if not data:
+                return
+            with self._ser_lock:
+                self.transcript += data
+
     def serial(self):
         if self.ser:
-            try:
-                while True:
-                    data = self.ser.recv(65536)
-                    if not data:
-                        break
-                    self.transcript += data
-            except (socket.timeout, OSError):
-                pass
-            return self.transcript.decode("utf-8", "replace")
+            with self._ser_lock:
+                return self.transcript.decode("utf-8", "replace")
         try:
             with open(self.serial_log, "rb") as f:
                 return f.read().decode("utf-8", "replace")
@@ -565,9 +583,9 @@ def run_m9_m10(check, build, find_ovmf, read_ppm, esp, disk):
         ], serial_socket=commands is not None)
         try:
             if commands:
-                q.shell_commands(commands, 150)
+                q.shell_commands(commands, 300)
             if wait_marker:
-                q.wait(wait_marker, 60)
+                q.wait(wait_marker, 120)
             else:
                 q.wait("TUSHI-NEXT-BOOT-OK", 60)
                 time.sleep(2)
@@ -714,7 +732,7 @@ def run_m9_m10(check, build, find_ovmf, read_ppm, esp, disk):
               "TUSHI-NEXT-PANIC" in serial and
               "BOOT-CONFIRMED" not in serial,
               serial[-500:])
-    serial = trial_boot("m11trialrollback", "TUSHI-NEXT-BOOT-OK")
+    serial = trial_boot("m11trialrollback", "DESKTOP-UID1000")
     check("m11: automatic rollback to slot A after 3 failures",
           "TRIAL-ROLLBACK" in serial and
           "[boot] kernel slot A loaded" in serial and

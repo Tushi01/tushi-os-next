@@ -63,7 +63,7 @@ top bar glass (logo, titolo app focalizzata, pulsante tema
 sole/luna, orologio da RTC CMOS vero via syscall `time`), dock
 flottante glass con icone procedurali, indicatore running, hover
 con tooltip e lancio da click, toast di notifica, tema light/dark
-reale persistito in `/etc/desktop.conf` e riletto al boot.
+reale persistito in `/home/desktop.conf` (uid 1000) e riletto al boot.
 
 Prestazioni misurate (oneste, risoluzione PIT 100 Hz): composite +
 present full-screen 1280x800 in QEMU = 5 frame in 5 tick, cioe'

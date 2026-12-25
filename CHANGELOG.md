@@ -1,5 +1,34 @@
 # Changelog — Tushi OS NEXT
 
+## M11 fase 3 — Sicurezza (2026-12-25)
+- Multiuser vero (ADR-010): uid/gid per processo, sessione
+  desktop/shell/app uid/gid 1000, desktop sola CAP_DISPLAY, root
+  solo `serviced` dichiarato (broker installer/updater via
+  `admin ...`). Spawn eredita senza capability, SPAWN_EX solo da
+  root, setuid/setgid root-only con drop irreversibile, syscall
+  privilegiate (raw disk/FB/input/ping) per uid 0 o capability:
+  FB claim non piu' per nome processo. Permessi owner/group/other
+  enforced (owner_gid inode), /home di uid 1000, desktop.conf in
+  /home. Regressione permtest SECURITY-USER-OK.
+- Self-test gating (F4): M3-M6/M9 distruttivi solo dietro gate
+  live/test (`\SELFTEST` ESP o `/etc/selftest`); installato
+  SELFTEST-SKIP; installer non copia bad-elf/win-bad/shell-script.
+- Ed25519 update/kernel (ADR-011): SHA-512 + verifica Ed25519
+  RFC 8032 scritti da noi, pacchetto v2 firmato (chiave TEST
+  dichiarata tushi-test-key-1), HMAC v1 rifiutato, nessuna chiave
+  privata/simmetrica sul device; bootloader verifica firma
+  detached di ogni slot kernel.
+- Trial boot: TRIAL.CFG su ESP, contatore persistito prima del
+  jump, conferma solo a desktop su (BOOT-CONFIRMED, slot+versione
+  committati solo allora), rollback automatico dopo 3 tentativi.
+- Secure Boot provato in OVMF con chiavi TEST snakeoil
+  (scripts/secure-boot-test.sh): firmato boota, non firmato
+  Access Denied. Produzione/hardware reale NOT TESTED.
+- Host test security (cred/SHA-512/RFC 8032/pacchetto) e boot
+  test sicurezza/trial/Secure Boot permanenti; conteggi in
+  TESTING.md. Limiti residui in SECURITY.md (login, SMAP/SMEP,
+  KASLR/ASLR, provisioning chiavi produzione).
+
 ## M10 — Release engineering (2026-12-25)
 - Immagine GPT con ESP FAT32 (scripts/make-gpt.py), boot verificato
   dall'immagine prodotta; VFS multi-disco con root TushiFS in
