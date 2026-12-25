@@ -71,6 +71,23 @@ int64_t vfs_pread_kernel(task_t *t, int fd, void *buf, uint64_t len,
  * memory. Returns bytes written (0 = end) or negative. */
 int64_t vfs_getdents64(task_t *t, int fd, uint64_t user_buf,
                        uint64_t len);
+/* M12 kernel-path operations (absolute normalized paths) and
+ * fd helpers for the Linux layer: cwd/dirfd resolution, rename,
+ * truncate, fsync, access with real permission checks. */
+int64_t vfs_open_path(task_t *t, const char *path, uint64_t flags,
+                      int mode);
+int vfs_stat_path(task_t *t, const char *path, tushi_stat_t *out);
+int64_t vfs_access_path(task_t *t, const char *path, uint32_t need);
+int64_t vfs_mkdir_path(task_t *t, const char *path, int mode);
+int64_t vfs_unlink_path(task_t *t, const char *path, int want_dir);
+int64_t vfs_rename_path(task_t *t, const char *old_path,
+                        const char *new_path);
+int64_t vfs_truncate_path(task_t *t, const char *path, uint64_t len);
+int64_t vfs_ftruncate(task_t *t, int fd, uint64_t len);
+int64_t vfs_fsync(task_t *t, int fd);
+int vfs_fd_path(task_t *t, int fd, char *out, int cap);
+int64_t vfs_pwrite_kernel(task_t *t, int fd, const void *buf,
+                          uint64_t len, uint64_t offset);
 struct tushifs;
 struct tushifs *vfs_root_fs(void);
 void vfs_lock(void);

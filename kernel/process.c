@@ -2160,6 +2160,10 @@ int process_fork(syscall_frame_t *frame)
     ct->fs_base = parent->fs_base;
     ct->gs_base = parent->gs_base;
     ct->blocked_signals = parent->blocked_signals;
+    memcpy(ct->cwd, parent->cwd, sizeof(ct->cwd));
+    ct->umask = parent->umask;
+    ct->dumpable = parent->dumpable;
+    ct->no_new_privs = parent->no_new_privs;
     /* Pending signals are not inherited; dispositions are. */
     child->entry = pp->entry;
     child->image_base = pp->image_base;
@@ -2200,6 +2204,10 @@ static task_t *thread_task_alloc(task_t *parent, process_t *p)
     t->tgid = parent->tgid;
     t->pml4_phys = p->pml4_phys;
     t->blocked_signals = parent->blocked_signals;
+    memcpy(t->cwd, parent->cwd, sizeof(t->cwd));
+    t->umask = parent->umask;
+    t->dumpable = parent->dumpable;
+    t->no_new_privs = parent->no_new_privs;
     fd_table_copy(t, parent);
     p->refcount++;
     return t;

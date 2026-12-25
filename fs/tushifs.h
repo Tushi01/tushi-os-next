@@ -242,6 +242,20 @@ int tushifs_list(tushifs_t *fs, const char *path,
                            uint64_t size),
                  void *ctx);
 
+/* Rename old_path to new_path (M12), same or different parent.
+ * An existing destination file is replaced by a file; an existing
+ * empty directory is replaced by a directory; type mismatches
+ * return NOTDIR/ISDIR, non-empty destination dir NOTEMPTY, moving
+ * a directory into its own subtree INVAL. The new dirent is added
+ * before the old is removed: a crash leaves both names (leak of a
+ * name, never a lost inode). */
+int tushifs_rename(tushifs_t *fs, const char *old_path,
+                   const char *new_path);
+/* Flush device write cache (M12 fsync): every mutation already
+ * rewrites the superblock and flushes, so this is the device
+ * flush only. */
+int tushifs_sync(tushifs_t *fs);
+
 /* Data-block accounting of the mounted filesystem (0 if unmounted). */
 uint64_t tushifs_free_blocks(tushifs_t *fs);
 uint64_t tushifs_total_blocks(tushifs_t *fs);

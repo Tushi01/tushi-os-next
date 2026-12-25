@@ -199,6 +199,10 @@ static void task_clear(task_t *t)
         t->fds[i] = i < 3 ? FD_CONSOLE_BASE - i : FD_CLOSED;
         t->fd_flags[i] = 0;
     }
+    t->cwd[0] = '/';
+    t->cwd[1] = '\0';
+    t->umask = 022;
+    t->dumpable = 1;
     ipc_ring_init(&t->mailbox);
 }
 

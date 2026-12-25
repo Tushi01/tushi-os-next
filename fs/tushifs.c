@@ -1587,3 +1587,100 @@ uint64_t tushifs_total_blocks(tushifs_t *fs)
 {
     return check_mounted(fs) ? 0 : fs->data_blocks;
 }
+
+int tushifs_sync(tushifs_t *fs)
+{
+    int rc = check_mounted(fs);
+    if (rc)
+        return rc;
+    return flush_dev(fs->dev);
+}
+
+int tushifs_rename(tushifs_t *fs, const char *old_path,
+                   const char *new_path)
+{
+    uint32_t old_ino, parent_ino, dst_ino;
+    inode_t old_inode, parent;
+    char name[TUSHIFS_NAME_MAX + 1u];
+    uint64_t name_len;
+    uint8_t dst_type;
+    int rc = check_mounted(fs);
+    if (rc)
+        return rc;
+    if (!old_path || !new_path)
+        return TUSHIFS_ERR_INVAL;
+    rc = resolve(fs, old_path, &old_ino, &old_inode);
+    if (rc)
+        return rc;
+    if (old_ino == fs->root_inode)
+        return TUSHIFS_ERR_INVAL; /* root cannot move */
+    /* Same name: success without touching anything (POSIX). */
+    {
+        uint64_t i = 0;
+        while (old_path[i] && old_path[i] == new_path[i])
+            i++;
+        if (!old_path[i] && !new_path[i])
+            return 0;
+    }
+    /* A directory cannot move into its own subtree. */
+    if (old_inode.type == INODE_DIR) {
+        uint64_t i = 0;
+        while (old_path[i] && old_path[i] == new_path[i])
+            i++;
+        if (!old_path[i] && new_path[i] == '/')
+            return TUSHIFS_ERR_INVAL;
+    }
+    rc = resolve_parent(fs, new_path, &parent_ino, &parent, name,
+                        &name_len);
+    if (rc)
+        return rc;
+    rc = dir_lookup(fs, &parent, name, name_len, &dst_ino, &dst_type);
+    if (rc == 0) {
+        inode_t dst;
+        rc = inode_read(fs, dst_ino, &dst);
+        if (rc)
+            return rc;
+        if (old_inode.type == INODE_DIR && dst.type != INODE_DIR)
+            return TUSHIFS_ERR_NOTDIR;
+        if (old_inode.type != INODE_DIR && dst.type == INODE_DIR)
+            return TUSHIFS_ERR_ISDIR;
+        if (dst.type == INODE_DIR) {
+            int empty;
+            rc = dir_is_empty(fs, &dst, &empty);
+            if (rc)
+                return rc;
+            if (!empty)
+                return TUSHIFS_ERR_NOTEMPTY;
+        }
+        /* Replace: unlink destination first (frees its blocks).
+         * The parent copy is stale afterwards, re-resolve below. */
+        rc = tushifs_unlink(fs, new_path);
+        if (rc)
+            return rc;
+        rc = resolve_parent(fs, new_path, &parent_ino, &parent, name,
+                            &name_len);
+        if (rc)
+            return rc;
+    } else if (rc != TUSHIFS_ERR_NOENT) {
+        return rc;
+    }
+    /* New name first, then drop the old: never lose the inode. */
+    rc = dir_add(fs, parent_ino, &parent, name, name_len, old_ino,
+                 old_inode.type);
+    if (rc)
+        return rc;
+    {
+        uint32_t old_parent_ino;
+        inode_t old_parent;
+        char old_name[TUSHIFS_NAME_MAX + 1u];
+        uint64_t old_name_len;
+        rc = resolve_parent(fs, old_path, &old_parent_ino, &old_parent,
+                            old_name, &old_name_len);
+        if (rc)
+            return rc; /* both names exist; declared crash window */
+        rc = dir_remove(fs, &old_parent, old_name, old_name_len);
+        if (rc)
+            return rc;
+    }
+    return finish_mutation(fs);
+}

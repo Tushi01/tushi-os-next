@@ -104,6 +104,11 @@ typedef struct task {
     uint64_t clear_tid_addr;   /* CLONE_CHILD_CLEARTID / set_tid_address */
     int group_exit_code;       /* exit_group propagation to threads */
     int group_exit_pending;
+    char cwd[128];         /* per-process cwd, absolute normalized
+                              (M12); "" only before first init */
+    int umask;             /* file creation mask (M12) */
+    int dumpable;          /* prctl PR_SET_DUMPABLE (M12) */
+    int no_new_privs;      /* prctl PR_SET_NO_NEW_PRIVS (M12) */
     int in_kernel;         /* inside syscall_dispatch: signal_tick
                               must not force-terminate here, the task
                               may hold a kernel mutex (review) */
