@@ -18,7 +18,8 @@
 #define FD_FLAG_CLOEXEC  2
 
 #define FD_PIPE_BASE (-1000)
-#define FD_IS_PIPE(v) ((v) <= FD_PIPE_BASE)
+#define FD_IS_PIPE(v) ((v) <= FD_PIPE_BASE && (v) > FD_PIPE_BASE - 64)
+/* IPC/socket objects: FD_IPC_BASE.. in ipc_sock.h (track D) */
 #define FD_PIPE_IDX(v) ((-(v) + FD_PIPE_BASE) / 2)
 #define FD_PIPE_END(v) ((-(v) + FD_PIPE_BASE) % 2) /* 0 read, 1 write */
 #define FD_PIPE_ENCODE(idx, end) (FD_PIPE_BASE - ((idx) * 2 + (end)))
@@ -72,6 +73,8 @@ void fd_table_copy(task_t *dst, task_t *src);
 int64_t pipe_create(task_t *t, int flags, int fds_out[2]);
 /* Readiness for poll: returns POLL* bits for this fd. */
 int fd_poll(task_t *t, int fd, int events);
+/* Data generation of the fd object (epoll ET edges). */
+uint32_t fd_data_gen(task_t *t, int fd);
 int fd_is_valid(task_t *t, int fd);
 /* Bytes readable without blocking (FIONREAD), -1 unknown. */
 int64_t fd_readable(task_t *t, int fd);

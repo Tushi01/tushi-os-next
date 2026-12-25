@@ -1,0 +1,2254 @@
+/* Linux IPC + socket objects: see ipc_sock.h. Single-CPU model
+ * like the rest of the kernel: object state is mutated under cli
+ * sections, blocking loops sleep one tick and re-check (the same
+ * pattern as pipes/futexes), deliverable signals interrupt with
+ * EINTR. No object is freed while a caller holds a pin: fd refs
+ * and peer-link refs are counted separately, teardown runs when
+ * the last fd ref goes away. */
+#include <stddef.h>
+#include "ipc_sock.h"
+#include "compat.h"
+#include "kernel.h"
+#include "hal.h"
+#include "pit.h"
+#include "net.h"
+#include "vfs.h"
+#include "tushi/syscall.h"
+
+#define POLLIN_ 1
+#define POLLPRI_ 2
+#define POLLOUT_ 4
+#define POLLERR_ 8
+#define POLLHUP_ 16
+#define POLLNVAL_ 32
+#define EPOLLRDHUP_ 0x2000u
+#define EPOLLET_ (1u << 31)
+#define EPOLLONESHOT_ (1u << 30)
+
+#define MSG_OOB_ 1
+#define MSG_PEEK_ 2
+#define MSG_DONTWAIT_ 0x40
+#define MSG_WAITALL_ 0x100
+#define MSG_TRUNC_ 0x20
+#define MSG_NOSIGNAL_ 0x4000
+#define MSG_SUPPORTED_ (MSG_PEEK_ | MSG_DONTWAIT_ | MSG_WAITALL_ | \
+                        MSG_TRUNC_ | MSG_NOSIGNAL_)
+
+#define AF_UNIX_ 1
+#define AF_INET_ 2
+#define SOCK_STREAM_ 1
+#define SOCK_DGRAM_ 2
+
+#define STREAM_CAP 4096
+#define DGRAM_MAX 1024
+#define DGRAM_SLOTS 4
+#define ACCEPT_MAX 16
+#define EPOLL_ENTRIES 32
+#define PATH_KEY_MAX 108 /* sockaddr_un sun_path */
+
+enum ipc_kind {
+    KIND_NONE = 0,
+    KIND_EVENTFD,
+    KIND_TIMERFD,
+    KIND_SIGNALFD,
+    KIND_EPOLL,
+    KIND_SOCKET
+};
+
+typedef struct {
+    uint16_t len;
+    uint8_t family; /* AF_UNIX_/AF_INET_ of the sender */
+    uint16_t port;  /* inet sender port, host order */
+    uint32_t ip;    /* inet sender ip, host order */
+    char path[PATH_KEY_MAX]; /* unix sender key, "" = unnamed */
+    uint8_t data[DGRAM_MAX];
+} dgram_t;
+
+typedef struct {
+    int target_fd;
+    int target_encoded;
+    uint32_t target_gen;
+    uint32_t events;
+    uint64_t data;
+    int last_ready; /* edge-trigger state */
+    uint32_t last_gen;
+    int armed;      /* EPOLLONESHOT */
+    int used;
+} epoll_entry_t;
+
+typedef struct ipc_obj {
+    int used;
+    int kind;
+    int refs;      /* fd slots + pins */
+    int link_refs; /* peer / accept-queue references */
+    uint32_t gen;
+    uint32_t data_gen; /* bumped when new readable data lands */
+    /* eventfd */
+    uint64_t counter;
+    int semaphore;
+    /* timerfd */
+    int clockid;
+    uint64_t deadline_tick; /* 0 = disarmed */
+    uint64_t interval_ticks;
+    uint64_t expirations;
+    /* signalfd */
+    uint64_t sigmask;
+    int owner_tgid;
+    void *owner_proc;
+    /* epoll */
+    epoll_entry_t entries[EPOLL_ENTRIES];
+    /* socket */
+    int domain, type; /* SOCK_STREAM_/SOCK_DGRAM_ */
+    int bound;
+    char bind_key[PATH_KEY_MAX]; /* unix: abs path or "\0name" */
+    int bind_abstract;
+    uint32_t bind_ip;   /* inet, host order */
+    uint16_t bind_port; /* inet, host order */
+    int listening;
+    int backlog;
+    int accept_queue[ACCEPT_MAX]; /* object indices */
+    int accept_head, accept_len;
+    int peer;        /* object index or -1 */
+    uint32_t peer_gen;
+    int connected;
+    int peer_eof;    /* peer closed/shutdown WR: EOF after drain */
+    int rd_shutdown;
+    int wr_shutdown;
+    int conn_error;  /* SO_ERROR pending */
+    int reuseaddr, keepalive, nodelay;
+    int rcvbuf, sndbuf;
+    uint64_t rcv_timeout_ticks, snd_timeout_ticks; /* 0 = forever */
+    uint32_t peer_ip;   /* inet connected peer (dgram filter) */
+    uint16_t peer_port;
+    char peer_key[PATH_KEY_MAX]; /* unix connected peer key */
+    /* stream receive ring */
+    uint8_t sbuf[STREAM_CAP];
+    uint32_t shead, slen;
+    /* datagram receive queue */
+    dgram_t dgrams[DGRAM_SLOTS];
+    int dgram_head, dgram_len;
+} ipc_obj_t;
+
+static ipc_obj_t g_objs[FD_IPC_MAX];
+static uint32_t g_next_gen = 1;
+static uint16_t g_ephemeral = 49152;
+/* Serialises unix bind/connect path registry + VFS file creation
+ * so two threads cannot both claim one path. Never held while
+ * blocking on data. */
+static mutex_t g_bind_mutex;
+
+static void timerfd_update(ipc_obj_t *o);
+static ipc_obj_t *obj_of(int encoded)
+{
+    if (!FD_IS_IPC(encoded))
+        return NULL;
+    ipc_obj_t *o = &g_objs[FD_IPC_IDX(encoded)];
+    return o->used ? o : NULL;
+}
+
+static ipc_obj_t *peer_of(ipc_obj_t *o)
+{
+    if (o->peer < 0 || o->peer >= FD_IPC_MAX)
+        return NULL;
+    ipc_obj_t *p = &g_objs[o->peer];
+    if (!p->used || p->gen != o->peer_gen)
+        return NULL;
+    return p;
+}
+
+/* Allocate a zeroed object with refs=1 (for the fd slot being
+ * installed). Caller holds cli or accepts the race-free single
+ * CPU check-then-set under cli here. */
+static ipc_obj_t *obj_alloc(int kind)
+{
+    uint64_t fl = hal_read_rflags();
+    hal_cli();
+    ipc_obj_t *o = NULL;
+    for (int i = 0; i < FD_IPC_MAX; i++)
+        if (!g_objs[i].used) {
+            o = &g_objs[i];
+            break;
+        }
+    if (o) {
+        uint32_t gen = g_next_gen++;
+        if (!g_next_gen)
+            g_next_gen = 1;
+        memset(o, 0, sizeof(*o));
+        o->used = 1;
+        o->kind = kind;
+        o->refs = 1;
+        o->gen = gen;
+        o->peer = -1;
+        o->rcvbuf = STREAM_CAP;
+        o->sndbuf = STREAM_CAP;
+    }
+    if (fl & (1ULL << 9))
+        hal_sti();
+    return o;
+}
+
+static int obj_index(ipc_obj_t *o) { return (int)(o - g_objs); }
+
+/* Install o (refs already counts this slot) into t's fd table.
+ * On failure the caller drops the reference. */
+static int64_t obj_install(task_t *t, ipc_obj_t *o, int fd_flags)
+{
+    fd_lock(t);
+    int limit = process_fd_limit(t);
+    int slot = -1;
+    for (int i = 0; i < limit; i++)
+        if (t->fds[i] == FD_CLOSED) {
+            slot = i;
+            break;
+        }
+    if (slot >= 0) {
+        t->fds[slot] = FD_IPC_ENCODE(obj_index(o));
+        t->fd_flags[slot] = fd_flags;
+    }
+    fd_unlock(t);
+    return slot >= 0 ? slot : -LX_EMFILE;
+}
+
+static int64_t create_and_install(task_t *t, int kind, int fd_flags,
+                                  ipc_obj_t **out)
+{
+    ipc_obj_t *o = obj_alloc(kind);
+    if (!o)
+        return -LX_ENOMEM;
+    int64_t fd = obj_install(t, o, fd_flags);
+    if (fd < 0) {
+        ipc_unref(FD_IPC_ENCODE(obj_index(o)));
+        return fd;
+    }
+    if (out)
+        *out = o;
+    return fd;
+}
+
+void ipc_ref(int encoded)
+{
+    ipc_obj_t *o = obj_of(encoded);
+    if (!o)
+        return;
+    uint64_t fl = hal_read_rflags();
+    hal_cli();
+    o->refs++;
+    if (fl & (1ULL << 9))
+        hal_sti();
+}
+
+/* Teardown when the last fd reference goes away: notify the peer
+ * (EOF), drop the peer link, release queued accept objects.
+ * Caller holds cli. May recursively drop link refs. */
+static void obj_teardown_locked(ipc_obj_t *o)
+{
+    if (o->kind != KIND_SOCKET)
+        return;
+    o->listening = 0;
+    while (o->accept_len > 0) {
+        int idx = o->accept_queue[o->accept_head];
+        o->accept_head = (o->accept_head + 1) % ACCEPT_MAX;
+        o->accept_len--;
+        ipc_obj_t *child = &g_objs[idx];
+        if (child->used && child->link_refs > 0) {
+            /* The queued connection is aborted: its client sees
+             * EOF/reset, like a listener closing with a pending
+             * connection. */
+            ipc_obj_t *client = peer_of(child);
+            if (client) {
+                client->peer_eof = 1;
+                client->conn_error = LX_ECONNRESET;
+            }
+            child->link_refs--;
+            if (child->refs <= 0 && child->link_refs <= 0) {
+                obj_teardown_locked(child);
+                child->used = 0;
+                child->kind = KIND_NONE;
+            }
+        }
+    }
+    ipc_obj_t *p = peer_of(o);
+    if (p) {
+        p->peer_eof = 1;
+        p->data_gen++;
+        if (p->peer == obj_index(o)) {
+            p->peer = -1;
+            if (o->link_refs > 0)
+                o->link_refs--;
+        }
+        o->peer = -1;
+        if (p->link_refs > 0)
+            p->link_refs--;
+        if (p->refs <= 0 && p->link_refs <= 0) {
+            obj_teardown_locked(p);
+            p->used = 0;
+            p->kind = KIND_NONE;
+        }
+    }
+    o->connected = 0;
+    o->bound = 0;
+}
+
+void ipc_unref(int encoded)
+{
+    ipc_obj_t *o = obj_of(encoded);
+    if (!o)
+        return;
+    uint64_t fl = hal_read_rflags();
+    hal_cli();
+    if (o->refs > 0)
+        o->refs--;
+    if (o->refs <= 0) {
+        obj_teardown_locked(o);
+        if (o->link_refs <= 0) {
+            o->used = 0;
+            o->kind = KIND_NONE;
+        }
+    }
+    if (fl & (1ULL << 9))
+        hal_sti();
+}
+
+int ipc_is_socket(int encoded)
+{
+    ipc_obj_t *o = obj_of(encoded);
+    return o && o->kind == KIND_SOCKET;
+}
+
+uint32_t ipc_generation(int encoded)
+{
+    ipc_obj_t *o = obj_of(encoded);
+    return o ? o->gen : 0;
+}
+
+uint32_t ipc_data_gen(int encoded)
+{
+    ipc_obj_t *o = obj_of(encoded);
+    if (!o)
+        return 0;
+    if (o->kind == KIND_SIGNALFD) {
+        /* Pending bits are the edge source. */
+        uint32_t h = 0;
+        for (int i = 0; i < TASK_MAX; i++) {
+            task_t *cand = task_by_index(i);
+            if (cand && cand->is_user &&
+                cand->tgid == o->owner_tgid &&
+                cand->proc == o->owner_proc)
+                h ^= (uint32_t)(cand->pending_signals &
+                                o->sigmask);
+        }
+        return h;
+    }
+    if (o->kind == KIND_TIMERFD)
+        timerfd_update(o);
+    return o->data_gen;
+}
+
+/* ---------------- constructors ---------------- */
+
+int64_t ipc_eventfd_create(task_t *t, uint64_t initval, int semaphore,
+                           int fd_flags)
+{
+    ipc_obj_t *o;
+    int64_t fd = create_and_install(t, KIND_EVENTFD, fd_flags, &o);
+    if (fd >= 0) {
+        o->counter = initval;
+        o->semaphore = semaphore;
+    }
+    return fd;
+}
+
+int64_t ipc_timerfd_create(task_t *t, int clockid, int fd_flags)
+{
+    if (clockid != 0 && clockid != 1 && clockid != 7)
+        return -LX_EINVAL; /* REALTIME/MONOTONIC/BOOTTIME */
+    ipc_obj_t *o;
+    int64_t fd = create_and_install(t, KIND_TIMERFD, fd_flags, &o);
+    if (fd >= 0)
+        o->clockid = clockid;
+    return fd;
+}
+
+int64_t ipc_signalfd_create(task_t *t, uint64_t mask, int fd_flags)
+{
+    ipc_obj_t *o;
+    int64_t fd = create_and_install(t, KIND_SIGNALFD, fd_flags, &o);
+    if (fd >= 0) {
+        o->sigmask = mask;
+        o->owner_tgid = t->tgid;
+        o->owner_proc = t->proc;
+    }
+    return fd;
+}
+
+int64_t ipc_signalfd_setmask(int encoded, uint64_t mask)
+{
+    ipc_obj_t *o = obj_of(encoded);
+    if (!o || o->kind != KIND_SIGNALFD)
+        return -LX_EINVAL;
+    o->sigmask = mask;
+    return 0;
+}
+
+int64_t ipc_epoll_create(task_t *t, int fd_flags)
+{
+    return create_and_install(t, KIND_EPOLL, fd_flags, NULL);
+}
+
+static uint64_t ns_to_ticks_ceil(uint64_t ns)
+{
+    /* PIT is 100 Hz: 10 ms grain, declared. */
+    return (ns + 9999999ULL) / 10000000ULL;
+}
+
+int64_t ipc_timerfd_settime(int encoded, int abstime,
+                            uint64_t value_ns, uint64_t interval_ns,
+                            uint64_t realtime_now_ns,
+                            uint64_t *old_value_ns,
+                            uint64_t *old_interval_ns)
+{
+    ipc_obj_t *o = obj_of(encoded);
+    if (!o || o->kind != KIND_TIMERFD)
+        return -LX_EINVAL;
+    uint64_t fl = hal_read_rflags();
+    hal_cli();
+    uint64_t now = pit_ticks();
+    if (old_value_ns)
+        *old_value_ns = o->deadline_tick > now
+                            ? (o->deadline_tick - now) * 10000000ULL
+                            : 0;
+    if (old_interval_ns)
+        *old_interval_ns = o->interval_ticks * 10000000ULL;
+    if (value_ns == 0) {
+        o->deadline_tick = 0;
+        o->interval_ticks = 0;
+        o->expirations = 0;
+    } else {
+        uint64_t rel_ns;
+        if (abstime) {
+            uint64_t base_ns = o->clockid == 0
+                                   ? realtime_now_ns
+                                   : now * 10000000ULL;
+            rel_ns = value_ns > base_ns ? value_ns - base_ns : 0;
+        } else {
+            rel_ns = value_ns;
+        }
+        uint64_t ticks = ns_to_ticks_ceil(rel_ns);
+        if (ticks == 0)
+            ticks = 1; /* past/zero-ish: fire next tick */
+        o->deadline_tick = now + ticks;
+        o->interval_ticks = interval_ns
+                                ? ns_to_ticks_ceil(interval_ns)
+                                : 0;
+        if (interval_ns && o->interval_ticks == 0)
+            o->interval_ticks = 1;
+        o->expirations = 0;
+    }
+    if (fl & (1ULL << 9))
+        hal_sti();
+    return 0;
+}
+
+int64_t ipc_timerfd_gettime(int encoded, uint64_t realtime_now_ns,
+                            uint64_t *value_ns, uint64_t *interval_ns)
+{
+    (void)realtime_now_ns;
+    ipc_obj_t *o = obj_of(encoded);
+    if (!o || o->kind != KIND_TIMERFD)
+        return -LX_EINVAL;
+    uint64_t now = pit_ticks();
+    *value_ns = o->deadline_tick > now
+                    ? (o->deadline_tick - now) * 10000000ULL
+                    : 0;
+    *interval_ns = o->interval_ticks * 10000000ULL;
+    return 0;
+}
+
+/* Fold elapsed timer periods into expirations. Caller holds cli
+ * or accepts single-CPU atomicity of the check. */
+static void timerfd_update(ipc_obj_t *o)
+{
+    if (!o->deadline_tick)
+        return;
+    uint64_t now = pit_ticks();
+    if (now < o->deadline_tick)
+        return;
+    if (o->interval_ticks) {
+        uint64_t periods =
+            (now - o->deadline_tick) / o->interval_ticks + 1;
+        o->expirations += periods;
+        o->data_gen++;
+        o->deadline_tick += periods * o->interval_ticks;
+    } else {
+        o->expirations += 1;
+        o->data_gen++;
+        o->deadline_tick = 0;
+    }
+}
+
+/* First pending signal in the signalfd mask across the owner's
+ * thread group. consume=1 clears it. Returns signo or 0. */
+static int signalfd_pick(ipc_obj_t *o, int consume)
+{
+    for (int i = 0; i < TASK_MAX; i++) {
+        task_t *cand = task_by_index(i);
+        if (!cand || !cand->is_user || cand->tgid != o->owner_tgid ||
+            cand->state == TASK_ZOMBIE || cand->state == TASK_REAPING ||
+            cand->proc != o->owner_proc)
+            continue;
+        uint64_t pending = cand->pending_signals & o->sigmask;
+        for (int sig = 1; sig <= 31; sig++)
+            if (pending & (1ULL << (sig - 1))) {
+                if (consume)
+                    cand->pending_signals &= ~(1ULL << (sig - 1));
+                return sig;
+            }
+    }
+    return 0;
+}
+
+/* ---------------- poll ---------------- */
+
+static int socket_poll_bits(ipc_obj_t *o)
+{
+    int r = 0;
+    if (o->listening) {
+        if (o->accept_len > 0)
+            r |= POLLIN_;
+        return r;
+    }
+    if (o->type == SOCK_DGRAM_) {
+        if (o->dgram_len > 0)
+            r |= POLLIN_;
+        r |= POLLOUT_;
+        if (o->conn_error)
+            r |= POLLERR_;
+        return r;
+    }
+    /* stream */
+    if (o->slen > 0 || o->peer_eof || o->rd_shutdown)
+        r |= POLLIN_;
+    if (o->peer_eof && o->slen == 0)
+        r |= POLLHUP_;
+    if (o->conn_error)
+        r |= POLLERR_;
+    ipc_obj_t *p = peer_of(o);
+    if (o->connected && !o->wr_shutdown) {
+        if (!p || o->peer_eof)
+            r |= POLLERR_ | POLLHUP_;
+        else if (p->slen < STREAM_CAP && !p->rd_shutdown)
+            r |= POLLOUT_;
+        else if (p->rd_shutdown)
+            r |= POLLOUT_; /* writes are discarded, never block */
+    }
+    return r;
+}
+
+int ipc_poll(task_t *t, int encoded, int events)
+{
+    (void)t;
+    (void)events;
+    ipc_obj_t *o = obj_of(encoded);
+    if (!o)
+        return POLLNVAL_;
+    switch (o->kind) {
+    case KIND_EVENTFD: {
+        int r = 0;
+        if (o->counter > 0)
+            r |= POLLIN_;
+        if (o->counter < UINT64_MAX - 1)
+            r |= POLLOUT_;
+        return r;
+    }
+    case KIND_TIMERFD:
+        timerfd_update(o);
+        return o->expirations > 0 ? POLLIN_ : 0;
+    case KIND_SIGNALFD:
+        return signalfd_pick(o, 0) ? POLLIN_ : 0;
+    case KIND_EPOLL: {
+        /* Ready when any watched fd is ready (nested epoll is
+         * refused at ctl, so no recursion cycle exists). */
+        for (int i = 0; i < EPOLL_ENTRIES; i++) {
+            epoll_entry_t *e = &o->entries[i];
+            if (!e->used || !e->armed)
+                continue;
+            task_t *cur = task_current();
+            if (e->target_fd < 0 || e->target_fd >= TASK_FD_MAX ||
+                cur->fds[e->target_fd] != e->target_encoded)
+                continue;
+            if (fd_poll(cur, e->target_fd, (int)e->events) &
+                ((int)e->events | POLLERR_ | POLLHUP_))
+                return POLLIN_;
+        }
+        return 0;
+    }
+    case KIND_SOCKET:
+        return socket_poll_bits(o);
+    default:
+        return POLLNVAL_;
+    }
+}
+
+int64_t ipc_readable(task_t *t, int encoded)
+{
+    (void)t;
+    ipc_obj_t *o = obj_of(encoded);
+    if (!o)
+        return -1;
+    switch (o->kind) {
+    case KIND_EVENTFD:
+        return o->counter > 0 ? 8 : 0;
+    case KIND_TIMERFD:
+        timerfd_update(o);
+        return o->expirations > 0 ? 8 : 0;
+    case KIND_SIGNALFD:
+        return signalfd_pick(o, 0) ? 128 : 0;
+    case KIND_SOCKET:
+        if (o->type == SOCK_DGRAM_)
+            return o->dgram_len > 0
+                       ? o->dgrams[o->dgram_head].len
+                       : 0;
+        return o->slen;
+    default:
+        return -1;
+    }
+}
+
+/* ---------------- read/write: event/timer/signal ---------------- */
+
+static int64_t eventfd_read(task_t *t, ipc_obj_t *o, int fd_flags,
+                            uint64_t user_buf, uint64_t len)
+{
+    if (len < 8)
+        return -LX_EINVAL;
+    if (!user_range_writable(user_buf, 8))
+        return -LX_EFAULT;
+    for (;;) {
+        uint64_t fl = hal_read_rflags();
+        hal_cli();
+        if (o->counter > 0) {
+            uint64_t val = o->semaphore ? 1 : o->counter;
+            o->counter -= val;
+            if (fl & (1ULL << 9))
+                hal_sti();
+            if (copy_to_user(user_buf, &val, 8) != 0)
+                return -LX_EFAULT;
+            return 8;
+        }
+        if (fl & (1ULL << 9))
+            hal_sti();
+        if (fd_flags & FD_FLAG_NONBLOCK)
+            return -LX_EAGAIN;
+        if (signal_deliverable(t))
+            return -LX_EINTR;
+        task_sleep(1);
+    }
+}
+
+static int64_t eventfd_write(task_t *t, ipc_obj_t *o, int fd_flags,
+                             uint64_t user_buf, uint64_t len)
+{
+    if (len < 8)
+        return -LX_EINVAL;
+    uint64_t val;
+    if (copy_from_user(&val, user_buf, 8) != 0)
+        return -LX_EFAULT;
+    if (val == UINT64_MAX)
+        return -LX_EINVAL;
+    for (;;) {
+        uint64_t fl = hal_read_rflags();
+        hal_cli();
+        if (o->counter <= UINT64_MAX - 1 - val) {
+            o->counter += val;
+            o->data_gen++;
+            if (fl & (1ULL << 9))
+                hal_sti();
+            return 8;
+        }
+        if (fl & (1ULL << 9))
+            hal_sti();
+        if (fd_flags & FD_FLAG_NONBLOCK)
+            return -LX_EAGAIN;
+        if (signal_deliverable(t))
+            return -LX_EINTR;
+        task_sleep(1);
+    }
+}
+
+static int64_t timerfd_read(task_t *t, ipc_obj_t *o, int fd_flags,
+                            uint64_t user_buf, uint64_t len)
+{
+    if (len < 8)
+        return -LX_EINVAL;
+    if (!user_range_writable(user_buf, 8))
+        return -LX_EFAULT;
+    for (;;) {
+        uint64_t fl = hal_read_rflags();
+        hal_cli();
+        timerfd_update(o);
+        if (o->expirations > 0) {
+            uint64_t val = o->expirations;
+            o->expirations = 0;
+            if (fl & (1ULL << 9))
+                hal_sti();
+            if (copy_to_user(user_buf, &val, 8) != 0)
+                return -LX_EFAULT;
+            return 8;
+        }
+        if (fl & (1ULL << 9))
+            hal_sti();
+        if (fd_flags & FD_FLAG_NONBLOCK)
+            return -LX_EAGAIN;
+        if (signal_deliverable(t))
+            return -LX_EINTR;
+        task_sleep(1);
+    }
+}
+
+static int64_t signalfd_read(task_t *t, ipc_obj_t *o, int fd_flags,
+                             uint64_t user_buf, uint64_t len)
+{
+    if (len < 128)
+        return -LX_EINVAL;
+    if (!user_range_writable(user_buf, 128))
+        return -LX_EFAULT;
+    for (;;) {
+        uint64_t fl = hal_read_rflags();
+        hal_cli();
+        int sig = signalfd_pick(o, 1);
+        if (fl & (1ULL << 9))
+            hal_sti();
+        if (sig) {
+            /* struct signalfd_siginfo (128 bytes). ssi_pid/uid
+             * are 0: pending signals carry no sender record in
+             * this kernel (declared). */
+            uint8_t info[128];
+            memset(info, 0, sizeof(info));
+            uint32_t signo = (uint32_t)sig;
+            memcpy(info, &signo, 4);
+            if (copy_to_user(user_buf, info, sizeof(info)) != 0)
+                return -LX_EFAULT;
+            return 128;
+        }
+        if (fd_flags & FD_FLAG_NONBLOCK)
+            return -LX_EAGAIN;
+        if (signal_deliverable(t))
+            return -LX_EINTR;
+        task_sleep(1);
+    }
+}
+
+/* ---------------- socket address helpers ---------------- */
+
+static int key_eq(const char *a, const char *b)
+{
+    int i = 0;
+    while (a[i] && a[i] == b[i])
+        i++;
+    return a[i] == b[i];
+}
+
+static void key_copy(char *dst, const char *src)
+{
+    int i = 0;
+    for (; i < PATH_KEY_MAX - 1 && src[i]; i++)
+        dst[i] = src[i];
+    dst[i] = '\0';
+}
+
+typedef struct {
+    int family;
+    char path[PATH_KEY_MAX]; /* unix key (abstract: name, no NUL) */
+    int abstract;
+    uint32_t ip;   /* inet host order */
+    uint16_t port; /* inet host order */
+} sockaddr_parsed_t;
+
+/* Parse a kernel copy of struct sockaddr. Unix paths arrive
+ * absolutised (or abstract) from syscall.c. */
+static int64_t parse_addr(const uint8_t *addr, uint32_t addrlen,
+                          sockaddr_parsed_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (!addr || addrlen < 2)
+        return -LX_EINVAL;
+    out->family = addr[0] | (addr[1] << 8);
+    if (out->family == AF_UNIX_) {
+        if (addrlen < 3)
+            return -LX_EINVAL; /* unnamed: not bindable/connectable */
+        uint32_t n = addrlen - 2;
+        if (n > PATH_KEY_MAX - 1)
+            return -LX_ENAMETOOLONG;
+        if (addr[2] == 0) {
+            out->abstract = 1;
+            /* abstract name: bytes after the leading NUL, may
+             * contain anything except we store it NUL-terminated;
+             * embedded NULs truncate the key (declared). */
+            uint32_t i = 0;
+            for (; i + 1 < n && addr[3 + i]; i++)
+                out->path[i] = (char)addr[3 + i];
+            out->path[i] = '\0';
+            if (i == 0)
+                return -LX_EINVAL;
+        } else {
+            uint32_t i = 0;
+            for (; i < n && addr[2 + i]; i++)
+                out->path[i] = (char)addr[2 + i];
+            out->path[i] = '\0';
+            if (i == 0)
+                return -LX_EINVAL;
+        }
+        return 0;
+    }
+    if (out->family == AF_INET_) {
+        if (addrlen < 16)
+            return -LX_EINVAL;
+        out->port = (uint16_t)((addr[2] << 8) | addr[3]);
+        out->ip = ((uint32_t)addr[4] << 24) | ((uint32_t)addr[5] << 16) |
+                  ((uint32_t)addr[6] << 8) | addr[7];
+        return 0;
+    }
+    return -LX_EAFNOSUPPORT;
+}
+
+static uint32_t format_addr(const sockaddr_parsed_t *a, uint8_t *out,
+                            uint32_t cap)
+{
+    uint8_t buf[2 + PATH_KEY_MAX];
+    uint32_t len;
+    memset(buf, 0, sizeof(buf));
+    buf[0] = (uint8_t)a->family;
+    buf[1] = (uint8_t)(a->family >> 8);
+    if (a->family == AF_UNIX_) {
+        uint32_t i = 0;
+        if (a->abstract) {
+            buf[2] = 0;
+            while (a->path[i] && i < PATH_KEY_MAX - 2) {
+                buf[3 + i] = (uint8_t)a->path[i];
+                i++;
+            }
+            len = 3 + i;
+        } else {
+            while (a->path[i] && i < PATH_KEY_MAX - 1) {
+                buf[2 + i] = (uint8_t)a->path[i];
+                i++;
+            }
+            len = 2 + i + (a->path[0] ? 1 : 0);
+        }
+    } else {
+        buf[2] = (uint8_t)(a->port >> 8);
+        buf[3] = (uint8_t)a->port;
+        buf[4] = (uint8_t)(a->ip >> 24);
+        buf[5] = (uint8_t)(a->ip >> 16);
+        buf[6] = (uint8_t)(a->ip >> 8);
+        buf[7] = (uint8_t)a->ip;
+        len = 16;
+    }
+    if (out && cap) {
+        uint32_t n = len < cap ? len : cap;
+        memcpy(out, buf, n);
+    }
+    return len;
+}
+
+static void obj_local_addr(ipc_obj_t *o, sockaddr_parsed_t *a)
+{
+    memset(a, 0, sizeof(*a));
+    a->family = o->domain;
+    if (o->domain == AF_UNIX_) {
+        if (o->bound) {
+            key_copy(a->path, o->bind_key);
+            a->abstract = o->bind_abstract;
+        }
+    } else {
+        a->ip = o->bind_ip;
+        a->port = o->bind_port;
+    }
+}
+
+static void obj_peer_addr(ipc_obj_t *o, sockaddr_parsed_t *a)
+{
+    memset(a, 0, sizeof(*a));
+    a->family = o->domain;
+    ipc_obj_t *p = peer_of(o);
+    if (o->domain == AF_UNIX_) {
+        if (p && p->bound) {
+            key_copy(a->path, p->bind_key);
+            a->abstract = p->bind_abstract;
+        } else if (o->peer_key[0]) {
+            key_copy(a->path, o->peer_key);
+            a->abstract = o->peer_port != 0; /* flag reuse, unix */
+        }
+    } else {
+        a->ip = o->peer_ip;
+        a->port = o->peer_port;
+        if (p) {
+            if (!a->ip)
+                a->ip = p->bind_ip;
+            if (!a->port)
+                a->port = p->bind_port;
+        }
+    }
+}
+
+static int is_local_ip(uint32_t ip)
+{
+    if (ip == 0x7f000001u || ip == 0)
+        return 1;
+    const net_info_t *ni = net_info();
+    return ni && ni->ip && ip == ni->ip;
+}
+
+/* Find a bound socket. unix: by key+abstract+type (type 0 = any).
+ * inet: by port, ip compatible (0.0.0.0 wildcard), type. */
+static ipc_obj_t *find_unix_bound(const char *key, int abstract,
+                                  int type)
+{
+    for (int i = 0; i < FD_IPC_MAX; i++) {
+        ipc_obj_t *o = &g_objs[i];
+        if (o->used && o->kind == KIND_SOCKET &&
+            o->domain == AF_UNIX_ && o->bound &&
+            o->bind_abstract == abstract &&
+            key_eq(o->bind_key, key) &&
+            (type == 0 || o->type == type))
+            return o;
+    }
+    return NULL;
+}
+
+static ipc_obj_t *find_inet_bound(uint32_t ip, uint16_t port, int type)
+{
+    for (int i = 0; i < FD_IPC_MAX; i++) {
+        ipc_obj_t *o = &g_objs[i];
+        if (o->used && o->kind == KIND_SOCKET &&
+            o->domain == AF_INET_ && o->bound && o->type == type &&
+            o->bind_port == port &&
+            (o->bind_ip == 0 || o->bind_ip == ip || ip == 0))
+            return o;
+    }
+    return NULL;
+}
+
+static uint16_t alloc_ephemeral(int type)
+{
+    for (int tries = 0; tries < 4096; tries++) {
+        uint16_t port = g_ephemeral++;
+        if (g_ephemeral < 49152)
+            g_ephemeral = 49152;
+        if (!find_inet_bound(0, port, type))
+            return port;
+    }
+    return 0;
+}
+
+static int64_t tushi_to_lx(int64_t rc)
+{
+    if (rc >= 0)
+        return rc;
+    switch (-rc) {
+    case TUSHI_EINVAL: return -LX_EINVAL;
+    case TUSHI_EFAULT: return -LX_EFAULT;
+    case TUSHI_ENOENT: return -LX_ENOENT;
+    case TUSHI_EEXIST: return -LX_EEXIST;
+    case TUSHI_EACCES: return -LX_EACCES;
+    case TUSHI_ENOTDIR: return -LX_ENOTDIR;
+    case TUSHI_EISDIR: return -LX_EISDIR;
+    case TUSHI_ENOMEM: return -LX_ENOMEM;
+    case TUSHI_EMFILE: return -LX_EMFILE;
+    case TUSHI_EPERM: return -LX_EPERM;
+    case TUSHI_EAGAIN: return -LX_EAGAIN;
+    case TUSHI_EPIPE: return -LX_EPIPE;
+    case TUSHI_EINTR: return -LX_EINTR;
+    case TUSHI_ENOSPC: return -105; /* ENOSPC */
+    case TUSHI_EROFS: return -30;   /* EROFS */
+    default: return -LX_EIO;
+    }
+}
+
+/* ---------------- socket create/bind/listen ---------------- */
+
+static ipc_obj_t *socket_obj_new(int domain, int type)
+{
+    ipc_obj_t *o = obj_alloc(KIND_SOCKET);
+    if (o) {
+        o->domain = domain;
+        o->type = type;
+    }
+    return o;
+}
+
+int64_t ipc_socket_create(task_t *t, int domain, int type,
+                          int protocol, int fd_flags)
+{
+    if (domain != AF_UNIX_ && domain != AF_INET_)
+        return -LX_EAFNOSUPPORT;
+    if (type != SOCK_STREAM_ && type != SOCK_DGRAM_)
+        return -LX_EPROTOTYPE;
+    if (protocol != 0) {
+        /* IPPROTO_TCP=6 for stream, IPPROTO_UDP=17 for dgram. */
+        if (domain == AF_INET_ &&
+            ((type == SOCK_STREAM_ && protocol == 6) ||
+             (type == SOCK_DGRAM_ && protocol == 17)))
+            ;
+        else
+            return -LX_EPROTONOSUPPORT;
+    }
+    ipc_obj_t *o = socket_obj_new(domain, type);
+    if (!o)
+        return -LX_ENOMEM;
+    int64_t fd = obj_install(t, o, fd_flags);
+    if (fd < 0)
+        ipc_unref(FD_IPC_ENCODE(obj_index(o)));
+    return fd;
+}
+
+static void pair_objects(ipc_obj_t *a, ipc_obj_t *b)
+{
+    uint64_t fl = hal_read_rflags();
+    hal_cli();
+    a->peer = obj_index(b);
+    a->peer_gen = b->gen;
+    b->peer = obj_index(a);
+    b->peer_gen = a->gen;
+    a->link_refs++;
+    b->link_refs++;
+    a->connected = 1;
+    b->connected = 1;
+    if (fl & (1ULL << 9))
+        hal_sti();
+}
+
+int64_t ipc_socketpair(task_t *t, int domain, int type,
+                       int protocol, int fd_flags, int fds_out[2])
+{
+    if (domain != AF_UNIX_)
+        return -LX_EAFNOSUPPORT;
+    if (type != SOCK_STREAM_ && type != SOCK_DGRAM_)
+        return -LX_EPROTOTYPE;
+    if (protocol != 0)
+        return -LX_EPROTONOSUPPORT;
+    ipc_obj_t *a = socket_obj_new(domain, type);
+    ipc_obj_t *b = a ? socket_obj_new(domain, type) : NULL;
+    if (!a || !b) {
+        if (a)
+            ipc_unref(FD_IPC_ENCODE(obj_index(a)));
+        if (b)
+            ipc_unref(FD_IPC_ENCODE(obj_index(b)));
+        return -LX_ENOMEM;
+    }
+    pair_objects(a, b);
+    int64_t fa = obj_install(t, a, fd_flags);
+    int64_t fb = fa >= 0 ? obj_install(t, b, fd_flags) : -LX_EMFILE;
+    if (fa < 0 || fb < 0) {
+        if (fa >= 0)
+            fd_close(t, (int)fa);
+        else
+            ipc_unref(FD_IPC_ENCODE(obj_index(a)));
+        if (fb < 0)
+            ipc_unref(FD_IPC_ENCODE(obj_index(b)));
+        return fa < 0 ? fa : fb;
+    }
+    fds_out[0] = (int)fa;
+    fds_out[1] = (int)fb;
+    return 0;
+}
+
+int64_t ipc_bind(task_t *t, int encoded, const uint8_t *addr,
+                 uint32_t addrlen)
+{
+    ipc_obj_t *o = obj_of(encoded);
+    if (!o || o->kind != KIND_SOCKET)
+        return -LX_EBADF;
+    if (o->bound || o->connected)
+        return -LX_EINVAL;
+    sockaddr_parsed_t a;
+    int64_t rc = parse_addr(addr, addrlen, &a);
+    if (rc != 0)
+        return rc;
+    if (a.family != o->domain)
+        return -LX_EAFNOSUPPORT;
+    if (o->domain == AF_UNIX_) {
+        mutex_lock(&g_bind_mutex);
+        if (find_unix_bound(a.path, a.abstract, 0)) {
+            mutex_unlock(&g_bind_mutex);
+            return -LX_EADDRINUSE;
+        }
+        if (!a.abstract) {
+            tushi_stat_t st;
+            if (vfs_stat_path(t, a.path, &st) == 0) {
+                mutex_unlock(&g_bind_mutex);
+                return -LX_EADDRINUSE; /* file exists (even stale) */
+            }
+            /* Create the socket file: mode 0777 & ~umask, owned
+             * by the binder. TushiFS has no socket inode type,
+             * so it is a regular empty file in stat (declared);
+             * the registry above is what connect() consults.
+             * Permissions are enforced on connect (write). */
+            int64_t fd = vfs_open_path(
+                t, a.path, TUSHI_OPEN_CREATE | TUSHI_OPEN_WRITE_ONLY,
+                0777, 0);
+            if (fd < 0) {
+                mutex_unlock(&g_bind_mutex);
+                return tushi_to_lx(fd);
+            }
+            fd_close(t, (int)fd);
+        }
+        key_copy(o->bind_key, a.path);
+        o->bind_abstract = a.abstract;
+        o->bound = 1;
+        mutex_unlock(&g_bind_mutex);
+        return 0;
+    }
+    /* AF_INET */
+    if (!is_local_ip(a.ip))
+        return -LX_EADDRNOTAVAIL;
+    if (a.port && a.port < 1024 && t->uid != 0)
+        return -LX_EACCES;
+    uint64_t fl = hal_read_rflags();
+    hal_cli();
+    if (a.port) {
+        ipc_obj_t *other = find_inet_bound(a.ip, a.port, o->type);
+        if (other && !(o->type == SOCK_DGRAM_ && o->reuseaddr &&
+                       other->reuseaddr)) {
+            if (fl & (1ULL << 9))
+                hal_sti();
+            return -LX_EADDRINUSE;
+        }
+    } else {
+        a.port = alloc_ephemeral(o->type);
+        if (!a.port) {
+            if (fl & (1ULL << 9))
+                hal_sti();
+            return -LX_EADDRNOTAVAIL;
+        }
+    }
+    o->bind_ip = a.ip;
+    o->bind_port = a.port;
+    o->bound = 1;
+    if (fl & (1ULL << 9))
+        hal_sti();
+    return 0;
+}
+
+int64_t ipc_listen(task_t *t, int encoded, int backlog)
+{
+    (void)t;
+    ipc_obj_t *o = obj_of(encoded);
+    if (!o || o->kind != KIND_SOCKET)
+        return -LX_EBADF;
+    if (o->type != SOCK_STREAM_)
+        return -LX_EOPNOTSUPP;
+    if (!o->bound)
+        return -LX_EINVAL;
+    if (backlog < 1)
+        backlog = 1;
+    if (backlog > ACCEPT_MAX)
+        backlog = ACCEPT_MAX;
+    o->backlog = backlog;
+    o->listening = 1;
+    return 0;
+}
+
+/* ---------------- connect/accept/shutdown ---------------- */
+
+static int64_t connect_stream(task_t *t, ipc_obj_t *o, int fd_flags,
+                              ipc_obj_t *listener)
+{
+    if (!listener->listening)
+        return -LX_ECONNREFUSED;
+    for (;;) {
+        uint64_t fl = hal_read_rflags();
+        hal_cli();
+        int full = listener->accept_len >= listener->backlog;
+        int dead = !listener->listening;
+        if (fl & (1ULL << 9))
+            hal_sti();
+        if (dead)
+            return -LX_ECONNREFUSED;
+        if (!full)
+            break;
+        if (fd_flags & FD_FLAG_NONBLOCK)
+            return -LX_EAGAIN;
+        if (signal_deliverable(t))
+            return -LX_EINTR;
+        task_sleep(1);
+    }
+    ipc_obj_t *server = socket_obj_new(o->domain, SOCK_STREAM_);
+    if (!server)
+        return -LX_ENOMEM;
+    /* Server side inherits the listener's bound address. */
+    server->bound = 1;
+    key_copy(server->bind_key, listener->bind_key);
+    server->bind_abstract = listener->bind_abstract;
+    server->bind_ip = listener->bind_ip;
+    server->bind_port = listener->bind_port;
+    /* The queued object has no fd yet: its creation ref becomes
+     * the accept-queue link ref. */
+    server->refs = 0;
+    server->link_refs = 1;
+    pair_objects(o, server);
+    uint64_t fl = hal_read_rflags();
+    hal_cli();
+    if (!listener->listening ||
+        listener->accept_len >= listener->backlog) {
+        if (fl & (1ULL << 9))
+            hal_sti();
+        /* Listener closed meanwhile: abort the pair. */
+        o->peer_eof = 1;
+        o->connected = 0;
+        /* Drop queue ref on server via teardown path: */
+        fl = hal_read_rflags();
+        hal_cli();
+        server->link_refs--;
+        if (server->refs <= 0 && server->link_refs <= 0) {
+            obj_teardown_locked(server);
+            server->used = 0;
+            server->kind = KIND_NONE;
+        }
+        if (fl & (1ULL << 9))
+            hal_sti();
+        return -LX_ECONNREFUSED;
+    }
+    int tail = (listener->accept_head + listener->accept_len) %
+               ACCEPT_MAX;
+    listener->accept_queue[tail] = obj_index(server);
+    listener->accept_len++;
+    listener->data_gen++;
+    if (fl & (1ULL << 9))
+        hal_sti();
+    return 0;
+}
+
+int64_t ipc_connect(task_t *t, int encoded, int fd_flags,
+                    const uint8_t *addr, uint32_t addrlen)
+{
+    ipc_obj_t *o = obj_of(encoded);
+    if (!o || o->kind != KIND_SOCKET)
+        return -LX_EBADF;
+    if (o->listening)
+        return -LX_EINVAL;
+    sockaddr_parsed_t a;
+    int64_t rc = parse_addr(addr, addrlen, &a);
+    if (rc != 0)
+        return rc;
+    if (a.family != o->domain)
+        return -LX_EAFNOSUPPORT;
+    if (o->type == SOCK_STREAM_ && o->connected)
+        return -LX_EISCONN;
+    if (o->domain == AF_UNIX_) {
+        mutex_lock(&g_bind_mutex);
+        ipc_obj_t *target = find_unix_bound(a.path, a.abstract, 0);
+        if (!a.abstract) {
+            tushi_stat_t st;
+            if (vfs_stat_path(t, a.path, &st) != 0) {
+                mutex_unlock(&g_bind_mutex);
+                return -LX_ENOENT;
+            }
+            if (st.is_dir) {
+                mutex_unlock(&g_bind_mutex);
+                return -LX_ECONNREFUSED;
+            }
+            /* Write permission on the socket file, like Linux. */
+            int64_t acc = vfs_access_path(t, a.path, 2);
+            if (acc != 0) {
+                mutex_unlock(&g_bind_mutex);
+                return tushi_to_lx(acc);
+            }
+        }
+        if (!target) {
+            mutex_unlock(&g_bind_mutex);
+            return -LX_ECONNREFUSED; /* stale file / no listener */
+        }
+        if (target->type != o->type) {
+            mutex_unlock(&g_bind_mutex);
+            return -LX_EPROTOTYPE;
+        }
+        if (o->type == SOCK_DGRAM_) {
+            key_copy(o->peer_key, a.path);
+            o->peer_port = a.abstract ? 1 : 0; /* flag reuse */
+            o->connected = 1;
+            mutex_unlock(&g_bind_mutex);
+            return 0;
+        }
+        mutex_unlock(&g_bind_mutex);
+        return connect_stream(t, o, fd_flags, target);
+    }
+    /* AF_INET */
+    if (a.port == 0)
+        return -LX_EINVAL;
+    if (!is_local_ip(a.ip)) {
+        /* The M9 stack has no persistent TCP session and no
+         * listen: external TCP connect is honestly unreachable
+         * here (declared, slirp/Internet NOT TESTED). External
+         * UDP works through net_udp_exchange on sendto. */
+        if (o->type == SOCK_STREAM_)
+            return -LX_EHOSTUNREACH;
+        /* UDP connect just records the peer. */
+        if (!o->bound) {
+            o->bind_ip = 0;
+            o->bind_port = alloc_ephemeral(SOCK_DGRAM_);
+            o->bound = 1;
+        }
+        o->peer_ip = a.ip;
+        o->peer_port = a.port;
+        o->connected = 1;
+        return 0;
+    }
+    if (!o->bound) {
+        o->bind_ip = a.ip == 0x7f000001u ? 0x7f000001u : 0;
+        o->bind_port = alloc_ephemeral(o->type);
+        if (!o->bind_port)
+            return -LX_EADDRNOTAVAIL;
+        o->bound = 1;
+    }
+    ipc_obj_t *target = find_inet_bound(a.ip, a.port, o->type);
+    if (o->type == SOCK_DGRAM_) {
+        o->peer_ip = a.ip;
+        o->peer_port = a.port;
+        o->connected = 1;
+        return 0; /* UDP connect never probes, like Linux */
+    }
+    if (!target)
+        return -LX_ECONNREFUSED;
+    o->peer_ip = a.ip;
+    o->peer_port = a.port;
+    rc = connect_stream(t, o, fd_flags, target);
+    if (rc != 0) {
+        o->peer_ip = 0;
+        o->peer_port = 0;
+    }
+    return rc;
+}
+
+int64_t ipc_accept(task_t *t, int encoded, int fd_flags,
+                   int accept_flags, uint8_t *addr_out,
+                   uint32_t addr_cap, uint32_t *addrlen_out)
+{
+    ipc_obj_t *o = obj_of(encoded);
+    if (!o || o->kind != KIND_SOCKET)
+        return -LX_EBADF;
+    if (!o->listening)
+        return -LX_EINVAL;
+    for (;;) {
+        uint64_t fl = hal_read_rflags();
+        hal_cli();
+        if (o->accept_len > 0) {
+            int idx = o->accept_queue[o->accept_head];
+            o->accept_head = (o->accept_head + 1) % ACCEPT_MAX;
+            o->accept_len--;
+            ipc_obj_t *child = &g_objs[idx];
+            /* Queue link ref becomes the fd ref. */
+            child->link_refs--;
+            child->refs++;
+            if (fl & (1ULL << 9))
+                hal_sti();
+            int64_t fd = obj_install(t, child, accept_flags);
+            if (fd < 0) {
+                ipc_unref(FD_IPC_ENCODE(idx));
+                return fd;
+            }
+            if (addr_out && addrlen_out) {
+                sockaddr_parsed_t a;
+                obj_peer_addr(child, &a);
+                *addrlen_out = format_addr(&a, addr_out, addr_cap);
+            }
+            return fd;
+        }
+        if (fl & (1ULL << 9))
+            hal_sti();
+        if (fd_flags & FD_FLAG_NONBLOCK)
+            return -LX_EAGAIN;
+        if (signal_deliverable(t))
+            return -LX_EINTR;
+        task_sleep(1);
+    }
+}
+
+int64_t ipc_shutdown(task_t *t, int encoded, int how)
+{
+    (void)t;
+    ipc_obj_t *o = obj_of(encoded);
+    if (!o || o->kind != KIND_SOCKET)
+        return -LX_EBADF;
+    if (how < 0 || how > 2)
+        return -LX_EINVAL;
+    if (!o->connected && o->type == SOCK_STREAM_)
+        return -LX_ENOTCONN;
+    uint64_t fl = hal_read_rflags();
+    hal_cli();
+    if (how == 0 || how == 2) { /* RD */
+        o->rd_shutdown = 1;
+        o->slen = 0;
+        o->dgram_len = 0;
+    }
+    if (how == 1 || how == 2) { /* WR */
+        o->wr_shutdown = 1;
+        ipc_obj_t *p = peer_of(o);
+        if (p) {
+            p->peer_eof = 1;
+            p->data_gen++;
+        }
+    }
+    if (fl & (1ULL << 9))
+        hal_sti();
+    return 0;
+}
+
+/* ---------------- send/recv ---------------- */
+
+static int stream_send(task_t *t, ipc_obj_t *o, int nonblock,
+                       uint64_t user_buf, const uint8_t *kbuf,
+                       uint64_t len, int msg_flags)
+{
+    if (!o->connected)
+        return -LX_ENOTCONN;
+    if (o->wr_shutdown)
+        return -LX_EPIPE;
+    uint64_t done = 0;
+    uint64_t deadline = o->snd_timeout_ticks
+                            ? pit_ticks() + o->snd_timeout_ticks
+                            : UINT64_MAX;
+    while (done < len) {
+        uint8_t buf[512];
+        uint64_t chunk = len - done;
+        if (chunk > sizeof(buf))
+            chunk = sizeof(buf);
+        if (kbuf)
+            memcpy(buf, kbuf + done, chunk);
+        else if (copy_from_user(buf, user_buf + done, chunk) != 0)
+            return done ? (int)done : -LX_EFAULT;
+        uint64_t fl = hal_read_rflags();
+        hal_cli();
+        ipc_obj_t *p = peer_of(o);
+        if (!p || o->peer_eof) {
+            if (fl & (1ULL << 9))
+                hal_sti();
+            if (done)
+                return (int)done;
+            if (!(msg_flags & MSG_NOSIGNAL_))
+                signal_send(t, 13); /* SIGPIPE */
+            return -LX_EPIPE;
+        }
+        if (p->rd_shutdown) {
+            /* Peer shut down reading: data is discarded. */
+            if (fl & (1ULL << 9))
+                hal_sti();
+            return (int)len;
+        }
+        uint32_t space = STREAM_CAP - p->slen;
+        if (space == 0) {
+            if (fl & (1ULL << 9))
+                hal_sti();
+            if (done)
+                return (int)done;
+            if (nonblock || pit_ticks() >= deadline)
+                return -LX_EAGAIN;
+            if (signal_deliverable(t))
+                return -LX_EINTR;
+            task_sleep(1);
+            continue;
+        }
+        if (chunk > space)
+            chunk = space;
+        uint32_t tail = (p->shead + p->slen) % STREAM_CAP;
+        for (uint64_t i = 0; i < chunk; i++)
+            p->sbuf[(tail + i) % STREAM_CAP] = buf[i];
+        p->slen += (uint32_t)chunk;
+        p->data_gen++;
+        if (fl & (1ULL << 9))
+            hal_sti();
+        done += chunk;
+    }
+    return (int)done;
+}
+
+static int stream_recv(task_t *t, ipc_obj_t *o, int nonblock,
+                       uint64_t user_buf, uint8_t *kbuf,
+                       uint64_t len, int msg_flags)
+{
+    if (len == 0)
+        return 0;
+    if (!kbuf && !user_range_writable(user_buf, len))
+        return -LX_EFAULT;
+    uint64_t done = 0;
+    uint64_t deadline = o->rcv_timeout_ticks
+                            ? pit_ticks() + o->rcv_timeout_ticks
+                            : UINT64_MAX;
+    for (;;) {
+        uint8_t buf[512];
+        uint64_t n = 0;
+        uint64_t fl = hal_read_rflags();
+        hal_cli();
+        if (o->rd_shutdown) {
+            if (fl & (1ULL << 9))
+                hal_sti();
+            return (int)done; /* EOF */
+        }
+        if (o->slen > 0) {
+            n = len - done < o->slen ? len - done : o->slen;
+            if (n > sizeof(buf))
+                n = sizeof(buf);
+            for (uint64_t i = 0; i < n; i++)
+                buf[i] = o->sbuf[(o->shead + i) % STREAM_CAP];
+            if (!(msg_flags & MSG_PEEK_)) {
+                o->shead = (o->shead + (uint32_t)n) % STREAM_CAP;
+                o->slen -= (uint32_t)n;
+            }
+        }
+        int eof = o->slen == 0 && n == 0 && o->peer_eof;
+        int reset = o->conn_error == LX_ECONNRESET && o->slen == 0 &&
+                    n == 0;
+        if (fl & (1ULL << 9))
+            hal_sti();
+        if (n > 0) {
+            if (kbuf)
+                memcpy(kbuf + done, buf, n);
+            else if (copy_to_user(user_buf + done, buf, n) != 0)
+                return done ? (int)done : -LX_EFAULT;
+            done += n;
+            if (msg_flags & MSG_PEEK_)
+                return (int)done;
+            if (done >= len || !(msg_flags & MSG_WAITALL_))
+                return (int)done;
+            continue;
+        }
+        if (eof)
+            return (int)done;
+        if (reset && done == 0) {
+            o->conn_error = 0;
+            return -LX_ECONNRESET;
+        }
+        if (done > 0 && !(msg_flags & MSG_WAITALL_))
+            return (int)done;
+        if (nonblock || pit_ticks() >= deadline)
+            return done ? (int)done : -LX_EAGAIN;
+        if (signal_deliverable(t))
+            return done ? (int)done : -LX_EINTR;
+        task_sleep(1);
+    }
+}
+
+/* Enqueue one datagram into target. Sender identity from `o`. */
+static int dgram_enqueue(task_t *t, ipc_obj_t *o, ipc_obj_t *target,
+                         int nonblock, const uint8_t *data,
+                         uint32_t len)
+{
+    uint64_t deadline = o->snd_timeout_ticks
+                            ? pit_ticks() + o->snd_timeout_ticks
+                            : UINT64_MAX;
+    for (;;) {
+        uint64_t fl = hal_read_rflags();
+        hal_cli();
+        if (target->rd_shutdown) {
+            if (fl & (1ULL << 9))
+                hal_sti();
+            return (int)len; /* discarded */
+        }
+        if (target->dgram_len < DGRAM_SLOTS) {
+            int tail = (target->dgram_head + target->dgram_len) %
+                       DGRAM_SLOTS;
+            dgram_t *d = &target->dgrams[tail];
+            d->len = (uint16_t)len;
+            d->family = (uint8_t)o->domain;
+            d->port = o->domain == AF_INET_ ? o->bind_port
+                                            : (uint16_t)o->bind_abstract;
+            d->ip = o->domain == AF_INET_ && !o->bind_ip
+                        ? 0x7f000001u /* autobound: loopback src */
+                        : o->bind_ip;
+            key_copy(d->path, o->bound ? o->bind_key : "");
+            memcpy(d->data, data, len);
+            target->dgram_len++;
+            target->data_gen++;
+            if (fl & (1ULL << 9))
+                hal_sti();
+            return (int)len;
+        }
+        if (fl & (1ULL << 9))
+            hal_sti();
+        if (nonblock || pit_ticks() >= deadline)
+            return -LX_EAGAIN;
+        if (signal_deliverable(t))
+            return -LX_EINTR;
+        task_sleep(1);
+    }
+}
+
+static int dgram_send(task_t *t, ipc_obj_t *o, int nonblock,
+                      uint64_t user_buf, const uint8_t *kbuf,
+                      uint64_t len, int msg_flags,
+                      const uint8_t *addr, uint32_t addrlen)
+{
+    (void)msg_flags;
+    if (len > DGRAM_MAX)
+        return -LX_EMSGSIZE;
+    static uint8_t data[DGRAM_MAX];
+    static mutex_t data_mutex;
+    /* Bounce buffer serialised: datagrams are copied whole. */
+    mutex_lock(&data_mutex);
+    if (kbuf && len)
+        memcpy(data, kbuf, len);
+    else if (len && copy_from_user(data, user_buf, len) != 0) {
+        mutex_unlock(&data_mutex);
+        return -LX_EFAULT;
+    }
+    int rc;
+    sockaddr_parsed_t a;
+    int have_addr = addr != NULL;
+    if (have_addr) {
+        rc = (int)parse_addr(addr, addrlen, &a);
+        if (rc != 0) {
+            mutex_unlock(&data_mutex);
+            return rc;
+        }
+        if (a.family != o->domain) {
+            mutex_unlock(&data_mutex);
+            return -LX_EAFNOSUPPORT;
+        }
+    }
+    if (o->domain == AF_UNIX_) {
+        ipc_obj_t *target = NULL;
+        if (have_addr) {
+            mutex_lock(&g_bind_mutex);
+            target = find_unix_bound(a.path, a.abstract, 0);
+            if (!a.abstract && !target) {
+                tushi_stat_t st;
+                if (vfs_stat_path(t, a.path, &st) != 0) {
+                    mutex_unlock(&g_bind_mutex);
+                    mutex_unlock(&data_mutex);
+                    return -LX_ENOENT;
+                }
+                mutex_unlock(&g_bind_mutex);
+                mutex_unlock(&data_mutex);
+                return -LX_ECONNREFUSED;
+            }
+            mutex_unlock(&g_bind_mutex);
+            if (!target) {
+                mutex_unlock(&data_mutex);
+                return -LX_ECONNREFUSED;
+            }
+        } else {
+            if (!o->connected) {
+                mutex_unlock(&data_mutex);
+                return -LX_EDESTADDRREQ;
+            }
+            target = peer_of(o);
+            if (!target)
+                target = find_unix_bound(o->peer_key,
+                                         o->peer_port != 0, 0);
+            if (!target) {
+                mutex_unlock(&data_mutex);
+                return -LX_ECONNREFUSED;
+            }
+        }
+        if (target->type != SOCK_DGRAM_) {
+            mutex_unlock(&data_mutex);
+            return -LX_EPROTOTYPE;
+        }
+        /* Connected peer filter: a dgram socket connected to
+         * someone else refuses other senders (declared). */
+        if (target->connected && target->peer_key[0] &&
+            !(o->bound && key_eq(target->peer_key, o->bind_key) &&
+              (target->peer_port != 0) == o->bind_abstract)) {
+            mutex_unlock(&data_mutex);
+            return -LX_ECONNREFUSED;
+        }
+        rc = dgram_enqueue(t, o, target, nonblock, data,
+                           (uint32_t)len);
+        mutex_unlock(&data_mutex);
+        return rc;
+    }
+    /* AF_INET dgram */
+    if (!have_addr) {
+        if (!o->connected) {
+            mutex_unlock(&data_mutex);
+            return -LX_EDESTADDRREQ;
+        }
+        memset(&a, 0, sizeof(a));
+        a.family = AF_INET_;
+        a.ip = o->peer_ip;
+        a.port = o->peer_port;
+    }
+    if (a.port == 0) {
+        mutex_unlock(&data_mutex);
+        return -LX_EINVAL;
+    }
+    if (!o->bound) {
+        o->bind_ip = 0;
+        o->bind_port = alloc_ephemeral(SOCK_DGRAM_);
+        o->bound = 1;
+    }
+    if (is_local_ip(a.ip)) {
+        ipc_obj_t *target = find_inet_bound(a.ip, a.port,
+                                            SOCK_DGRAM_);
+        if (!target) {
+            /* ICMP port-unreachable analogue: a connected socket
+             * learns ECONNREFUSED on the next recv. */
+            if (o->connected && o->peer_ip == a.ip &&
+                o->peer_port == a.port)
+                o->conn_error = LX_ECONNREFUSED;
+            mutex_unlock(&data_mutex);
+            return (int)len;
+        }
+        if (target->connected &&
+            (target->peer_ip != (o->bind_ip ? o->bind_ip
+                                            : 0x7f000001u) ||
+             target->peer_port != o->bind_port)) {
+            mutex_unlock(&data_mutex);
+            return (int)len; /* filtered, silently dropped */
+        }
+        rc = dgram_enqueue(t, o, target, nonblock, data,
+                           (uint32_t)len);
+        mutex_unlock(&data_mutex);
+        return rc;
+    }
+    /* External UDP over the M9 stack: one request/response
+     * exchange; a reply, if it arrives within the exchange
+     * window, is queued as an incoming datagram from the peer.
+     * No reply is still a successful send (UDP semantics). */
+    {
+        static uint8_t reply[DGRAM_MAX];
+        uint32_t reply_len = 0;
+        int nrc = net_udp_exchange(a.ip, a.port, data, (uint32_t)len,
+                                   reply, sizeof(reply), &reply_len,
+                                   0);
+        if (nrc == NET_OK && reply_len <= DGRAM_MAX) {
+            uint64_t fl = hal_read_rflags();
+            hal_cli();
+            if (o->dgram_len < DGRAM_SLOTS) {
+                int tail = (o->dgram_head + o->dgram_len) %
+                           DGRAM_SLOTS;
+                dgram_t *d = &o->dgrams[tail];
+                d->len = (uint16_t)reply_len;
+                d->family = AF_INET_;
+                d->port = a.port;
+                d->ip = a.ip;
+                d->path[0] = '\0';
+                memcpy(d->data, reply, reply_len);
+                o->dgram_len++;
+                o->data_gen++;
+            }
+            if (fl & (1ULL << 9))
+                hal_sti();
+        }
+        mutex_unlock(&data_mutex);
+        if (nrc == NET_ERR_NODEV || nrc == NET_ERR_NOADDR)
+            return -LX_ENETUNREACH;
+        return (int)len;
+    }
+}
+
+static int dgram_recv(task_t *t, ipc_obj_t *o, int nonblock,
+                      uint64_t user_buf, uint8_t *kbuf,
+                      uint64_t len, int msg_flags,
+                      uint8_t *addr_out, uint32_t addr_cap,
+                      uint32_t *addrlen_out)
+{
+    if (!kbuf && len && !user_range_writable(user_buf, len))
+        return -LX_EFAULT;
+    uint64_t deadline = o->rcv_timeout_ticks
+                            ? pit_ticks() + o->rcv_timeout_ticks
+                            : UINT64_MAX;
+    for (;;) {
+        uint64_t fl = hal_read_rflags();
+        hal_cli();
+        if (o->dgram_len > 0) {
+            dgram_t *d = &o->dgrams[o->dgram_head];
+            uint32_t full = d->len;
+            uint32_t n = full < len ? full : (uint32_t)len;
+            uint8_t bounce[DGRAM_MAX];
+            memcpy(bounce, d->data, n);
+            sockaddr_parsed_t a;
+            memset(&a, 0, sizeof(a));
+            a.family = d->family;
+            a.port = d->port;
+            a.ip = d->ip;
+            key_copy(a.path, d->path);
+            if (a.family == AF_UNIX_) {
+                a.abstract = d->port != 0;
+                a.port = 0;
+            }
+            if (!(msg_flags & MSG_PEEK_)) {
+                o->dgram_head = (o->dgram_head + 1) % DGRAM_SLOTS;
+                o->dgram_len--;
+            }
+            if (fl & (1ULL << 9))
+                hal_sti();
+            if (kbuf && n)
+                memcpy(kbuf, bounce, n);
+            else if (n && copy_to_user(user_buf, bounce, n) != 0)
+                return -LX_EFAULT;
+            if (addr_out && addrlen_out)
+                *addrlen_out = format_addr(&a, addr_out, addr_cap);
+            return (msg_flags & MSG_TRUNC_) ? (int)full : (int)n;
+        }
+        if (fl & (1ULL << 9))
+            hal_sti();
+        if (o->rd_shutdown)
+            return 0;
+        if (o->conn_error) {
+            int e = o->conn_error;
+            o->conn_error = 0;
+            return -e;
+        }
+        if (nonblock || pit_ticks() >= deadline)
+            return -LX_EAGAIN;
+        if (signal_deliverable(t))
+            return -LX_EINTR;
+        task_sleep(1);
+    }
+}
+
+static int64_t ipc_send_common(task_t *t, int encoded, int fd_flags,
+                               uint64_t user_buf,
+                               const uint8_t *kbuf, uint64_t len,
+                               int msg_flags, const uint8_t *addr,
+                               uint32_t addrlen)
+{
+    ipc_obj_t *o = obj_of(encoded);
+    if (!o || o->kind != KIND_SOCKET)
+        return -LX_EBADF;
+    if (msg_flags & ~MSG_SUPPORTED_)
+        return -LX_EINVAL;
+    if (len > 0x100000)
+        return -LX_EMSGSIZE;
+    int nonblock = (fd_flags & FD_FLAG_NONBLOCK) ||
+                   (msg_flags & MSG_DONTWAIT_);
+    if (o->type == SOCK_STREAM_) {
+        if (addr)
+            return -LX_EISCONN;
+        return stream_send(t, o, nonblock, user_buf, kbuf, len,
+                           msg_flags);
+    }
+    return dgram_send(t, o, nonblock, user_buf, kbuf, len,
+                      msg_flags, addr, addrlen);
+}
+
+int64_t ipc_send(task_t *t, int encoded, int fd_flags,
+                 uint64_t user_buf, uint64_t len, int msg_flags,
+                 const uint8_t *addr, uint32_t addrlen)
+{
+    return ipc_send_common(t, encoded, fd_flags, user_buf, NULL,
+                           len, msg_flags, addr, addrlen);
+}
+
+int64_t ipc_send_kernel(task_t *t, int encoded, int fd_flags,
+                        const uint8_t *kbuf, uint64_t len,
+                        int msg_flags, const uint8_t *addr,
+                        uint32_t addrlen)
+{
+    return ipc_send_common(t, encoded, fd_flags, 0, kbuf, len,
+                           msg_flags, addr, addrlen);
+}
+
+static int64_t ipc_recv_common(task_t *t, int encoded, int fd_flags,
+                               uint64_t user_buf, uint8_t *kbuf,
+                               uint64_t len, int msg_flags,
+                               uint8_t *addr_out, uint32_t addr_cap,
+                               uint32_t *addrlen_out)
+{
+    ipc_obj_t *o = obj_of(encoded);
+    if (!o || o->kind != KIND_SOCKET)
+        return -LX_EBADF;
+    if (msg_flags & ~MSG_SUPPORTED_)
+        return -LX_EINVAL;
+    if (len > 0x100000)
+        len = 0x100000;
+    int nonblock = (fd_flags & FD_FLAG_NONBLOCK) ||
+                   (msg_flags & MSG_DONTWAIT_);
+    if (o->type == SOCK_STREAM_) {
+        int rc = stream_recv(t, o, nonblock, user_buf, kbuf, len,
+                             msg_flags);
+        if (rc >= 0 && addr_out && addrlen_out) {
+            sockaddr_parsed_t a;
+            obj_peer_addr(o, &a);
+            *addrlen_out = format_addr(&a, addr_out, addr_cap);
+        }
+        return rc;
+    }
+    return dgram_recv(t, o, nonblock, user_buf, kbuf, len,
+                      msg_flags, addr_out, addr_cap, addrlen_out);
+}
+
+int64_t ipc_recv(task_t *t, int encoded, int fd_flags,
+                 uint64_t user_buf, uint64_t len, int msg_flags,
+                 uint8_t *addr_out, uint32_t addr_cap,
+                 uint32_t *addrlen_out)
+{
+    return ipc_recv_common(t, encoded, fd_flags, user_buf, NULL,
+                           len, msg_flags, addr_out, addr_cap,
+                           addrlen_out);
+}
+
+int64_t ipc_recv_kernel(task_t *t, int encoded, int fd_flags,
+                        uint8_t *kbuf, uint64_t len, int msg_flags,
+                        uint8_t *addr_out, uint32_t addr_cap,
+                        uint32_t *addrlen_out)
+{
+    return ipc_recv_common(t, encoded, fd_flags, 0, kbuf, len,
+                           msg_flags, addr_out, addr_cap,
+                           addrlen_out);
+}
+
+int64_t ipc_read(task_t *t, int encoded, int fd_flags,
+                 uint64_t user_buf, uint64_t len)
+{
+    ipc_obj_t *o = obj_of(encoded);
+    if (!o)
+        return -LX_EBADF;
+    switch (o->kind) {
+    case KIND_EVENTFD:
+        return eventfd_read(t, o, fd_flags, user_buf, len);
+    case KIND_TIMERFD:
+        return timerfd_read(t, o, fd_flags, user_buf, len);
+    case KIND_SIGNALFD:
+        return signalfd_read(t, o, fd_flags, user_buf, len);
+    case KIND_EPOLL:
+        return -LX_EINVAL;
+    case KIND_SOCKET:
+        return ipc_recv(t, encoded, fd_flags, user_buf, len, 0,
+                        NULL, 0, NULL);
+    default:
+        return -LX_EBADF;
+    }
+}
+
+int64_t ipc_write(task_t *t, int encoded, int fd_flags,
+                  uint64_t user_buf, uint64_t len)
+{
+    ipc_obj_t *o = obj_of(encoded);
+    if (!o)
+        return -LX_EBADF;
+    switch (o->kind) {
+    case KIND_EVENTFD:
+        return eventfd_write(t, o, fd_flags, user_buf, len);
+    case KIND_TIMERFD:
+    case KIND_SIGNALFD:
+    case KIND_EPOLL:
+        return -LX_EINVAL;
+    case KIND_SOCKET: {
+        int rc = (int)ipc_send(t, encoded, fd_flags, user_buf, len,
+                               0, NULL, 0);
+        return rc;
+    }
+    default:
+        return -LX_EBADF;
+    }
+}
+
+/* ---------------- names + options ---------------- */
+
+int64_t ipc_getsockname(task_t *t, int encoded, uint8_t *addr_out,
+                        uint32_t addr_cap, uint32_t *addrlen_out)
+{
+    (void)t;
+    ipc_obj_t *o = obj_of(encoded);
+    if (!o || o->kind != KIND_SOCKET)
+        return -LX_EBADF;
+    sockaddr_parsed_t a;
+    obj_local_addr(o, &a);
+    *addrlen_out = format_addr(&a, addr_out, addr_cap);
+    return 0;
+}
+
+int64_t ipc_getpeername(task_t *t, int encoded, uint8_t *addr_out,
+                        uint32_t addr_cap, uint32_t *addrlen_out)
+{
+    (void)t;
+    ipc_obj_t *o = obj_of(encoded);
+    if (!o || o->kind != KIND_SOCKET)
+        return -LX_EBADF;
+    if (!o->connected)
+        return -LX_ENOTCONN;
+    sockaddr_parsed_t a;
+    obj_peer_addr(o, &a);
+    *addrlen_out = format_addr(&a, addr_out, addr_cap);
+    return 0;
+}
+
+#define SOL_SOCKET_ 1
+#define SO_REUSEADDR_ 2
+#define SO_TYPE_ 3
+#define SO_ERROR_ 4
+#define SO_SNDBUF_ 7
+#define SO_RCVBUF_ 8
+#define SO_KEEPALIVE_ 9
+#define SO_RCVTIMEO_ 20
+#define SO_SNDTIMEO_ 21
+#define SO_DOMAIN_ 39
+#define IPPROTO_TCP_ 6
+#define TCP_NODELAY_ 1
+
+int64_t ipc_setsockopt(task_t *t, int encoded, int level,
+                       int optname, const uint8_t *optval,
+                       uint32_t optlen)
+{
+    (void)t;
+    ipc_obj_t *o = obj_of(encoded);
+    if (!o || o->kind != KIND_SOCKET)
+        return -LX_EBADF;
+    if (level == IPPROTO_TCP_ && optname == TCP_NODELAY_) {
+        if (o->domain != AF_INET_ || o->type != SOCK_STREAM_)
+            return -LX_ENOPROTOOPT;
+        if (optlen < 4)
+            return -LX_EINVAL;
+        int32_t v;
+        memcpy(&v, optval, 4);
+        o->nodelay = v != 0;
+        return 0;
+    }
+    if (level != SOL_SOCKET_)
+        return -LX_ENOPROTOOPT;
+    switch (optname) {
+    case SO_REUSEADDR_:
+    case SO_KEEPALIVE_: {
+        if (optlen < 4)
+            return -LX_EINVAL;
+        int32_t v;
+        memcpy(&v, optval, 4);
+        if (optname == SO_REUSEADDR_)
+            o->reuseaddr = v != 0;
+        else
+            o->keepalive = v != 0;
+        return 0;
+    }
+    case SO_RCVBUF_:
+    case SO_SNDBUF_: {
+        if (optlen < 4)
+            return -LX_EINVAL;
+        int32_t v;
+        memcpy(&v, optval, 4);
+        if (v < 256)
+            v = 256;
+        if (v > STREAM_CAP)
+            v = STREAM_CAP;
+        /* Stored/reported; the ring capacity itself is fixed
+         * (declared). */
+        if (optname == SO_RCVBUF_)
+            o->rcvbuf = v;
+        else
+            o->sndbuf = v;
+        return 0;
+    }
+    case SO_RCVTIMEO_:
+    case SO_SNDTIMEO_: {
+        if (optlen < 16)
+            return -LX_EINVAL;
+        int64_t sec, usec;
+        memcpy(&sec, optval, 8);
+        memcpy(&usec, optval + 8, 8);
+        if (sec < 0 || usec < 0 || usec >= 1000000)
+            return -LX_EINVAL;
+        uint64_t ticks = (uint64_t)sec * 100 +
+                         ((uint64_t)usec + 9999) / 10000;
+        if (optname == SO_RCVTIMEO_)
+            o->rcv_timeout_ticks = ticks;
+        else
+            o->snd_timeout_ticks = ticks;
+        return 0;
+    }
+    default:
+        return -LX_ENOPROTOOPT;
+    }
+}
+
+int64_t ipc_getsockopt(task_t *t, int encoded, int level,
+                       int optname, uint8_t *optval,
+                       uint32_t *optlen)
+{
+    (void)t;
+    ipc_obj_t *o = obj_of(encoded);
+    if (!o || o->kind != KIND_SOCKET)
+        return -LX_EBADF;
+    int32_t v;
+    if (level == IPPROTO_TCP_ && optname == TCP_NODELAY_) {
+        if (o->domain != AF_INET_ || o->type != SOCK_STREAM_)
+            return -LX_ENOPROTOOPT;
+        v = o->nodelay;
+    } else if (level == SOL_SOCKET_) {
+        switch (optname) {
+        case SO_REUSEADDR_: v = o->reuseaddr; break;
+        case SO_KEEPALIVE_: v = o->keepalive; break;
+        case SO_TYPE_: v = o->type; break;
+        case SO_DOMAIN_: v = o->domain; break;
+        case SO_RCVBUF_: v = o->rcvbuf; break;
+        case SO_SNDBUF_: v = o->sndbuf; break;
+        case SO_ERROR_:
+            v = o->conn_error;
+            o->conn_error = 0;
+            break;
+        case SO_RCVTIMEO_:
+        case SO_SNDTIMEO_: {
+            if (*optlen < 16)
+                return -LX_EINVAL;
+            uint64_t ticks = optname == SO_RCVTIMEO_
+                                 ? o->rcv_timeout_ticks
+                                 : o->snd_timeout_ticks;
+            int64_t sec = (int64_t)(ticks / 100);
+            int64_t usec = (int64_t)(ticks % 100) * 10000;
+            memcpy(optval, &sec, 8);
+            memcpy(optval + 8, &usec, 8);
+            *optlen = 16;
+            return 0;
+        }
+        default:
+            return -LX_ENOPROTOOPT;
+        }
+    } else {
+        return -LX_ENOPROTOOPT;
+    }
+    if (*optlen < 4)
+        return -LX_EINVAL;
+    memcpy(optval, &v, 4);
+    *optlen = 4;
+    return 0;
+}
+
+/* ---------------- epoll ---------------- */
+
+int64_t ipc_epoll_ctl(task_t *t, int ep_encoded, int op,
+                      int target_fd, int target_encoded,
+                      uint32_t events, uint64_t data)
+{
+    (void)t;
+    ipc_obj_t *ep = obj_of(ep_encoded);
+    if (!ep || ep->kind != KIND_EPOLL)
+        return -LX_EINVAL;
+    if (target_encoded == ep_encoded)
+        return -LX_EINVAL;
+    /* Nested epoll refused (declared): poll recursion cycles
+     * would otherwise be constructible. */
+    ipc_obj_t *target = obj_of(target_encoded);
+    if (target && target->kind == KIND_EPOLL)
+        return -LX_EINVAL;
+    if (op == 1) { /* ADD */
+        if (events & ~(uint32_t)(POLLIN_ | POLLPRI_ | POLLOUT_ |
+                                 POLLERR_ | POLLHUP_ |
+                                 EPOLLRDHUP_ | EPOLLET_ |
+                                 EPOLLONESHOT_))
+            return -LX_EINVAL;
+        epoll_entry_t *free_slot = NULL;
+        for (int i = 0; i < EPOLL_ENTRIES; i++) {
+            epoll_entry_t *e = &ep->entries[i];
+            if (e->used && e->target_fd == target_fd &&
+                e->target_encoded == target_encoded)
+                return -LX_EEXIST;
+            if (!e->used && !free_slot)
+                free_slot = e;
+        }
+        if (!free_slot)
+            return -LX_ENOMEM;
+        free_slot->used = 1;
+        free_slot->target_fd = target_fd;
+        free_slot->target_encoded = target_encoded;
+        free_slot->target_gen = ipc_generation(target_encoded);
+        free_slot->events = events;
+        free_slot->data = data;
+        free_slot->last_ready = 0;
+        free_slot->armed = 1;
+        return 0;
+    }
+    if (op == 3) { /* MOD */
+        if (events & ~(uint32_t)(POLLIN_ | POLLPRI_ | POLLOUT_ |
+                                 POLLERR_ | POLLHUP_ |
+                                 EPOLLRDHUP_ | EPOLLET_ |
+                                 EPOLLONESHOT_))
+            return -LX_EINVAL;
+        for (int i = 0; i < EPOLL_ENTRIES; i++) {
+            epoll_entry_t *e = &ep->entries[i];
+            if (e->used && e->target_fd == target_fd &&
+                e->target_encoded == target_encoded) {
+                e->events = events;
+                e->data = data;
+                e->last_ready = 0; /* MOD re-reports, like Linux */
+                e->armed = 1;
+                return 0;
+            }
+        }
+        return -LX_ENOENT;
+    }
+    if (op == 2) { /* DEL */
+        for (int i = 0; i < EPOLL_ENTRIES; i++) {
+            epoll_entry_t *e = &ep->entries[i];
+            if (e->used && e->target_fd == target_fd &&
+                e->target_encoded == target_encoded) {
+                e->used = 0;
+                return 0;
+            }
+        }
+        return -LX_ENOENT;
+    }
+    return -LX_EINVAL;
+}
+
+int64_t ipc_epoll_wait(task_t *t, int ep_encoded, uint8_t *out,
+                       int maxevents, int64_t timeout_ms)
+{
+    ipc_obj_t *ep = obj_of(ep_encoded);
+    if (!ep || ep->kind != KIND_EPOLL)
+        return -LX_EINVAL;
+    if (maxevents <= 0)
+        return -LX_EINVAL;
+    uint64_t deadline = timeout_ms < 0
+                            ? UINT64_MAX
+                            : pit_ticks() +
+                                  ((uint64_t)timeout_ms + 9) / 10;
+    for (;;) {
+        int ready = 0;
+        for (int i = 0; i < EPOLL_ENTRIES && ready < maxevents;
+             i++) {
+            epoll_entry_t *e = &ep->entries[i];
+            if (!e->used || !e->armed)
+                continue;
+            /* The watched object must still be the same one:
+             * fd slot snapshot + generation for ipc objects. A
+             * closed target silently leaves the set, like Linux
+             * removing it on last close. */
+            if (e->target_fd < 0 || e->target_fd >= TASK_FD_MAX ||
+                t->fds[e->target_fd] != e->target_encoded) {
+                e->last_ready = 0;
+                continue;
+            }
+            if (FD_IS_IPC(e->target_encoded) &&
+                ipc_generation(e->target_encoded) != e->target_gen) {
+                e->last_ready = 0;
+                continue;
+            }
+            int rev = fd_poll(t, e->target_fd, (int)e->events);
+            uint32_t report = 0;
+            if (rev & POLLIN_ && e->events & POLLIN_)
+                report |= POLLIN_;
+            if (rev & POLLOUT_ && e->events & POLLOUT_)
+                report |= POLLOUT_;
+            if (rev & POLLERR_)
+                report |= POLLERR_;
+            if (rev & POLLHUP_) {
+                report |= POLLHUP_;
+                if (e->events & EPOLLRDHUP_)
+                    report |= EPOLLRDHUP_;
+            }
+            if (!report) {
+                e->last_ready = 0;
+                continue;
+            }
+            uint32_t gen = fd_data_gen(t, e->target_fd);
+            if ((e->events & EPOLLET_) && e->last_ready &&
+                gen == e->last_gen)
+                continue; /* edge already reported, no new data */
+            e->last_ready = 1;
+            e->last_gen = gen;
+            if (e->events & EPOLLONESHOT_)
+                e->armed = 0;
+            /* packed struct epoll_event: u32 events, u64 data */
+            memcpy(out + ready * 12, &report, 4);
+            memcpy(out + ready * 12 + 4, &e->data, 8);
+            ready++;
+        }
+        if (ready > 0)
+            return ready;
+        if (pit_ticks() >= deadline)
+            return 0;
+        if (signal_deliverable(t))
+            return -LX_EINTR;
+        task_sleep(1);
+    }
+}
