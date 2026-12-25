@@ -15,6 +15,10 @@
  * is 1193182/divisor, which approximates `hz`. */
 void pit_init(uint32_t hz);
 
+/* Optional callback invoked from the IRQ0 handler after the tick
+ * increment (scheduler preemption hook, M3). Runs with IF=0. */
+void pit_set_tick_callback(void (*cb)(void));
+
 /* Ticks counted since pit_init(). Wraps after 2^64 ticks. */
 uint64_t pit_ticks(void);
 

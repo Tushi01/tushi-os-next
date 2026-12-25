@@ -13,12 +13,15 @@
 #include "heap.h"
 #include "gdt.h"
 #include "idt.h"
+#include "tushi/syscall.h"
+#include "ipc_ring.h"
 
 /* Link stubs for arch/x86_64/idt.c (dispatch targets + asm stubs are
  * kernel-only; host tests exercise the pure encoding functions). */
 void klog_exception(regs_t *r, int fatal) { (void)r; (void)fatal; }
 _Noreturn void panic_exception(regs_t *r) { (void)r; abort(); }
 void pic_eoi(uint8_t irq) { (void)irq; }
+int handle_user_exception(regs_t *r) { (void)r; return 0; }
 int pic_is_spurious(uint8_t irq) { (void)irq; return 0; }
 #define ISR_STUB(n) void isr##n(void) { }
 ISR_STUB(0) ISR_STUB(1) ISR_STUB(2) ISR_STUB(3) ISR_STUB(4) ISR_STUB(5)
@@ -365,6 +368,52 @@ static void test_fb(void)
     CHECK("font lowercase folds", font5x7_find('t') == font5x7_find('T'));
 }
 
+static void test_syscall_range(void)
+{
+    CHECK("user range normal", tushi_user_range_ok(0x400000, 4096));
+    CHECK("user range zero len", tushi_user_range_ok(0, 0));
+    CHECK("user range kernel addr rejected",
+          !tushi_user_range_ok(0xFFFFFFFF80000000ULL, 16));
+    CHECK("user range wrap rejected",
+          !tushi_user_range_ok(0x00007FFFFFFFFFF0ULL, 0x100));
+    CHECK("user range exact top ok",
+          tushi_user_range_ok(TUSHI_USER_LIMIT - 16, 16));
+    CHECK("user range past top rejected",
+          !tushi_user_range_ok(TUSHI_USER_LIMIT - 16, 17));
+    CHECK("user range huge len rejected",
+          !tushi_user_range_ok(0x400000, 0xFFFFFFFFFFFFFFFFULL));
+}
+
+static void test_ipc_ring(void)
+{
+    ipc_ring_t r;
+    ipc_ring_init(&r);
+    tushi_ipc_msg_t m, out;
+    memset(&m, 0, sizeof(m));
+    CHECK("ipc pop empty", ipc_ring_pop(&r, &out) == -1);
+    for (int i = 0; i < IPC_RING_CAP; i++) {
+        m.sender = i;
+        m.len = 1;
+        m.data[0] = (uint8_t)(0xA0 + i);
+        CHECK("ipc push", ipc_ring_push(&r, &m) == 0);
+    }
+    CHECK("ipc push full rejected", ipc_ring_push(&r, &m) == -1);
+    for (int i = 0; i < IPC_RING_CAP; i++) {
+        CHECK("ipc pop order", ipc_ring_pop(&r, &out) == 0 &&
+              out.sender == i && out.data[0] == (uint8_t)(0xA0 + i));
+    }
+    /* Wrap-around keeps working. */
+    for (int round = 0; round < 50; round++) {
+        m.sender = round;
+        if (ipc_ring_push(&r, &m) != 0 || ipc_ring_pop(&r, &out) != 0 ||
+            out.sender != round) {
+            CHECK("ipc wrap", 0);
+            return;
+        }
+    }
+    CHECK("ipc wrap", 1);
+}
+
 int main(void)
 {
     test_elf();
@@ -375,6 +424,8 @@ int main(void)
     test_vmm();
     test_heap();
     test_descriptors();
+    test_syscall_range();
+    test_ipc_ring();
     printf("HOST-TESTS PASS=%d FAIL=%d SKIP=0\n", passed, failed);
     return failed ? 1 : 0;
 }

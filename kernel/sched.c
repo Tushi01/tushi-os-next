@@ -1,0 +1,552 @@
+/* Scheduler, tasks, synchronisation (M3). See sched.h. */
+#include <stddef.h>
+#include "sched.h"
+#include "kernel.h"
+#include "hal.h"
+#include "gdt.h"
+#include "pic.h"
+#include "pit.h"
+#include "log.h"
+#include "process.h"
+#include "vfs.h"
+#include "syscall.h"
+
+#define QUANTUM_TICKS 3
+#define PAGE 4096ULL
+
+static task_t g_tasks[TASK_MAX];
+static task_t *g_current;
+static task_t *g_idle;
+static int g_next_pid = 1;
+static int g_quantum_left;
+
+/* ---------------- spinlock ---------------- */
+
+uint64_t spin_lock_irqsave(spinlock_t *l)
+{
+    uint64_t flags = hal_read_rflags();
+    hal_cli();
+    while (__atomic_exchange_n(&l->locked, 1u, __ATOMIC_ACQUIRE))
+        hal_pause();
+    return flags;
+}
+
+void spin_unlock_irqrestore(spinlock_t *l, uint64_t flags)
+{
+    __atomic_store_n(&l->locked, 0u, __ATOMIC_RELEASE);
+    if (flags & (1ULL << 9)) /* IF */
+        hal_sti();
+}
+
+/* ---------------- wait queues ----------------
+ * All queue manipulation happens with interrupts off (single CPU):
+ * the caller cli's, links itself, marks BLOCKED and schedules;
+ * schedule() re-enables according to the next task's saved flags. */
+
+static void queue_push(task_t **head, task_t **tail, task_t *t)
+{
+    t->wait_next = NULL;
+    if (*tail)
+        (*tail)->wait_next = t;
+    else
+        *head = t;
+    *tail = t;
+}
+
+static task_t *queue_pop(task_t **head, task_t **tail)
+{
+    task_t *t = *head;
+    if (!t)
+        return NULL;
+    *head = t->wait_next;
+    if (!*head)
+        *tail = NULL;
+    t->wait_next = NULL;
+    return t;
+}
+
+static void queue_wake_one(task_t **head, task_t **tail)
+{
+    task_t *t = queue_pop(head, tail);
+    if (t && t->state == TASK_BLOCKED)
+        t->state = TASK_RUNNABLE;
+}
+
+void task_block_on(task_t **head)
+{
+    /* Append by walking: IPC queues are tiny and this keeps one
+     * link field per task sufficient. Caller holds cli. */
+    task_t **link = head;
+    while (*link)
+        link = &(*link)->wait_next;
+    g_current->wait_next = NULL;
+    *link = g_current;
+    g_current->state = TASK_BLOCKED;
+    schedule();
+}
+
+void task_wake_one(task_t **head)
+{
+    task_t *t = *head;
+    if (!t)
+        return;
+    *head = t->wait_next;
+    t->wait_next = NULL;
+    if (t->state == TASK_BLOCKED)
+        t->state = TASK_RUNNABLE;
+}
+
+void task_wake_all(task_t **head)
+{
+    task_t *t = *head;
+    *head = NULL;
+    while (t) {
+        task_t *next = t->wait_next;
+        t->wait_next = NULL;
+        if (t->state == TASK_BLOCKED)
+            t->state = TASK_RUNNABLE;
+        t = next;
+    }
+}
+
+/* ---------------- mutex / semaphore ---------------- */
+
+void mutex_init(mutex_t *m)
+{
+    m->owner = NULL;
+    m->wait_head = m->wait_tail = NULL;
+}
+
+void mutex_lock(mutex_t *m)
+{
+    for (;;) {
+        uint64_t flags = hal_read_rflags();
+        hal_cli();
+        if (m->owner == g_current)
+            panic("MUTEX RECURSIVE LOCK");
+        if (!m->owner) {
+            m->owner = g_current;
+            if (flags & (1ULL << 9))
+                hal_sti();
+            return;
+        }
+        /* Park; on wakeup the owner slot is free (unlock clears it
+         * before waking) and we retry — another task may win the
+         * race, in which case we park again. */
+        queue_push(&m->wait_head, &m->wait_tail, g_current);
+        g_current->state = TASK_BLOCKED;
+        schedule(); /* IF restored from our saved flags on resume */
+        if (flags & (1ULL << 9))
+            hal_sti();
+    }
+}
+
+void mutex_unlock(mutex_t *m)
+{
+    uint64_t flags = hal_read_rflags();
+    hal_cli();
+    m->owner = NULL;
+    queue_wake_one(&m->wait_head, &m->wait_tail);
+    if (flags & (1ULL << 9))
+        hal_sti();
+}
+
+void sem_init(sem_t *s, int count)
+{
+    s->count = count;
+    s->wait_head = s->wait_tail = NULL;
+}
+
+void sem_wait(sem_t *s)
+{
+    for (;;) {
+        uint64_t flags = hal_read_rflags();
+        hal_cli();
+        if (s->count > 0) {
+            s->count--;
+            if (flags & (1ULL << 9))
+                hal_sti();
+            return;
+        }
+        queue_push(&s->wait_head, &s->wait_tail, g_current);
+        g_current->state = TASK_BLOCKED;
+        schedule();
+        if (flags & (1ULL << 9))
+            hal_sti();
+    }
+}
+
+void sem_post(sem_t *s)
+{
+    uint64_t flags = hal_read_rflags();
+    hal_cli();
+    s->count++;
+    queue_wake_one(&s->wait_head, &s->wait_tail);
+    if (flags & (1ULL << 9))
+        hal_sti();
+}
+
+/* ---------------- task lifecycle ---------------- */
+
+static void task_clear(task_t *t)
+{
+    uint8_t *b = (uint8_t *)t;
+    for (uint64_t i = 0; i < sizeof(*t); i++)
+        b[i] = 0;
+    t->state = TASK_FREE;
+    for (int i = 0; i < TASK_FD_MAX; i++)
+        t->fds[i] = -1;
+    ipc_ring_init(&t->mailbox);
+}
+
+task_t *task_current(void) { return g_current; }
+
+task_t *task_by_pid(int pid)
+{
+    for (int i = 0; i < TASK_MAX; i++)
+        if (g_tasks[i].state != TASK_FREE && g_tasks[i].id == pid)
+            return &g_tasks[i];
+    return NULL;
+}
+
+int task_count_active(void)
+{
+    int n = 0;
+    for (int i = 0; i < TASK_MAX; i++)
+        if (g_tasks[i].state != TASK_FREE &&
+            g_tasks[i].state != TASK_ZOMBIE)
+            n++;
+    return n;
+}
+
+static uint64_t g_syscall_total;
+uint64_t sched_total_syscalls(void)
+{
+    return g_syscall_total;
+}
+void sched_count_syscall(void)
+{
+    g_syscall_total++;
+}
+
+task_t *task_alloc(const char *name, int priority)
+{
+    uint64_t flags = hal_read_rflags();
+    hal_cli();
+    task_t *t = NULL;
+    int slot = -1;
+    for (int i = 0; i < TASK_MAX; i++) {
+        if (g_tasks[i].state == TASK_FREE) {
+            t = &g_tasks[i];
+            slot = i;
+            break;
+        }
+    }
+    if (!t) {
+        if (flags & (1ULL << 9))
+            hal_sti();
+        return NULL;
+    }
+    task_clear(t);
+    t->id = g_next_pid++;
+    t->priority = priority < 0 ? 0 : priority > 2 ? 2 : priority;
+    t->pml4_phys = kernel_pml4_phys();
+    for (int i = 0; i < TASK_NAME_MAX - 1 && name[i]; i++)
+        t->name[i] = name[i];
+
+    /* Kernel stack in the shared half: guard page + KSTACK_PAGES. */
+    t->kstack_va = KSTACK_BASE + (uint64_t)slot * KSTACK_SLOT;
+    for (uint32_t i = 0; i < KSTACK_PAGES; i++) {
+        uint64_t pa = frame_alloc_zero();
+        if (!pa ||
+            kernel_map(t->kstack_va + PAGE + i * PAGE, pa,
+                       VMM_PRESENT | VMM_WRITE | VMM_NX | VMM_GLOBAL) != 0) {
+            if (pa)
+                frame_free(pa);
+            for (uint32_t j = 0; j < i; j++) {
+                uint64_t old = 0;
+                if (kernel_unmap(t->kstack_va + PAGE + j * PAGE,
+                                 &old) == 0) {
+                    hal_invlpg(t->kstack_va + PAGE + j * PAGE);
+                    frame_free(old);
+                }
+            }
+            task_clear(t);
+            if (flags & (1ULL << 9))
+                hal_sti();
+            return NULL; /* OOM is an error, not a panic */
+        }
+    }
+    /* Fresh FPU state: zeroed FXSAVE area with reset FCW/MXCSR.
+     * (fninit here would clobber the creator's own FPU state.) */
+    *(uint16_t *)(t->fxsave + 0) = 0x037f;   /* FCW */
+    *(uint32_t *)(t->fxsave + 24) = 0x1f80;  /* MXCSR */
+    t->kstack_top = t->kstack_va + PAGE + KSTACK_PAGES * PAGE;
+
+    /* Craft the initial context: context_switch pops
+     * r15,r14,r13,r12,rbp,rbx,rflags then rets into the trampoline.
+     * RFLAGS: IF=1, reserved bit 1 set. */
+    uint64_t *sp = (uint64_t *)(uintptr_t)t->kstack_top;
+    *--sp = (uint64_t)(uintptr_t)task_trampoline; /* return address */
+    *--sp = 0x202;                                /* rflags */
+    *--sp = 0;                                    /* rbx */
+    *--sp = 0;                                    /* rbp */
+    *--sp = 0;                                    /* r12 */
+    *--sp = 0;                                    /* r13 */
+    *--sp = 0;                                    /* r14 */
+    *--sp = 0;                                    /* r15 */
+    t->rsp = (uint64_t)(uintptr_t)sp;
+    t->state = TASK_BLOCKED; /* until task_start */
+    if (flags & (1ULL << 9))
+        hal_sti();
+    return t;
+}
+
+void task_start(task_t *t)
+{
+    uint64_t flags = hal_read_rflags();
+    hal_cli();
+    t->state = TASK_RUNNABLE;
+    if (flags & (1ULL << 9))
+        hal_sti();
+}
+
+int task_create_kernel(const char *name, void (*entry)(void *),
+                       void *arg, int priority)
+{
+    task_t *t = task_alloc(name, priority);
+    if (!t)
+        return -1;
+    t->entry = entry;
+    t->arg = arg;
+    task_start(t);
+    return t->id;
+}
+
+/* First C code a fresh task runs (via task_trampoline asm). */
+void task_trampoline_c(void)
+{
+    task_t *t = g_current;
+    if (t->is_user)
+        process_enter_current(); /* never returns */
+    t->entry(t->arg);
+    task_exit(0);
+}
+
+static void idle_entry(void *arg)
+{
+    (void)arg;
+    for (;;)
+        hal_hlt();
+}
+
+void sched_init(uint64_t init_kstack_top)
+{
+    for (int i = 0; i < TASK_MAX; i++)
+        task_clear(&g_tasks[i]);
+    task_t *init = &g_tasks[0];
+    init->id = g_next_pid++;
+    init->priority = PRIO_NORMAL;
+    init->state = TASK_RUNNING;
+    init->kstack_top = init_kstack_top;
+    init->kstack_va = 0; /* boot stack, never freed */
+    init->pml4_phys = kernel_pml4_phys();
+    const char *name = "init";
+    for (int i = 0; name[i]; i++)
+        init->name[i] = name[i];
+    g_current = init;
+    g_quantum_left = QUANTUM_TICKS;
+
+    int idle_pid = task_create_kernel("idle", idle_entry, NULL, PRIO_IDLE);
+    if (idle_pid < 0)
+        panic("IDLE TASK CREATE FAILED");
+    g_idle = task_by_pid(idle_pid);
+    klog(LOG_INFO, "sched", "scheduler up: init pid=%u idle pid=%u",
+         (uint64_t)init->id, (uint64_t)idle_pid);
+}
+
+/* ---------------- scheduling ---------------- */
+
+static task_t *pick_next(void)
+{
+    /* Highest priority runnable; rotate among equals by scanning
+     * from just after the current task. Current stays if it is the
+     * only runnable at its level and nothing higher exists. */
+    task_t *best = NULL;
+    int cur_slot = (int)(g_current - g_tasks);
+    for (int k = 1; k <= TASK_MAX; k++) {
+        task_t *t = &g_tasks[(cur_slot + k) % TASK_MAX];
+        if (t->state != TASK_RUNNABLE)
+            continue;
+        if (!best || t->priority > best->priority)
+            best = t;
+    }
+    if (g_current->state == TASK_RUNNING) {
+        if (!best || best->priority < g_current->priority)
+            return g_current;
+        return best;
+    }
+    if (best)
+        return best;
+    return g_idle; /* always runnable */
+}
+
+void schedule(void)
+{
+    /* Interrupts off across the switch; each task's saved RFLAGS
+     * (restored by context_switch) decides IF afterwards. */
+    hal_cli();
+    task_t *old = g_current;
+    task_t *next = pick_next();
+    if (next == old) {
+        if (old->state == TASK_RUNNING)
+            hal_sti();
+        return;
+    }
+    if (old->state == TASK_RUNNING)
+        old->state = TASK_RUNNABLE;
+    next->state = TASK_RUNNING;
+    g_current = next;
+    g_quantum_left = QUANTUM_TICKS;
+    gdt_set_rsp0(next->kstack_top);
+    syscall_set_kernel_stack(next->kstack_top);
+    __asm__ volatile("fxsave %0" : "=m"(old->fxsave));
+    __asm__ volatile("fxrstor %0" : : "m"(next->fxsave));
+    if (next->is_user) {
+        /* Propagate any kernel-half PML4 entries created since the
+         * process was created (new kernel regions). */
+        uint64_t *dst = phys_ptr(next->pml4_phys);
+        uint64_t *src = phys_ptr(kernel_pml4_phys());
+        for (int i = 256; i < 512; i++)
+            dst[i] = src[i];
+    }
+    if (next->pml4_phys != old->pml4_phys)
+        hal_write_cr3(next->pml4_phys);
+    context_switch(&old->rsp, next->rsp);
+    /* Resumed here later, with our saved RFLAGS restored. */
+}
+
+void sched_tick(void)
+{
+    uint64_t now = pit_ticks();
+    for (int i = 0; i < TASK_MAX; i++) {
+        task_t *t = &g_tasks[i];
+        if (t->state == TASK_SLEEPING && now >= t->wake_tick)
+            t->state = TASK_RUNNABLE;
+    }
+    if (!g_current || g_current == g_idle) {
+        /* Idle: switch away as soon as anything is runnable. */
+        if (g_current == g_idle && pick_next() != g_idle) {
+            pic_eoi(0);
+            schedule();
+        }
+        return;
+    }
+    if (--g_quantum_left <= 0) {
+        g_quantum_left = QUANTUM_TICKS;
+        pic_eoi(0); /* before switching; dispatcher EOI is then a no-op */
+        schedule();
+    }
+}
+
+void task_yield(void)
+{
+    uint64_t flags = hal_read_rflags();
+    schedule();
+    if (flags & (1ULL << 9))
+        hal_sti();
+}
+
+void task_sleep(uint64_t ticks)
+{
+    if (ticks == 0) {
+        task_yield();
+        return;
+    }
+    uint64_t flags = hal_read_rflags();
+    hal_cli();
+    if (ticks > (1ULL << 40))
+        ticks = 1ULL << 40;
+    g_current->wake_tick = pit_ticks() + ticks;
+    g_current->state = TASK_SLEEPING;
+    schedule();
+    if (flags & (1ULL << 9))
+        hal_sti();
+}
+
+void task_set_priority(task_t *t, int priority)
+{
+    t->priority = priority < 0 ? 0 : priority > 2 ? 2 : priority;
+}
+
+_Noreturn void task_exit(int code)
+{
+    hal_cli();
+    task_t *t = g_current;
+    if (t->id == 1)
+        panic("INIT TASK EXITED");
+    t->exit_code = code;
+    t->state = TASK_ZOMBIE;
+    task_wake_all(&t->join_waiters);
+    task_wake_all(&t->ipc_send_waiters); /* senders get ESRCH */
+    klog(LOG_INFO, "sched", "task %s pid=%u exited code=%d",
+         t->name, (uint64_t)t->id, (int64_t)code);
+    schedule(); /* zombie never resumes */
+    panic("ZOMBIE RESUMED");
+}
+
+static void task_reap(task_t *t)
+{
+    vfs_close_all(t); /* fd leak fix (M4 review finding 3) */
+    if (t->is_user)
+        process_reap(t);
+    if (t->kstack_va) {
+        for (uint32_t i = 0; i < KSTACK_PAGES; i++) {
+            uint64_t va = t->kstack_va + PAGE + i * PAGE;
+            uint64_t pa = 0;
+            if (kernel_unmap(va, &pa) == 0) {
+                hal_invlpg(va);
+                frame_free(pa);
+            }
+        }
+    }
+    int id = t->id;
+    task_clear(t);
+    (void)id;
+}
+
+int task_wait(int pid, int *exit_code_out)
+{
+    for (;;) {
+        uint64_t flags = hal_read_rflags();
+        hal_cli();
+        task_t *t = task_by_pid(pid);
+        if (!t || t == g_current) {
+            if (flags & (1ULL << 9))
+                hal_sti();
+            return -1;
+        }
+        if (t->state == TASK_REAPING) {
+            if (flags & (1ULL << 9))
+                hal_sti();
+            return -1; /* another waiter claimed the reap */
+        }
+        if (t->state == TASK_ZOMBIE) {
+            t->state = TASK_REAPING; /* claim under cli */
+            if (exit_code_out)
+                *exit_code_out = t->exit_code;
+            if (flags & (1ULL << 9))
+                hal_sti();
+            task_reap(t);
+            return 0;
+        }
+        /* Park on the target's join queue (single-linked via
+         * wait_next; wake_all in task_exit). */
+        g_current->wait_next = t->join_waiters;
+        t->join_waiters = g_current;
+        g_current->state = TASK_BLOCKED;
+        schedule();
+        if (flags & (1ULL << 9))
+            hal_sti();
+    }
+}

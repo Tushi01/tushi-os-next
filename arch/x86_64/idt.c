@@ -8,6 +8,8 @@
  * and the fatal-exception path. fatal=0 only for #BP. */
 extern void klog_exception(regs_t *r, int fatal);
 extern _Noreturn void panic_exception(regs_t *r);
+/* M3: ring-3 fault termination (kernel/process.c). */
+extern int handle_user_exception(regs_t *r);
 
 /* Stub entry points from isr.S, one per vector 0-47. */
 #define ISR_EXTERN(n) extern void isr##n(void);
@@ -86,9 +88,10 @@ void irq_register(uint8_t irq, irq_handler_t fn)
 void isr_dispatch(regs_t *r)
 {
     if (r->int_no < 32) {
-        /* CPU exception. #BP is resumable (breakpoints, int3 probes);
-         * everything else is fatal in M2 — no demand paging or user
-         * processes to recover into yet. */
+        /* Ring-3 fault: terminate only the faulting process (M3).
+         * Kernel #BP is resumable; other kernel exceptions fatal. */
+        if ((r->cs & 3) == 3 && handle_user_exception(r))
+            return;
         if (r->int_no == 3) {
             klog_exception(r, 0);
             return;

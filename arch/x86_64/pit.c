@@ -15,11 +15,19 @@
 
 static volatile uint64_t g_ticks;
 static uint32_t g_hz;
+static void (*g_tick_cb)(void);
+
+void pit_set_tick_callback(void (*cb)(void))
+{
+    g_tick_cb = cb;
+}
 
 static void pit_irq_handler(regs_t *r)
 {
     (void)r;
     g_ticks++;
+    if (g_tick_cb)
+        g_tick_cb();
 }
 
 void pit_init(uint32_t hz)
