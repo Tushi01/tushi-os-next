@@ -247,7 +247,7 @@ static int resolve_links(task_t *t, const char *path,
     str_copy(cur, path, PATH_MAX);
     for (int iter = 0; iter <= 40; iter++) {
         /* "/" itself must be searchable (review: chmod 0700 /) */
-        if (cur[1] != '\0' && t->uid != 0) {
+        if (cur[1] != '\0' && t->uid != 0 && g_mounted) {
             tushi_stat_t rst;
             int rc = stat_locked(t, "/", &rst, NULL);
             if (rc != 0)
@@ -385,7 +385,7 @@ static int ancestors_ok(task_t *t, const char *path)
         return 0;
     /* Review: "/" itself is an ancestor of every absolute path;
      * chmod 0700 / must actually close the tree. */
-    if (path[0] == '/' && path[1] != '\0') {
+    if (path[0] == '/' && path[1] != '\0' && g_mounted) {
         tushi_stat_t rst;
         if (stat_locked(t, "/", &rst, NULL) != 0)
             return -TUSHI_ENOENT;
@@ -1296,7 +1296,7 @@ int64_t vfs_write_idx(int idx, uint64_t user_buf, uint64_t len)
         }
         of->offset += done;
         mutex_unlock(&g_fs_mutex);
-        if (dev == DEV_FULL)
+        if (dev == DEV_FULL && len > 0)
             return -TUSHI_ENOSPC;
         return (int64_t)done;
     }
@@ -2234,7 +2234,7 @@ int64_t vfs_pwrite_idx(int idx, const void *buf, uint64_t len,
         mutex_unlock(&g_fs_mutex);
         if (dev == DEV_TTY)
             return -TUSHI_ESPIPE;
-        if (dev == DEV_FULL)
+        if (dev == DEV_FULL && len > 0)
             return -TUSHI_ENOSPC;
         return (int64_t)len; /* discard */
     }

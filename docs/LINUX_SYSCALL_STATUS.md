@@ -1,7 +1,9 @@
 # Linux syscall status (x86-64)
 
-Audit M12 su main M11 `1479350`, aggiornato a chiusura M13 + track D IPC/socket (base M13 `fee81f5`)
-(2026-12-25): app di prova `linux-m12` (exit 13) +
+Audit M12 su main M11 `1479350`, aggiornato a chiusura M13 +
+track D IPC/socket + M14 userspace (base M13 `fee81f5`)
+(2026-12-25): app di prova `linux-m12` (exit 13),
+`musl-userspace` (exit 46, FHS/dev/proc/symlink) +
 `linux-posix`/`linux-hello`/`linux-dynamic` + app musl nominate
 (statiche exit 31-37, dinamiche 41-45, vedi
 LINUX_APPLICATION_MATRIX.md). Ogni
@@ -17,11 +19,11 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 |---|---|---|---|---|---|
 | 0 | read | IMPLEMENTATA+TESTATA | console/file/pipe; EINTR su segnale | EBADF EFAULT EINTR EISDIR | linux-posix/hello |
 | 1 | write | IMPLEMENTATA+TESTATA | chunked; EPIPE+SIGPIPE | EBADF EFAULT EPIPE | linux-posix |
-| 2 | open | IMPLEMENTATA+TESTATA | flag accmode CREAT TRUNC APPEND EXCL DIRECTORY NONBLOCK CLOEXEC NOFOLLOW; mode+umask; O_PATH/TMPFILE ENOSYS | ENOENT EACCES EEXIST ENOTDIR EISDIR | linux-m12/linux-posix |
+| 2 | open | IMPLEMENTATA+TESTATA | flag accmode CREAT TRUNC APPEND EXCL(lstat: dangling EEXIST) DIRECTORY NONBLOCK CLOEXEC NOFOLLOW(ELOOP su link, M14); symlink seguiti, dangling+CREAT crea target; /dev /proc virtuali; mode+umask; O_PATH/TMPFILE ENOSYS | ENOENT EACCES EEXIST ENOTDIR EISDIR ELOOP EROFS | musl-userspace/linux-m12 |
 | 3 | close | IMPLEMENTATA+TESTATA |  | EBADF | linux-posix |
 | 4 | stat | IMPLEMENTATA+TESTATA | struct stat x86-64 144B | ENOENT EFAULT | linux-hello |
 | 5 | fstat | IMPLEMENTATA+TESTATA | file/FIFO/console | EBADF EFAULT | linux-posix |
-| 6 | lstat | IMPLEMENTATA+TESTATA | =stat (niente symlink in TushiFS) | ENOENT | linux-m12 |
+| 6 | lstat | IMPLEMENTATA+TESTATA | link finale non seguito (M14), S_IFLNK+size target | ENOENT | musl-userspace/linux-m12 |
 | 7 | poll | IMPLEMENTATA+TESTATA | POLLIN/OUT/HUP/ERR/NVAL | EFAULT EINTR EINVAL | linux-posix |
 | 8 | lseek | IMPLEMENTATA+TESTATA | pipe/console ESPIPE | EBADF EINVAL ESPIPE | linux-posix |
 | 9 | mmap | IMPLEMENTATA+TESTATA | anon+file MAP_PRIVATE (copia); MAP_FIXED/NOREPLACE in arena+finestra brk (M13, segmenti ld-musl); SHARED ENOSYS dichiarato; hint ignorato; flag ignoti EINVAL | EINVAL ENOMEM EBADF EEXIST ENOSYS | musl-dyn-*/musl-syscall/linux-posix |
@@ -31,12 +33,12 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 | 13 | rt_sigaction | IMPLEMENTATA+TESTATA | handler/mask/restorer; KILL/STOP EINVAL | EINVAL EFAULT | linux-posix |
 | 14 | rt_sigprocmask | IMPLEMENTATA+TESTATA | BLOCK/UNBLOCK/SETMASK | EINVAL EFAULT | linux-posix |
 | 15 | rt_sigreturn | IMPLEMENTATA+TESTATA | frame ucontext gregset | EFAULT | linux-posix |
-| 16 | ioctl | IMPLEMENTATA+TESTATA | TIOCGWINSZ console, FIONREAD; resto ENOTTY | EBADF ENOTTY EFAULT | linux-posix |
+| 16 | ioctl | IMPLEMENTATA+TESTATA | TIOCGWINSZ console+/dev/tty, FIONREAD console/tty; TCGETS ENOTTY (niente termios, isatty falso dichiarato) | EBADF ENOTTY EFAULT | musl-userspace/linux-posix |
 | 17 | pread64 | IMPLEMENTATA+TESTATA | offset non si muove; write-only EBADF; fd invalido EBADF, pipe/console ESPIPE; buffer su stack kernel | EBADF ESPIPE EFAULT | linux-m12/linux-posix |
 | 18 | pwrite64 | IMPLEMENTATA+TESTATA | offset NON si muove (fix M11); buffer su stack kernel | EBADF ESPIPE EFAULT | linux-m12 |
 | 19 | readv | IMPLEMENTATA+TESTATA | max 64 iov | EFAULT EBADF | musl stdio |
 | 20 | writev | IMPLEMENTATA+TESTATA | max 64 iov | EFAULT EBADF | musl stdio |
-| 21 | access | IMPLEMENTATA+TESTATA | perm uid/gid reali, cwd | ENOENT EACCES | linux-m12 |
+| 21 | access | IMPLEMENTATA+TESTATA | perm uid/gid reali, cwd, segue symlink, W_OK su root ro EROFS | ENOENT EACCES EROFS | musl-userspace/linux-m12 |
 | 22 | pipe | IMPLEMENTATA+TESTATA |  | ENOMEM | linux-posix |
 | 24 | sched_yield | IMPLEMENTATA NON TESTATA |  | - | - |
 | 25 | mremap | IMPLEMENTATA+TESTATA | arena: shrink in place, grow MAYMOVE+copy, bounce su stack kernel | EINVAL ENOMEM EFAULT | linux-m12 |
@@ -74,16 +76,16 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 | 62 | kill | IMPLEMENTATA+TESTATA | perm uid; pid<=0 ENOSYS (niente pgrp) | ESRCH EPERM EINVAL | linux-posix |
 | 63 | uname | IMPLEMENTATA+TESTATA | TushiOS x86_64 | EFAULT | linux-hello |
 | 72 | fcntl | IMPLEMENTATA+TESTATA | DUPFD(_CLOEXEC) GETFD SETFD GETFL SETFL(nonblock); GETLK/SETLK/SETLKW lock POSIX byte-range veri (owner tgid, chiave inode, conflitto EAGAIN, SETLKW poll+EINTR; semplificazioni dichiarate in syscall.c: reap lazy a owner morto, niente split range, niente deadlock detection); resto ENOSYS | EBADF EINVAL EAGAIN ENOLCK EINTR ENOSYS | linux-posix, sqlite-test (BUSY da contender forkato) |
-| 74 | fsync | IMPLEMENTATA+TESTATA | flush device; pipe EINVAL, console 0 | EBADF EINVAL | linux-m12 |
+| 74 | fsync | IMPLEMENTATA+TESTATA | flush device; pipe/char-dev EINVAL, console/proc 0 | EBADF EINVAL | musl-userspace/linux-m12 |
 | 75 | fdatasync | IMPLEMENTATA+TESTATA | stesso flush (niente metadata separati) | EBADF EINVAL | linux-m12 |
-| 76 | truncate | IMPLEMENTATA+TESTATA | permesso write verificato | ENOENT EISDIR EACCES | linux-m12 |
+| 76 | truncate | IMPLEMENTATA+TESTATA | segue symlink, permesso write; /dev no-op, /proc EACCES/EINVAL | ENOENT EISDIR EACCES | musl-userspace/linux-m12 |
 | 77 | ftruncate | IMPLEMENTATA+TESTATA | grow hole zero / shrink libera blocchi; fd invalido EBADF, dir/read-only EINVAL | EINVAL EBADF | linux-m12 |
 | 79 | getcwd | IMPLEMENTATA+TESTATA | cwd condivisa tra thread con identita inode+generation; cwd sostituita/rimossa/overflow rename = ENOENT | ENOENT EINVAL EFAULT | linux-m12 |
 | 80 | chdir | IMPLEMENTATA+TESTATA | relativi, permessi x, cattura identita cwd, muove tutti i thread | ENOENT ENOTDIR EACCES | linux-m12 |
-| 83 | mkdir | IMPLEMENTATA+TESTATA | mode & ~umask | EEXIST EACCES | linux-m12 |
-| 84 | rmdir | IMPLEMENTATA+TESTATA | dir vuota; file ENOTDIR | ENOENT ENOTEMPTY ENOTDIR | linux-m12 |
-| 87 | unlink | IMPLEMENTATA+TESTATA | dir EISDIR | ENOENT EACCES EISDIR | linux-m12 |
-| 89 | readlink | IMPLEMENTATA+TESTATA | niente symlink: EINVAL se esiste | ENOENT EINVAL | linux-m12 |
+| 83 | mkdir | IMPLEMENTATA+TESTATA | mode 12 bit & ~umask (sticky ok); /proc /dev EROFS | EEXIST EACCES EROFS | musl-userspace/linux-m12 |
+| 84 | rmdir | IMPLEMENTATA+TESTATA | dir vuota; file/symlink ENOTDIR; sticky EPERM | ENOENT ENOTEMPTY ENOTDIR EPERM | musl-userspace/linux-m12 |
+| 87 | unlink | IMPLEMENTATA+TESTATA | dir EISDIR; symlink unlinkato se stesso; sticky EPERM; virtuale EROFS | ENOENT EACCES EISDIR EPERM EROFS | musl-userspace/linux-m12 |
+| 89 | readlink | IMPLEMENTATA+TESTATA | target vero (anche /proc/self->pid); non-link EINVAL | ENOENT EINVAL | musl-userspace/linux-m12 |
 | 95 | umask | IMPLEMENTATA+TESTATA | condivisa tra thread, ereditata fork/exec |  | linux-m12 |
 | 102 | getuid | IMPLEMENTATA NON TESTATA |  | - | - |
 | 104 | getgid | IMPLEMENTATA NON TESTATA |  | - | - |
@@ -100,7 +102,7 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 | 186 | gettid | IMPLEMENTATA+TESTATA |  | - | linux-posix |
 | 200 | tkill | IMPLEMENTATA NON TESTATA |  | ESRCH EPERM | - |
 | 202 | futex | IMPLEMENTATA+TESTATA | WAIT/WAKE(+BITSET) privati (proc,addr), timeout, EINTR; REQUEUE/PI ENOSYS | EAGAIN ETIMEDOUT EFAULT ENOSYS | musl-pthread/linux-posix |
-| 217 | getdents64 | IMPLEMENTATA+TESTATA | max 64 entry/dir dichiarato | EBADF ENOTDIR EINVAL | linux-posix |
+| 217 | getdents64 | IMPLEMENTATA+TESTATA | max 64 entry/dir dichiarato; d_type DIR/REG/LNK/CHR, /proc e /dev listabili | EBADF ENOTDIR EINVAL | musl-userspace/linux-posix |
 | 218 | set_tid_address | IMPLEMENTATA+TESTATA | ritorna tid, clear on exit |  | linux-m12 |
 | 228 | clock_gettime | IMPLEMENTATA+TESTATA | REALTIME RTC, REALTIME_COARSE RTC 1 s, MONOTONIC/RAW/COARSE/BOOTTIME tick (niente suspend), PROCESS/THREAD CPU-time | EINVAL EFAULT | musl-time-signal/musl-review |
 | 230 | clock_nanosleep | IMPLEMENTATA+TESTATA | relativo + TIMER_ABSTIME (realtime/mono/raw/coarse/boottime), overflow saturato, EINTR | EINVAL EFAULT EINTR | musl-time-signal/musl-review |
@@ -109,25 +111,25 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 | 247 | waitid | IMPLEMENTATA+TESTATA | P_ALL/P_PID WEXITED|WNOHANG siginfo con si_uid del figlio; EFAULT non perde lo stato; WSTOPPED EINVAL, P_PGID ENOSYS | ECHILD EINVAL EINTR EFAULT | linux-m12 |
 | 257 | openat | IMPLEMENTATA+TESTATA | dirfd reali + AT_FDCWD, mode/umask | EBADF ENOTDIR ENOENT EACCES | linux-m12 |
 | 258 | mkdirat | IMPLEMENTATA+TESTATA | dirfd + mode | EEXIST EBADF | linux-m12 |
-| 262 | newfstatat | IMPLEMENTATA+TESTATA | dirfd, AT_EMPTY_PATH, NOFOLLOW esatto | EBADF ENOENT | linux-m12 |
+| 262 | newfstatat | IMPLEMENTATA+TESTATA | dirfd, AT_EMPTY_PATH, AT_SYMLINK_NOFOLLOW vero (M14) | EBADF ENOENT | musl-userspace/linux-m12 |
 | 263 | unlinkat | IMPLEMENTATA+TESTATA | dirfd, AT_REMOVEDIR | EBADF EISDIR ENOTDIR | linux-m12 |
-| 265 | linkat | NON IMPLEMENTATA EPERM | niente hardlink: EPERM onesto (non ENOSYS) | EPERM | linux-m12 |
-| 266 | symlinkat | NON IMPLEMENTATA EPERM | niente symlink: EPERM onesto (non ENOSYS) | EPERM | linux-m12 |
-| 267 | readlinkat | IMPLEMENTATA+TESTATA | EINVAL se esiste (niente symlink) | ENOENT EINVAL EBADF | linux-m12 |
-| 269 | faccessat | IMPLEMENTATA+TESTATA | dirfd, mode verificato (fix audit) | EACCES ENOENT | linux-m12 |
+| 265 | linkat | NON IMPLEMENTATA EPERM | niente hardlink: EPERM onesto (non ENOSYS) | EPERM | musl-userspace/linux-m12 |
+| 266 | symlinkat | IMPLEMENTATA+TESTATA | symlink vero TushiFS (M14), target dangling ok | EEXIST EACCES EROFS | musl-userspace/linux-m12 |
+| 267 | readlinkat | IMPLEMENTATA+TESTATA | target vero; non-link EINVAL | ENOENT EINVAL EBADF | musl-userspace/linux-m12 |
+| 269 | faccessat | IMPLEMENTATA+TESTATA | dirfd, mode verificato, AT_SYMLINK_NOFOLLOW vero | EACCES ENOENT | musl-userspace/linux-m12 |
 | 271 | ppoll | IMPLEMENTATA+TESTATA | con sigmask, timeout validato/cappato | EFAULT EINVAL EINTR | musl-epoll |
 | 273 | set_robust_list | IMPLEMENTATA+TESTATA | memorizzata, mai percorsa (owner-death non recuperata, dichiarato); len!=24 EINVAL | EINVAL | musl-syscall/musl-pthread |
 | 292 | dup3 | IMPLEMENTATA+TESTATA | O_CLOEXEC | EINVAL EBADF | linux-posix |
 | 293 | pipe2 | IMPLEMENTATA+TESTATA | NONBLOCK/CLOEXEC | EINVAL | linux-posix |
 | 302 | prlimit64 | IMPLEMENTATA+TESTATA | get+set veri (M13): NOFILE enforcement EMFILE, AS per-mmap, STACK memorizzato (stack main fisso dichiarato); soft>hard EINVAL, raise hard non-root EPERM, NOFILE hard>32 EINVAL; altri pid ESRCH | ESRCH EINVAL EPERM EFAULT | musl-syscall/linux-m12 |
-| 316 | renameat2 | IMPLEMENTATA+TESTATA | renameat/renameat2 flags 0 (flags != 0 EINVAL dichiarato); replace in-place file/dir vuota, subtree EINVAL | ENOENT EISDIR ENOTDIR ENOTEMPTY EINVAL | linux-m12 |
+| 316 | renameat2 | IMPLEMENTATA+TESTATA | flags 0 (flags != 0 EINVAL dichiarato); rename sul link, replace symlink, sticky EPERM src/dst | ENOENT EISDIR ENOTDIR ENOTEMPTY EINVAL EPERM | musl-userspace/linux-m12 |
 | 318 | getrandom | IMPLEMENTATA+TESTATA | NON crittografico dichiarato | EINVAL EFAULT | linux-hello |
-| 332 | statx | IMPLEMENTATA+TESTATA | mask basic senza timestamp (TushiFS non li ha), AT_EMPTY_PATH | ENOENT EINVAL | linux-m12 |
+| 332 | statx | IMPLEMENTATA+TESTATA | mask basic senza timestamp, AT_EMPTY_PATH, NOFOLLOW vero, stx_rdev per char dev | ENOENT EINVAL | musl-userspace/linux-m12 |
 | 81 | fchdir | IMPLEMENTATA+TESTATA | da fd directory | EBADF ENOTDIR EACCES | linux-m12 |
 | 82 | rename | IMPLEMENTATA+TESTATA | come renameat; fd aperto sulla destinazione sostituita: EBADF (identity), fd sorgente segue il nuovo nome | ENOENT EISDIR ENOTDIR | linux-m12 |
-| 86/88/265/266 | link/symlink/linkat/symlinkat | NON IMPLEMENTATA EPERM | TushiFS non li supporta: EPERM onesto su tutte e quattro | EPERM | linux-m12 |
-| 90/91/268 | chmod/fchmod/fchmodat | IMPLEMENTATA+TESTATA | owner o root | EPERM ENOENT EBADF | linux-m12 |
-| 92/94/260 | chown/lchown/fchownat | IMPLEMENTATA NON TESTATA | root only, EPERM per utenti | EPERM ENOENT | - |
+| 86/88/265/266 | link/symlink/linkat/symlinkat | MISTA | symlink/symlinkat veri (M14); link/linkat EPERM onesto (niente hardlink) | EPERM EEXIST | musl-userspace/linux-m12 |
+| 90/91/268 | chmod/fchmod/fchmodat | IMPLEMENTATA+TESTATA | owner o root, mode 12 bit (sticky; setuid mai onorato), segue link; fchmodat NOFOLLOW EOPNOTSUPP; virtuale EROFS | EPERM ENOENT EBADF EOPNOTSUPP | musl-userspace/linux-m12 |
+| 92/94/260 | chown/lchown/fchownat | IMPLEMENTATA NON TESTATA | root only, EPERM per utenti; lchown/fchownat NOFOLLOW sul link (M14) | EPERM ENOENT | - |
 | 98 | getrusage | IMPLEMENTATA+TESTATA | cpu time reale SELF/THREAD, CHILDREN accumulato a exit figli, resto zero dichiarato; who invalido EINVAL | EINVAL EFAULT | linux-m12 |
 | 100 | times | IMPLEMENTATA NON TESTATA | tick reali | EFAULT | - |
 | 116 | setgroups | IMPLEMENTATA NON TESTATA | gruppi supplementari non modellati: ENOSYS se size>0 | EPERM ENOSYS | - |

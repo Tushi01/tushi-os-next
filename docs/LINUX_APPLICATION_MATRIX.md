@@ -30,6 +30,7 @@ LINUX_RUNTIME.md).
 | musl-epoll | eventfd (counter/semaphore/EAGAIN/EINVAL), timerfd mono+realtime ABSTIME+intervallo, signalfd, epoll ADD/MOD/DEL/ET/ONESHOT su pipe/socketpair/eventfd/timerfd/signalfd, target chiuso, select/pselect/poll/ppoll, negativi fd ostili | MUSL-EPOLL-OK | 48 |
 | musl-unix | AF_UNIX stream bind VFS/listen/connect/accept/echo fork/shutdown/EPIPE, EADDRINUSE/ENOENT/ECONNREFUSED/EACCES chmod000, unlink+rebind, abstract, dgram sendto/recvfrom+reply/connected/MSG_TRUNC/EMSGSIZE, poll | MUSL-UNIX-OK | 49 |
 | musl-inet | AF_INET TCP loopback bind effimera/connect/accept/fork/shutdown, EADDRINUSE/EACCES porta privilegiata/EADDRNOTAVAIL/ECONNREFUSED/EHOSTUNREACH esterno, opzioni+NODELAY+RCVTIMEO, UDP loopback connected/ECONNREFUSED, sendmsg iov | MUSL-INET-OK | 50 |
+| musl-userspace (`/usr/bin/musl-userspace`, M14) | FHS/passwd/group/resolv, /dev zero/null/full/random/urandom/tty (semantica+errno), /proc self/cmdline/stat/status/meminfo/cpuinfo/uptime/version/mounts+ls d_type, symlink follow/lstat/readlink/NOFOLLOW/ELOOP/dangling/dir/exec, sticky /tmp, cwd/dirfd virtuali | MUSL-USERSPACE-OK (+TTY/CHILD) | 46 |
 | musl-review | regressioni review M13: churn fd 4 thread (slot unici, contenuto esatto) + fork durante churn + leak round tabella piena x2, dup refcount, O_NOCTTY, NOFILE dup2/dup3 EBADF + F_DUPFD EINVAL, AS mremap/brk, MAP_FIXED alto + plain mmap, readv/writev esatti, getcpu tcache EINVAL, affinity mask/size EINVAL, clock COARSE/BOOTTIME, getitimer/alarm valori veri + tv negativo EINVAL, nanosleep overflow EINTR, itimer fork disarmato + alarm/robust non sopravvivono execve, get_robust_list altro task, clone SETTID bad ptr EFAULT senza figlio | MUSL-REVIEW-OK (+MUSL-REVIEW-EXEC-OK) | 38 |
 
 ## App musl dinamiche (M13, ld-musl reale in /lib)
@@ -140,6 +141,7 @@ mount, vi, tar, touch — `utimensat` ENOSYS, niente timestamp
 TushiFS) = NOT TESTED, nessuna claim.
 
 Limitazioni per app: vedi limiti dichiarati in
-LINUX_RUNTIME.md (MAP_SHARED, robust owner-death, /proc,
-TCP esterno/slirp socket NOT TESTED, glibc NOT TESTED). Superficie syscall esercitata:
+LINUX_RUNTIME.md (MAP_SHARED, robust owner-death, /proc senza
+self/exe+fd+maps, tty senza termios, TCP esterno/slirp socket NOT TESTED,
+glibc NOT TESTED). Superficie syscall esercitata:
 tabella in LINUX_SYSCALL_STATUS.md (colonna Test).

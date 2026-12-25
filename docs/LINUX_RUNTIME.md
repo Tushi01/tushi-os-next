@@ -28,8 +28,8 @@ TOCTOU). Negativi provati in self-test M6: foreign
 relativo ENOEXEC, interp ET_EXEC ENOEXEC, interp con PT_INTERP
 ENOEXEC. L'interp gira con uid/gid del chiamante e caps azzerate
 a exec: puntare PT_INTERP a un file non concede nulla che il
-chiamante non potesse execare direttamente. Nessun setuid bit
-in TushiFS: AT_SECURE=0 sempre, dichiarato.
+chiamante non potesse execare direttamente. Setuid bit memorizzabile (M14) ma mai
+onorato a exec: AT_SECURE=0 sempre, dichiarato.
 
 ## Stack iniziale / auxv
 
@@ -102,7 +102,8 @@ e default per libc.so), reloc RELA/GOT/PLT, GNU hash, TLS
 dinamico, dlopen, ctor/dtor. Il kernel non interpreta
 DT_NEEDED/reloc: li fa l'interp in ring 3, come su Linux.
 Search path con `$ORIGIN`/readlink /proc/self/exe: NOT TESTED
-(niente /proc).
+(/proc esiste da M14 ma self/exe non e' implementato: ENOENT
+onesto). PT_INTERP e exec attraverso symlink: provati M14.
 
 ## TLS, thread, segnali
 
@@ -120,13 +121,14 @@ glibc NOT TESTED (solo audit sotto); MAP_SHARED ENOSYS (niente
 tracking frame condiviso: pthread process-shared non provato);
 futex solo privati (processo, indirizzo), robust list
 memorizzata mai percorsa (owner-death non recuperata); niente
-setuid/setgid bit su file, uid/gid unici (euid=uid), niente
+setuid/setgid memorizzati mai onorati, uid/gid unici (euid=uid), niente
 supplementary groups reali, getrandom non crittografico, clock
 monotonic a tick 10 ms, fd max 32 per processo, path max 127
 char, stack main 32 KiB fisso, MAP_FIXED solo in arena mmap e
 finestra brk (dichiarato), hint mmap ignorato, mmap file =
-copia privata (niente write-back), niente /proc /dev, symlink/
-hardlink EPERM. IPC/socket (track D): epoll/eventfd/timerfd/
+copia privata (niente write-back), /proc snapshot a open senza
+self/exe/fd/maps, /dev namespace read-only e tty senza termios,
+hardlink EPERM (symlink veri M14). IPC/socket (track D): epoll/eventfd/timerfd/
 signalfd/select/pselect veri; AF_UNIX stream+dgram con path VFS
 (file regolare, permessi modo) e abstract; AF_INET TCP/UDP
 loopback locale completo, UDP esterno via stack M9

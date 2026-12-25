@@ -1,7 +1,7 @@
 # Development status
 
-Checkpoint M13 Linux Runtime (2026-12-25), branch
-`feat/m13-linux-runtime` da main M12 `4a2cd0f`, commit locali,
+Checkpoint M14 Userspace (2026-12-25), branch
+`feat/swarm-m14-userspace` da M13 `fee81f5`, commit locali,
 niente push/PR senza Tushi.
 
 ## Stato
@@ -17,18 +17,23 @@ niente push/PR senza Tushi.
   clone3 onesti, alarm/setitimer, auxv completa. Dettaglio:
   LINUX_COMPATIBILITY_STATUS.md, matrice app in
   LINUX_APPLICATION_MATRIX.md, glibc solo audit.
-- Baseline nuove: host 969 PASS, boot 162/0/0, confermate da
-  `make clean && make test` rc=0 (2026-12-25, TESTING.md).
+- M13 baseline: host 969 PASS, boot 162/0/0.
+- M14: FHS completo (mkimage/installer/seed kernel), /dev
+  null/zero/full/random/urandom/tty seriale, /proc reale
+  (self/cmdline/stat/status/meminfo/cpuinfo/uptime/version/
+  mounts), symlink veri TushiFS+VFS (ELOOP/NOFOLLOW/lstat),
+  sticky /tmp, app musl-userspace exit 46 in /usr/bin.
+  Dettaglio: LINUX_COMPATIBILITY_STATUS.md.
+- Baseline nuove: host 985 PASS, boot 163/0/0 (suite piena
+  nel worktree M14, 2026-12-25).
   CI installa musl-tools in tutti i job; assenza toolchain =
   failure rumoroso, mai skip. Nessun blob musl nel repo.
 
-## Prossimo gap: M14 Userspace
+## Prossimo gap: M15 Ecosystem
 
-FHS layout (/bin /lib /etc /home gia' presenti; mancano /dev
-/dev/null/console, /proc minimo self/exe+maps se serve a ldso/
-glibc, /tmp), shell POSIX-ish o BusyBox musl statico come app
-nominata terza, coreutils musl nominate una a una, getdents
-oltre 64 entry, fd oltre 32 se BusyBox lo richiede, MAP_SHARED
-anonimo se process-shared richiesto, socket Linux solo se
-prioritizzato. Prerequisiti M13 chiusi: runtime musl completo
-statico/dinamico, execve, thread/segnali, FS POSIX.
+Shell POSIX-ish o BusyBox musl statico come app nominata
+terza, coreutils musl nominate una a una, /proc/self/exe+fd
+se serve a ldso/BusyBox, getdents oltre 64 entry, fd oltre
+32 se BusyBox lo richiede, MAP_SHARED anonimo se
+process-shared richiesto, socket Linux solo se prioritizzato.
+Prerequisiti M14 chiusi: FHS, /dev, /proc, symlink, sticky.
