@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""QEMU boot tests for Tushi OS NEXT (Milestone 1).
+"""QEMU boot tests for Tushi OS NEXT (Milestones 1-2).
 
 1. Positive boot: ESP with BOOTX64.EFI + kernel.elf must emit the exact
    serial markers and draw a non-blank identity screen (screendump PPM
@@ -8,6 +8,11 @@
 2. Negative: kernel.elf missing  -> TUSHI-NEXT-ERROR kernel-missing.
 3. Negative: kernel.elf corrupt  -> TUSHI-NEXT-ERROR kernel-invalid.
    In both cases TUSHI-NEXT-BOOT-OK must NOT appear.
+4. M2 markers (GDT/IDT/PMM/VMM/HEAP/TIMER) exactly once, PMM accounting
+   coherent at 128/256/512 MiB RAM.
+5. Induced-fault kernels (unmapped/RO-write/NX-exec/div0/guard page):
+   exception dump with expected CR2/error bits + controlled panic,
+   no BOOT-OK, no triple-fault reset loop.
 
 Exit code non-zero on any failure. SKIP is reported, never counted PASS.
 Requires qemu-system-x86_64, OVMF and mtools (see BUILDING.md)."""
@@ -45,7 +50,7 @@ def find_ovmf():
 
 
 def run_qemu(esp_img, serial_log, screendump=None, wait_marker=None,
-             timeout=30):
+             timeout=30, mem_mib=256):
     """Boot QEMU, wait for wait_marker in serial log (or timeout), then
     optionally screendump via the monitor and quit. Returns serial text."""
     code, vars_src = find_ovmf()
@@ -57,7 +62,7 @@ def run_qemu(esp_img, serial_log, screendump=None, wait_marker=None,
     if os.path.exists(serial_log):
         os.unlink(serial_log)
     cmd = [
-        "qemu-system-x86_64", "-machine", "q35", "-m", "256",
+        "qemu-system-x86_64", "-machine", "q35", "-m", str(mem_mib),
         "-cpu", "qemu64",
         "-drive", f"if=pflash,format=raw,readonly=on,file={code}",
         "-drive", f"if=pflash,format=raw,file={vars_copy}",
@@ -158,6 +163,20 @@ def main():
           m.group(0) if m else "missing")
     check("rsdp marker", "RSDP=present" in serial)
     check("mem regions marker", bool(re.search(r"MEM_REGIONS=[1-9]\d*", serial)))
+    for marker in ["GDT-OK", "IDT-OK", "PMM-OK", "VMM-OK", "HEAP-OK",
+                   "TIMER-OK", "TUSHI-NEXT-M2-OK"]:
+        check(f"m2 marker {marker} exactly once",
+              serial.count(marker + "\n") + serial.count(marker + "\r") == 1,
+              f"count={serial.count(marker)}")
+    mt = re.search(r"PMM_TOTAL_PAGES=(\d+)", serial)
+    mf = re.search(r"PMM_FREE_PAGES=(\d+)", serial)
+    check("pmm accounting coherent (256 MiB)",
+          bool(mt and mf) and 0 < int(mf.group(1)) <= int(mt.group(1))
+          and 100 <= int(mt.group(1)) * 4096 // (1024 * 1024) <= 256,
+          f"total={mt.group(1) if mt else '?'} free={mf.group(1) if mf else '?'}")
+    mk = re.search(r"TIMER_TICKS=(\d+)", serial)
+    check("timer ticks advanced", bool(mk) and int(mk.group(1)) >= 30,
+          mk.group(0) if mk else "missing")
 
     if os.path.exists(ppm):
         w, h, px = read_ppm(ppm)
@@ -175,7 +194,9 @@ def main():
             from PIL import Image
             Image.frombytes("RGB", (w, h), px).save(
                 os.path.join(BUILD, "first-boot.png"))
-            print("saved build/first-boot.png")
+            Image.frombytes("RGB", (w, h), px).save(
+                os.path.join(BUILD, "m2-boot.png"))
+            print("saved build/first-boot.png and build/m2-boot.png")
         except ImportError:
             skipped += 1
             print("SKIP png export (PIL not installed); PPM kept")
@@ -203,6 +224,55 @@ def main():
               serial.strip()[-200:])
         check(f"negative {name}: no boot-ok",
               "TUSHI-NEXT-BOOT-OK" not in serial)
+
+    # PMM accounting must scale with VM RAM.
+    free_by_mem = {}
+    for mem in (128, 512):
+        serial = run_qemu(esp, os.path.join(BUILD, f"serial-{mem}m.log"),
+                          wait_marker="TUSHI-NEXT-M2-OK", mem_mib=mem)
+        mf = re.search(r"PMM_FREE_PAGES=(\d+)", serial)
+        free_mib = int(mf.group(1)) * 4096 // (1024 * 1024) if mf else -1
+        free_by_mem[mem] = free_mib
+        check(f"boot {mem} MiB: M2-OK + free RAM plausible",
+              "TUSHI-NEXT-M2-OK" in serial and "TUSHI-NEXT-PANIC" not in serial
+              and mem // 3 <= free_mib <= mem,
+              f"free_mib={free_mib}")
+    check("pmm free scales with RAM", free_by_mem[512] > free_by_mem[128] + 200,
+          str(free_by_mem))
+
+    # Induced faults: each must dump + panic controllably, never BOOT-OK.
+    fault_expect = [
+        # name, cr2 hex or None, error-bit predicate description
+        ("pf-unmapped", "0x400000000000", lambda e: e & 1 == 0),
+        ("pf-ro", None, lambda e: e & 0b11 == 0b11),          # present+write
+        ("pf-nx", None, lambda e: e & 0b10001 == 0b10001),    # present+ifetch
+        ("div0", None, None),
+        ("pf-guard", "0xffffb00000000000", lambda e: e & 1 == 0),
+    ]
+    for name, want_cr2, err_pred in fault_expect:
+        img = os.path.join(BUILD, f"esp-fault-{name}.img")
+        subprocess.run([os.path.join(ROOT, "scripts", "make-esp.sh"), img,
+                        efi, os.path.join(BUILD, f"kernel-fault-{name}.elf")],
+                       check=True, capture_output=True)
+        serial = run_qemu(img, os.path.join(BUILD, f"serial-fault-{name}.log"),
+                          wait_marker="TUSHI-NEXT-PANIC", timeout=25)
+        check(f"fault {name}: armed + controlled panic",
+              "FAULT-ARMED" in serial
+              and serial.count("TUSHI-NEXT-PANIC") == 1
+              and "TUSHI-NEXT-BOOT-OK" not in serial
+              and "TUSHI-NEXT-M2-OK" not in serial,
+              serial.strip()[-300:])
+        if name == "div0":
+            check("fault div0: #DE dump", "#DE divide error" in serial,
+                  serial.strip()[-300:])
+        else:
+            mc = re.search(r"FAULT-CR2=(0x[0-9a-f]+)", serial)
+            me = re.search(r"FAULT-ERR=(0x[0-9a-f]+)", serial)
+            check(f"fault {name}: CR2/error bits",
+                  bool(mc and me)
+                  and (want_cr2 is None or mc.group(1) == want_cr2)
+                  and err_pred(int(me.group(1), 16)),
+                  f"cr2={mc.group(1) if mc else '?'} err={me.group(1) if me else '?'}")
 
     print(f"BOOT-TESTS PASS={passed} FAIL={failed} SKIP={skipped}")
     return 1 if failed else 0
