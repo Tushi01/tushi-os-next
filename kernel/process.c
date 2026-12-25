@@ -2644,3 +2644,105 @@ int process_rw_current(uint64_t va, void *buf, uint64_t len, int write)
     }
     return 0;
 }
+
+/* ---------------- M12: madvise / mremap ---------------- */
+
+int process_madvise(uint64_t addr, uint64_t len, uint64_t advice)
+{
+    task_t *t = task_current();
+    if (!t->is_user)
+        return -TUSHI_EPERM;
+    if (advice == 0 || advice == 1 || advice == 2 || advice == 3)
+        return 0; /* NORMAL/RANDOM/SEQUENTIAL/WILLNEED: advisory */
+    if (advice != 4) /* MADV_DONTNEED */
+        return -TUSHI_EINVAL;
+    if (len == 0 || (addr & (PAGE - 1)) != 0)
+        return -TUSHI_EINVAL;
+    if (addr < MMAP_BASE || addr >= MMAP_LIMIT ||
+        len > MMAP_LIMIT - addr)
+        return -TUSHI_EINVAL; /* arena only, declared */
+    process_t *p = t->proc;
+    for (int i = 0; i < PROCESS_MAX_SHM; i++) {
+        if (!p->shm_maps[i].va)
+            continue;
+        uint64_t s0 = p->shm_maps[i].va;
+        uint64_t s1 = s0 + p->shm_maps[i].pages * PAGE;
+        if (addr < s1 && s0 < addr + len)
+            return -TUSHI_EINVAL;
+    }
+    vmm_t v;
+    proc_vmm(p, &v);
+    uint64_t end = align_up(addr + len, PAGE);
+    /* Validate first, then zero: DONTNEED on a private anonymous
+     * range reads back as zeros. File-backed private copies in
+     * the arena are also zeroed (declared: they are copies, the
+     * file is untouched; Linux would re-read the file). */
+    for (uint64_t a = addr; a < end; a += PAGE) {
+        uint64_t pte = 0;
+        if (vmm_walk_leaf(&v, a, &pte) != 0 || !(pte & VMM_USER))
+            return -TUSHI_ENOMEM;
+    }
+    for (uint64_t a = addr; a < end; a += PAGE) {
+        uint64_t pte = 0;
+        if (vmm_walk_leaf(&v, a, &pte) == 0 && (pte & VMM_PRESENT))
+            memset(phys_ptr(pte & VMM_ADDR_MASK), 0, (size_t)PAGE);
+    }
+    return 0;
+}
+
+int64_t process_mremap(uint64_t addr, uint64_t old_len,
+                       uint64_t new_len, uint64_t flags)
+{
+    task_t *t = task_current();
+    if (!t->is_user)
+        return -TUSHI_EPERM;
+    if (flags & ~1ULL) /* only MREMAP_MAYMOVE */
+        return -TUSHI_EINVAL;
+    if ((addr & (PAGE - 1)) != 0 || old_len == 0 || new_len == 0)
+        return -TUSHI_EINVAL;
+    if (addr < MMAP_BASE || addr >= MMAP_LIMIT ||
+        old_len > MMAP_LIMIT - addr)
+        return -TUSHI_EINVAL; /* arena only, declared */
+    uint64_t old_span = align_up(old_len, PAGE);
+    uint64_t new_span = align_up(new_len, PAGE);
+    if (new_span == old_span)
+        return (int64_t)addr;
+    if (new_span < old_span) {
+        int rc = process_munmap(addr + new_span,
+                                old_span - new_span);
+        return rc == 0 ? (int64_t)addr : rc;
+    }
+    if (!(flags & 1))
+        return -TUSHI_ENOMEM; /* grow without MAYMOVE */
+    /* Derive prot from the first page. */
+    process_t *p = t->proc;
+    vmm_t v;
+    proc_vmm(p, &v);
+    uint64_t pte = 0;
+    if (vmm_walk_leaf(&v, addr, &pte) != 0 || !(pte & VMM_USER))
+        return -TUSHI_EFAULT;
+    uint64_t prot = TUSHI_PROT_READ;
+    if (pte & VMM_WRITE)
+        prot |= TUSHI_PROT_WRITE;
+    if (!(pte & VMM_NX))
+        prot = TUSHI_PROT_READ | TUSHI_PROT_EXEC;
+    int64_t nva = process_mmap(new_span, prot);
+    if (nva < 0)
+        return nva;
+    static uint8_t bounce[4096];
+    uint64_t done = 0;
+    while (done < old_len) {
+        uint64_t chunk = old_len - done;
+        if (chunk > sizeof(bounce))
+            chunk = sizeof(bounce);
+        if (proc_read_bytes(p, addr + done, bounce, chunk) != 0 ||
+            proc_write_bytes(p, (uint64_t)nva + done, bounce,
+                             chunk) != 0) {
+            process_munmap((uint64_t)nva, new_span);
+            return -TUSHI_EFAULT;
+        }
+        done += chunk;
+    }
+    process_munmap(addr, old_span);
+    return nva;
+}

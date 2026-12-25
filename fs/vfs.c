@@ -1358,7 +1358,8 @@ int64_t vfs_fsync(task_t *t, int fd)
  * through its new name only if the caller reopens it (declared:
  * dirfd follows the path captured at open, identity-checked on
  * use through the resolved path's ancestors). */
-int vfs_fd_path(task_t *t, int fd, char *out, int cap)
+static int fd_path_common(task_t *t, int fd, char *out, int cap,
+                          int want_dir)
 {
     mutex_lock(&g_fs_mutex);
     open_file_t *of = fd_lookup(t, fd);
@@ -1366,7 +1367,7 @@ int vfs_fd_path(task_t *t, int fd, char *out, int cap)
         mutex_unlock(&g_fs_mutex);
         return -TUSHI_EBADF;
     }
-    if (!of->is_dir) {
+    if (want_dir && !of->is_dir) {
         mutex_unlock(&g_fs_mutex);
         return -TUSHI_ENOTDIR;
     }
@@ -1415,4 +1416,61 @@ int64_t vfs_pwrite_kernel(task_t *t, int fd, const void *buf,
     if (rc != 0 && wrote == 0)
         return map_err(rc);
     return (int64_t)wrote;
+}
+
+int64_t vfs_chmod_path(task_t *t, const char *path, uint32_t perms)
+{
+    if (!g_mounted)
+        return -TUSHI_ENOENT;
+    if (g_read_only)
+        return -TUSHI_EROFS;
+    mutex_lock(&g_fs_mutex);
+    int rc = ancestors_ok(t, path);
+    tushifs_stat_t st;
+    if (rc == 0) {
+        int trc = tushifs_stat(&g_fs, path, &st);
+        rc = trc == 0 ? 0 : map_err(trc);
+    }
+    if (rc == 0 && t->uid != 0 && (uint32_t)t->uid != st.owner_uid)
+        rc = -TUSHI_EPERM;
+    if (rc == 0) {
+        int trc = tushifs_chmod(&g_fs, path, (uint16_t)(perms & 0777u));
+        rc = trc == 0 ? 0 : map_err(trc);
+    }
+    mutex_unlock(&g_fs_mutex);
+    return rc;
+}
+
+int64_t vfs_chown_path(task_t *t, const char *path, int uid, int gid)
+{
+    if (!g_mounted)
+        return -TUSHI_ENOENT;
+    if (g_read_only)
+        return -TUSHI_EROFS;
+    if (t->uid != 0)
+        return -TUSHI_EPERM; /* no chown privilege for users */
+    mutex_lock(&g_fs_mutex);
+    int rc = ancestors_ok(t, path);
+    tushifs_stat_t st;
+    if (rc == 0) {
+        int trc = tushifs_stat(&g_fs, path, &st);
+        rc = trc == 0 ? 0 : map_err(trc);
+    }
+    if (rc == 0) {
+        int trc = tushifs_chown(&g_fs, path,
+                                uid < 0 ? st.owner_uid : (uint32_t)uid,
+                                gid < 0 ? st.owner_gid : (uint32_t)gid);
+        rc = trc == 0 ? 0 : map_err(trc);
+    }
+    mutex_unlock(&g_fs_mutex);
+    return rc;
+}
+
+int vfs_fd_path(task_t *t, int fd, char *out, int cap)
+{
+    return fd_path_common(t, fd, out, cap, 1);
+}
+int vfs_fd_path_any(task_t *t, int fd, char *out, int cap)
+{
+    return fd_path_common(t, fd, out, cap, 0);
 }

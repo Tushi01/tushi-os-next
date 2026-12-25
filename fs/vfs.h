@@ -86,8 +86,11 @@ int64_t vfs_truncate_path(task_t *t, const char *path, uint64_t len);
 int64_t vfs_ftruncate(task_t *t, int fd, uint64_t len);
 int64_t vfs_fsync(task_t *t, int fd);
 int vfs_fd_path(task_t *t, int fd, char *out, int cap);
+int vfs_fd_path_any(task_t *t, int fd, char *out, int cap);
 int64_t vfs_pwrite_kernel(task_t *t, int fd, const void *buf,
                           uint64_t len, uint64_t offset);
+int64_t vfs_chmod_path(task_t *t, const char *path, uint32_t perms);
+int64_t vfs_chown_path(task_t *t, const char *path, int uid, int gid);
 struct tushifs;
 struct tushifs *vfs_root_fs(void);
 void vfs_lock(void);

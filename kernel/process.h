@@ -180,6 +180,14 @@ int64_t process_mmap_file(int fd, uint64_t offset, uint64_t len,
 /* Read/write bytes in the current process address space through
  * page-table walks (validates USER pages; write needs WRITE).
  * Used for clear_tid, TLS setup and module registry parsing. */
+/* Linux madvise (M12): DONTNEED zeroes anonymous arena pages
+ * for real; NORMAL/RANDOM/SEQUENTIAL/WILLNEED are advisory
+ * no-ops; anything else EINVAL. */
+int process_madvise(uint64_t addr, uint64_t len, uint64_t advice);
+/* Linux mremap (M12) for mmap-arena ranges: shrink in place,
+ * grow by move+copy (MREMAP_MAYMOVE required to grow). */
+int64_t process_mremap(uint64_t addr, uint64_t old_len,
+                       uint64_t new_len, uint64_t flags);
 int process_rw_current(uint64_t va, void *buf, uint64_t len, int write);
 /* Windows module registry runtime (LoadLibrary & friends):
  * implemented in process.c next to the PE loader. All return
