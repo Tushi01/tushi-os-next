@@ -190,6 +190,7 @@ int m6_selftest(int level)
             {"/bin/musl-dyn-lib", 42},
             {"/bin/musl-dlopen", 43},
             {"/bin/musl-dyn-tls", 44},
+            {"/bin/musl-static-pie", 45},
         };
         for (unsigned i = 0;
              i < sizeof(musl_dyn) / sizeof(musl_dyn[0]); i++) {
@@ -213,6 +214,8 @@ int m6_selftest(int level)
             {"/bin/musl-badinterp-malformed", -TUSHI_ENOEXEC},
             {"/bin/musl-badinterp-nonexec", -TUSHI_EACCES},
             {"/bin/musl-badinterp-relative", -TUSHI_ENOEXEC},
+            {"/bin/musl-badinterp-etexec", -TUSHI_ENOEXEC},
+            {"/bin/musl-badinterp-selfinterp", -TUSHI_ENOEXEC},
         };
         for (unsigned i = 0;
              i < sizeof(badinterp) / sizeof(badinterp[0]); i++) {

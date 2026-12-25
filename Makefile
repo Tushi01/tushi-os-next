@@ -320,9 +320,11 @@ MUSL_SRC  := tests/compat/linux/musl
 MUSL_CFLAGS := -O2 -Wall -Wextra -Werror
 MUSL_STATIC := musl-hello musl-fileio musl-stress \
     musl-time-signal musl-proc musl-pthread musl-syscall
-MUSL_DYN := musl-dyn-hello musl-dyn-lib musl-dlopen musl-dyn-tls
+MUSL_DYN := musl-dyn-hello musl-dyn-lib musl-dlopen musl-dyn-tls \
+    musl-static-pie
 MUSL_BADINTERP := musl-badinterp-foreign musl-badinterp-malformed \
-    musl-badinterp-nonexec musl-badinterp-relative
+    musl-badinterp-nonexec musl-badinterp-relative \
+    musl-badinterp-etexec musl-badinterp-selfinterp
 MUSL_APPS := $(addprefix $(BUILD)/compat/,$(MUSL_STATIC) \
     $(MUSL_DYN) $(MUSL_BADINTERP))
 
@@ -394,6 +396,13 @@ $(eval $(call MUSL_BADINTERP_RULE,musl-badinterp-foreign,/lib/ld-linux-x86-64.so
 $(eval $(call MUSL_BADINTERP_RULE,musl-badinterp-malformed,/bin/bad-elf))
 $(eval $(call MUSL_BADINTERP_RULE,musl-badinterp-nonexec,/etc/motd))
 $(eval $(call MUSL_BADINTERP_RULE,musl-badinterp-relative,lib/ld.so))
+$(eval $(call MUSL_BADINTERP_RULE,musl-badinterp-etexec,/bin/musl-hello))
+$(eval $(call MUSL_BADINTERP_RULE,musl-badinterp-selfinterp,/bin/musl-dyn-hello))
+$(BUILD)/compat/musl-static-pie: $(MUSL_SRC)/musl_static_pie.c \
+    $(MUSL_SRC)/musl_common.h | musl-toolchain-check $(BUILD)
+	mkdir -p $(dir $@)
+	$(MUSL_CC) $(MUSL_CFLAGS) -static-pie -o $@ \
+	    $(MUSL_SRC)/musl_static_pie.c
 # Real ld-musl + libc.so from the toolchain (same bytes: the
 # interpreter IS libc; DT_NEEDED of dynamic apps is libc.so).
 $(BUILD)/compat/ld-musl-x86_64.so.1: | musl-toolchain-check $(BUILD)
@@ -552,6 +561,9 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(BUILD)/compat/musl-badinterp-malformed:/bin/musl-badinterp-malformed \
     $(BUILD)/compat/musl-badinterp-nonexec:/bin/musl-badinterp-nonexec \
     $(BUILD)/compat/musl-badinterp-relative:/bin/musl-badinterp-relative \
+    $(BUILD)/compat/musl-badinterp-etexec:/bin/musl-badinterp-etexec \
+    $(BUILD)/compat/musl-badinterp-selfinterp:/bin/musl-badinterp-selfinterp \
+    $(BUILD)/compat/musl-static-pie:/bin/musl-static-pie \
     $(BUILD)/compat/ld-musl-x86_64.so.1:/lib/ld-musl-x86_64.so.1 \
     $(BUILD)/compat/libc.so:/lib/libc.so \
     $(BUILD)/compat/libmusltest.so:/lib/libmusltest.so \

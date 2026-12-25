@@ -1689,8 +1689,10 @@ static int load_program_image(process_t *p, const char *path,
             goto out_fail;
         }
         if (info.has_dynamic && !info.has_tushi_note &&
-            !info.has_interp) {
-            /* Static-PIE: no interpreter to apply relocations. */
+            !info.has_interp && info.type != 3) {
+            /* ET_EXEC with PT_DYNAMIC but no interpreter cannot
+             * self-relocate. ET_DYN static-PIE (musl -static-pie)
+             * self-relocates from AT_PHDR and runs (M13). */
             klog(LOG_WARN, "exec",
                  "ELF %s needs dynamic relocations, unsupported",
                  path);
@@ -2875,8 +2877,10 @@ int64_t process_mmap_linux(uint64_t addr, uint64_t len, uint64_t prot,
         if (st.is_dir)
             return -TUSHI_EISDIR;
     }
-    if (!fixed && !noreplace) {
-        /* Hint ignored (declared): bump-allocate in the arena. */
+    if (!fixed && (!noreplace || addr == 0)) {
+        /* Hint ignored (declared): bump-allocate in the arena.
+         * MAP_FIXED_NOREPLACE with addr NULL is a plain mmap
+         * on Linux. */
         int64_t va = fd >= 0 ? process_mmap_file(fd, offset, len,
                                                  prot)
                              : process_mmap(len, prot);
