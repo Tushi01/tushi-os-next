@@ -288,8 +288,8 @@ int ps2_init(uint32_t fb_w, uint32_t fb_h)
 
     irq_register(1, ps2_irq);
     irq_register(12, ps2_irq);
-    pic_unmask(1);
-    pic_unmask(12);
+    irq_unmask(1);
+    irq_unmask(12);
     if (flags & (1ULL << 9))
         hal_sti();
     klog(LOG_INFO, "ps2", "keyboard=%s mouse=%s at %ux%u",

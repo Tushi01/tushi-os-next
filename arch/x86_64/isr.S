@@ -86,6 +86,29 @@ isr\n:
     ISR_NOERR 46
     ISR_NOERR 47
 
+    /* Local APIC vectors: 48-63 reserved (present gates, ignored),
+     * 64 timer, 65 IPI ping, 66 TLB shootdown, 255 spurious. */
+    ISR_NOERR 48
+    ISR_NOERR 49
+    ISR_NOERR 50
+    ISR_NOERR 51
+    ISR_NOERR 52
+    ISR_NOERR 53
+    ISR_NOERR 54
+    ISR_NOERR 55
+    ISR_NOERR 56
+    ISR_NOERR 57
+    ISR_NOERR 58
+    ISR_NOERR 59
+    ISR_NOERR 60
+    ISR_NOERR 61
+    ISR_NOERR 62
+    ISR_NOERR 63
+    ISR_NOERR 64
+    ISR_NOERR 65
+    ISR_NOERR 66
+    ISR_NOERR 255
+
     .type isr_common, @function
 isr_common:
     /* Save registers in reverse regs_t order so r15 ends up at the

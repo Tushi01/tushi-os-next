@@ -47,10 +47,28 @@ typedef void (*irq_handler_t)(regs_t *r);
 void idt_encode_gate(idt_gate *g, uint64_t handler, uint16_t selector,
                      uint8_t ist, uint8_t type_attr);
 
-/* Build the 256-entry IDT (vectors 0-47 wired to the isr.S stubs,
- * the rest not present) and lidt. Does not sti and does not touch
- * the PIC: the caller orders gdt_init/pic_remap/idt_init/sti. */
+/* Build the 256-entry IDT (vectors 0-66 and 255 wired to the
+ * isr.S stubs, the rest not present) and lidt. Does not sti and
+ * does not touch the PIC: the caller orders the rest. */
 void idt_init(void);
+
+/* lidt the already-built IDT (AP bring-up: same gates, own CPU). */
+void idt_load(void);
+
+/* Register a handler for a vector >= 48 (LAPIC timer, IPIs).
+ * EOI is sent by the dispatcher (except spurious 255). */
+void vector_register(uint8_t vector, irq_handler_t fn);
+
+/* Open/close a legacy IRQ line in whichever mode is active
+ * (PIC mask bit, or I/O APIC redirection entry). Drivers use
+ * these, never pic_mask/pic_unmask directly. IRQ0 is the PIT:
+ * in APIC mode its entry deliberately stays masked (the tick is
+ * the LAPIC timer). */
+void irq_unmask(uint8_t irq);
+void irq_mask(uint8_t irq);
+
+/* EOI for the timer IRQ from inside sched_tick, either mode. */
+void irq_eoi_tick(void);
 
 /* Register a handler for PIC IRQ `irq` (0-15), replacing any previous
  * one. Passing NULL unregisters. The handler runs with IF=0; EOI is

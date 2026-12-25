@@ -6,7 +6,8 @@ SKIP non conta mai come PASS.
 
 ## M0 — Fondazione — IMPLEMENTATO
 Struttura repo, coding standard, build clang/lld con un
-comando, script QEMU, CI (build + host test; boot QEMU in CI NOT TESTED),
+comando, script QEMU, CI (M11 fase 2: build + host + boot QEMU +
+release in job paralleli, run reale in attesa di push),
 documentazione e ADR-001..005.
 
 ## M1 — Primo boot — IMPLEMENTATO + TESTATO (prove in TESTING.md)
@@ -129,7 +130,47 @@ Marker: INSTALL-OK UPDATE-OK UPDATE-REJECTED ROLLBACK-OK RECOVERY-OK
 INSTALLED-USER-OK. Screenshot docs/m10-desktop.png.
 ISO ibrida: NON prodotta (formato dichiarato = immagine GPT raw).
 
-## Oltre M10 (non fatto, dichiarato)
-Hardware reale con Tushi (boot su ASUS/Acer, HCL vera), compatibilita'
-app terze Linux/Windows oltre le app nominate, SMP/APIC, NVMe/xHCI/HDA,
-journaling TushiFS, firma update asimmetrica, Secure Boot.
+## M11 — Stabilizzazione e sicurezza
+Fase 1 audit (docs/M11-AUDIT.md), fase 2 CI completa. Fase 3
+sicurezza IMPLEMENTATA + TESTATA (QEMU): multiuser uid/gid 1000 +
+capability, root solo serviced dichiarato, FB claim per capability
+non per nome (ADR-010); self-test M3-M6/M9 solo dietro gate
+live/test, installer senza fixture ostili; update v2 firmato
+Ed25519 nostro (RFC 8032) con HMAC v1 rifiutato, firma detached
+kernel verificata dal bootloader, trial boot con contatore
+persistito, conferma a desktop su e rollback automatico dopo 3
+tentativi (ADR-011); Secure Boot provato in OVMF con chiavi TEST
+snakeoil (firmato boota, non firmato rifiutato). Chiave update e
+Secure Boot di produzione: provisioning documentato in
+SECURITY.md, NON fatto. Login/password, SMAP/SMEP, KASLR/ASLR:
+non fatti, dichiarati.
+
+Fase 4 hardware + parte fase 6 IMPLEMENTATE + TESTATE (QEMU):
+APIC LAPIC+IOAPIC da MADT con timer calibrato e fallback PIC+PIT
+dichiarato (\NOAPIC), SMP con AP via INIT/SIPI (timer per-CPU, IPI
+ping, work-queue, TLB shootdown; scheduler/processi ancora solo
+BSP, dichiarato — ADR-012), GOP multi-risoluzione 1024x768 /
+1280x800 / 1920x1080 via \video.cfg con input scalato, report
+hardware (hwinfo/HWREPORT-OK), NVMe polling completo (admin+IO
+queue, TushiFS, persistenza due-boot), desktop che sopravvive a
+un client che crasha (test permanente). Piano primo boot reale:
+docs/REAL-HARDWARE-PLAN.md. Hardware reale NOT TESTED.
+
+Fase 5 compat + chiusura fase 6 IMPLEMENTATE + TESTATE (QEMU,
+ADR-013): Linux pipe/segnali/fork eager/clone thread+futex/
+getdents64/mprotect reali e dynamic ELF con ld-tushi nostro
+(linux-posix 67 check, linux-dynamic; musl/glibc NOT TESTED,
+socket Linux ed execve ENOSYS dichiarati); Windows registry DLL
+ricorsivo con DllMain/TLS directory+callback/LoadLibrary refcount,
+CreateThread, user32 nostra con finestra vera nel compositor
+(win-posix, win-gui; SEH non implementato dichiarato). SDK grafica
+documentata in docs/SDK.md con esempi veri, performance compositor
+dichiarata da misura QEMU/TCG, desktop reliability riverificata
+(crash client + BYE pulito). Matrici solo app nominate:
+docs/COMPAT-LINUX.md, docs/COMPAT-WINDOWS.md.
+
+## Oltre M11 (non fatto, dichiarato)
+Hardware reale con Tushi (boot su ASUS/Acer, HCL vera),
+compatibilita' app terze Linux/Windows oltre le app nominate,
+scheduler multi-core (runqueue per-CPU), xHCI/HDA, journaling
+TushiFS, provisioning chiavi di produzione, login.

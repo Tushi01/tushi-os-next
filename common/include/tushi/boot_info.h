@@ -11,6 +11,18 @@
 #define TUSHI_BOOT_MAGIC 0x54555348494e5854ULL /* "TUSHINXT" */
 #define TUSHI_BOOT_VERSION 1u
 
+/* boot_flags bits (M11): self-test gate + A/B trial state. */
+#define TUSHI_BOOT_FLAG_SELFTEST (1u << 0) /* \SELFTEST on ESP or
+                                              /etc/selftest on root:
+                                              live/test image only */
+#define TUSHI_BOOT_FLAG_SLOT_B   (1u << 1) /* booted slot B */
+#define TUSHI_BOOT_FLAG_TRIAL    (1u << 2) /* unconfirmed trial boot */
+#define TUSHI_BOOT_FLAG_NOAPIC   (1u << 3) /* \NOAPIC on ESP: force
+                                              PIC+PIT fallback (test
+                                              and real-hw recovery) */
+#define TUSHI_BOOT_FLAG_TRIES_SHIFT 8      /* trial attempt count */
+#define TUSHI_BOOT_FLAG_TRIES_MASK  (0xffu << 8)
+
 /* UEFI GOP pixel formats we understand. */
 #define TUSHI_PIXEL_RGBX 0u /* bytes in memory: R,G,B,reserved */
 #define TUSHI_PIXEL_BGRX 1u /* bytes in memory: B,G,R,reserved */
@@ -35,7 +47,8 @@ typedef struct {
     uint64_t memmap_size;    /* bytes */
     uint64_t memmap_desc_size;
     uint32_t memmap_desc_version;
-    uint32_t reserved0;
+    uint32_t boot_flags; /* TUSHI_BOOT_FLAG_* (was reserved0; old
+                            bootloaders write 0, old kernels ignore) */
 
     uint64_t acpi_rsdp;      /* physical address, 0 if not found */
 

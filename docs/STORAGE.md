@@ -18,8 +18,9 @@ DMA 4 KiB (chunk max 8 settori) così i buffer chiamante non devono
 essere contigui fisicamente. Feature negoziate: solo FLUSH e RO.
 Memoria DMA da `pmm_alloc_contiguous`.
 
-Limiti: niente IRQ (polling), throughput basso v1, niente AHCI/NVMe
-ancora (M9), hardware reale NOT TESTED.
+Limiti: niente IRQ (polling), throughput basso v1, hardware reale
+NOT TESTED. AHCI SATA aggiunto in M9 (polling DMA, registry VFS;
+root-from-AHCI NOT TESTED), NVMe pianificato.
 
 ## TushiFS v1
 
@@ -43,8 +44,10 @@ su cache writeback un power-loss può persistere i passi in
 qualsiasi ordine e la durabilità vale solo per operazioni
 completate. Niente journaling in v1: un crash può perdere
 l'ultima operazione e leakare blocchi; il fsck-lite al mount
-rifiuta i casi inconsistenti rilevabili. Permessi memorizzati,
-non enforced: nessun isolamento file tra processi in M4. Niente
+rifiuta i casi inconsistenti rilevabili. Permessi enforced
+(owner/group/other, owner_uid+owner_gid nell'inode) con sessione
+uid/gid 1000 e root solo servizi dichiarati (ADR-010, audit F1
+chiuso). Niente
 link, timestamp, rename. Il format non azzera i blocchi dati.
 
 Auto-format: solo su disco interamente zero (scan completo al

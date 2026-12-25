@@ -153,64 +153,31 @@ static void test_hmac(void)
         "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"));
 }
 
-/* ---- update package format (vector produced by tools/update_pkg.py:
- * key = bytes 0..31, payload "TUSHI-UPDATE-TEST-PAYLOAD", version 7,
- * target /KERNEL.ELF) ---- */
+/* ---- update package: legacy v1 HMAC vector (produced by the old
+ * tools/update_pkg.py) must now be REFUSED (M11 F2); v2 Ed25519
+ * verification is covered by tests/host/test_security.c ---- */
 
 static void test_update_pkg(void)
 {
-    static const uint8_t header[UPDATE_PKG_HEADER_LEN] = {
+    static const uint8_t header[128] = {
         0x54, 0x55, 0x50, 0x44, 0x80, 0x00, 0x00, 0x00,
         0x01, 0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x00,
-        0x19, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0xdf, 0x67, 0xff, 0x25, 0xf5, 0x9f, 0xa2, 0xcc,
-        0xe7, 0xaa, 0x4e, 0xbd, 0xb3, 0x31, 0x3f, 0xda,
-        0x09, 0xe9, 0x69, 0x40, 0x3c, 0x37, 0x2e, 0x7d,
-        0x87, 0xfe, 0xf6, 0xe6, 0x24, 0x2c, 0x75, 0x62,
-        0xc7, 0x9d, 0xb1, 0xa1, 0xa9, 0xc7, 0x47, 0x2c,
-        0x20, 0xba, 0x35, 0x13, 0x97, 0xd2, 0xae, 0x1a,
-        0x8a, 0xcb, 0x49, 0xb5, 0x1f, 0x2f, 0x65, 0x81,
-        0xf5, 0xe9, 0xb3, 0x6f, 0x62, 0x0e, 0x92, 0xe5,
-        0x2f, 0x4b, 0x45, 0x52, 0x4e, 0x45, 0x4c, 0x2e,
-        0x45, 0x4c, 0x46, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+        0x19, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
     };
-    static const char payload[] = "TUSHI-UPDATE-TEST-PAYLOAD";
-    uint8_t pkg[UPDATE_PKG_HEADER_LEN + 25];
-    uint8_t key[32];
+    uint8_t pkg[128 + 25];
     update_pkg_header_t hdr;
-    int i;
-
-    for (i = 0; i < 32; i++)
-        key[i] = (uint8_t)i;
+    memset(pkg, 0, sizeof(pkg));
     memcpy(pkg, header, sizeof(header));
-    memcpy(pkg + UPDATE_PKG_HEADER_LEN, payload, 25);
-
-    CHECK("update pkg parse python vector",
-          update_pkg_parse(pkg, sizeof(pkg), &hdr) == UPDATE_PKG_OK &&
-          hdr.format_version == 1 && hdr.package_version == 7 &&
-          hdr.payload_len == 25 && strcmp(hdr.target, "/KERNEL.ELF") == 0);
-    CHECK("update pkg verify python vector",
-          update_pkg_verify(pkg, sizeof(pkg), key, sizeof(key), &hdr) ==
-              UPDATE_PKG_OK);
-    pkg[UPDATE_PKG_HEADER_LEN] ^= 0xFF;
-    CHECK("update pkg tampered payload rejected",
-          update_pkg_verify(pkg, sizeof(pkg), key, sizeof(key), NULL) ==
-              UPDATE_PKG_ERR_DIGEST);
-    pkg[UPDATE_PKG_HEADER_LEN] ^= 0xFF;
-    key[0] ^= 0xFF;
-    CHECK("update pkg wrong key rejected",
-          update_pkg_verify(pkg, sizeof(pkg), key, sizeof(key), NULL) ==
-              UPDATE_PKG_ERR_HMAC);
-    key[0] ^= 0xFF;
-    CHECK("update pkg trailing byte rejected",
-          update_pkg_verify(pkg, sizeof(pkg) - 1, key, sizeof(key), NULL) ==
-              UPDATE_PKG_ERR_SIZE);
+    memcpy(pkg + 128, "TUSHI-UPDATE-TEST-PAYLOAD", 25);
+    CHECK("legacy hmac pkg detected",
+          update_pkg_is_legacy(pkg, sizeof(pkg)));
+    CHECK("legacy hmac pkg refused",
+          update_pkg_parse(pkg, sizeof(pkg), &hdr) ==
+              UPDATE_PKG_ERR_LEGACY);
     pkg[0] = 'X';
     CHECK("update pkg bad magic rejected",
-          update_pkg_parse(pkg, sizeof(pkg), &hdr) == UPDATE_PKG_ERR_MAGIC);
+          update_pkg_parse(pkg, sizeof(pkg), &hdr) ==
+              UPDATE_PKG_ERR_MAGIC);
 }
 
 /* ---- FAT32 ---- */

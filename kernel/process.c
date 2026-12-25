@@ -17,6 +17,7 @@
 #include "elf64.h"
 #include "pe32.h"
 #include "tushi/syscall.h"
+#include "compat.h"
 
 #define PAGE 4096ULL
 #define USER_STACK_TOP 0x00007FFFFFFFE000ULL
@@ -33,9 +34,12 @@
 #define EXEC_SCRATCH_DLL (EXEC_SCRATCH + 0x800000ULL)
 #define EXEC_IMAGE_MAX (4ULL * 1024 * 1024)
 #define ELF_DYN_BIAS 0x10000000ULL
+#define ELF_INTERP_BIAS 0x30000000ULL
+#define SIG_RESTORER_VA 0x00007FFFE0000000ULL
 
 _Noreturn void enter_user(uint64_t rip, uint64_t rsp, uint64_t arg,
                           uint64_t arg2);
+_Noreturn void enter_user_frame(const user_frame_t *f);
 
 static process_t g_procs[TASK_MAX];
 static mutex_t g_exec_mutex; /* serializes scratch + loaders */
@@ -230,17 +234,21 @@ static int load_elf_image(process_t *p, const uint8_t *buf,
 #define AUXV_AT_GID 13
 #define AUXV_AT_EGID 14
 #define AUXV_AT_RANDOM 25
+#define AUXV_AT_BASE 7
+#define AUXV_AT_EXECFN 31
 
 static const char *const g_env[] = {
-    "PATH=/bin", "TERM=serial", "HOME=/", NULL
+    "PATH=/bin", "TERM=serial", "HOME=/home", "USER=tushi", NULL
 };
 
 /* Build argc/argv/envp/auxv on the user stack. Returns initial
  * RSP (16-aligned, argc at [rsp]) or 0 on error. */
 static uint64_t build_user_stack(process_t *p, int argc,
                                  const char *const *argv, int uid,
+                                 int gid,
                                  const elf64_info_t *elf, uint64_t bias,
-                                 uint64_t entry)
+                                 uint64_t entry, uint64_t interp_base,
+                                 const char *execfn)
 {
     static uint8_t buf[8192];
     uint64_t top = USER_STACK_TOP;
@@ -275,6 +283,15 @@ static uint64_t build_user_stack(process_t *p, int argc,
         memcpy(buf + off, g_env[i], (size_t)n);
         env_va[i] = top - (sizeof(buf) - off);
     }
+    uint64_t execfn_va = 0;
+    if (execfn) {
+        uint64_t n = kstrlen(execfn) + 1;
+        if (n > off)
+            return 0;
+        off -= n;
+        memcpy(buf + off, execfn, (size_t)n);
+        execfn_va = top - (sizeof(buf) - off);
+    }
     for (int i = argc - 1; i >= 0; i--) {
         uint64_t n = kstrlen(argv[i]) + 1;
         if (n > off)
@@ -285,7 +302,7 @@ static uint64_t build_user_stack(process_t *p, int argc,
     }
     /* Pointer block below the strings: argc, argv[], NULL, envp[],
      * NULL, auxv pairs, AT_NULL. Count qwords, align to 16. */
-    int aux_pairs = 10;
+    int aux_pairs = 13; /* incl. AT_NULL */
     int qwords = 1 + argc + 1 + envc + 1 + aux_pairs * 2;
     uint64_t block = (uint64_t)qwords * 8;
     uint64_t strings_va = top - (sizeof(buf) - off);
@@ -309,11 +326,13 @@ static uint64_t build_user_stack(process_t *p, int argc,
     q[qi++] = AUXV_AT_ENTRY;  q[qi++] = entry;
     q[qi++] = AUXV_AT_UID;    q[qi++] = (uint64_t)uid;
     q[qi++] = AUXV_AT_EUID;   q[qi++] = (uint64_t)uid;
-    q[qi++] = AUXV_AT_GID;    q[qi++] = (uint64_t)uid;
-    q[qi++] = AUXV_AT_EGID;   q[qi++] = (uint64_t)uid;
+    q[qi++] = AUXV_AT_GID;    q[qi++] = (uint64_t)gid;
+    q[qi++] = AUXV_AT_EGID;   q[qi++] = (uint64_t)gid;
     q[qi++] = AUXV_AT_RANDOM; q[qi++] = random_va;
+    q[qi++] = AUXV_AT_BASE;   q[qi++] = interp_base;
+    q[qi++] = AUXV_AT_EXECFN; q[qi++] = execfn_va;
     q[qi++] = AUXV_AT_NULL;   q[qi++] = 0;
-    /* aux_pairs recount: 10 pairs written above. */
+
     if (proc_write_bytes(p, sp, q, (uint64_t)qi * 8) != 0)
         return 0;
     if (proc_write_bytes(p, strings_va, buf + off,
@@ -507,40 +526,325 @@ static void scratch_free(uint64_t scratch_va, int nframes)
     }
 }
 
-struct import_ctx {
+/* ---- Windows module registry + DLL loader (M11 fase 5) ----
+ * Any DLL in /lib/<basename> can be statically imported or
+ * LoadLibrary'd at runtime; imports resolve recursively.
+ * DllMain and TLS callbacks run in ring 3 through a generated
+ * stub (static imports) or from kernel32's LoadLibrary wrapper
+ * (runtime). Refcounts gate unmapping; statically imported
+ * modules are never unmapped (declared). */
+
+#define WIN_STUB_VA (WIN_REGION + 0x40000ULL)
+#define WIN_TLS_BLOCK_BASE (WIN_REGION + 0x100000ULL)
+#define TEB_TLS_SLOTS_OFF 0x1480ULL
+#define TEB_TLS_BITMAP_OFF 0x1680ULL
+
+static win_module_t *win_module_find(process_t *p, const char *name)
+{
+    for (int i = 0; i < PROCESS_MAX_WIN_MODULES; i++)
+        if (p->win_modules[i].base &&
+            str_ieq(p->win_modules[i].name, name))
+            return &p->win_modules[i];
+    return NULL;
+}
+
+static win_module_t *win_module_by_base(process_t *p, uint64_t base)
+{
+    for (int i = 0; i < PROCESS_MAX_WIN_MODULES; i++)
+        if (p->win_modules[i].base == base && base != 0)
+            return &p->win_modules[i];
+    return NULL;
+}
+
+static int win_range_free(process_t *p, uint64_t base, uint64_t size)
+{
+    uint64_t end = base + size;
+    if (end < base || !tushi_user_range_ok(base, size))
+        return 0;
+    /* Fixed regions: TEB/PEB/heap/stub/TLS blocks, stack, mmap
+     * bump arena and the signal restorer page. */
+    static const uint64_t fixed[][2] = {
+        {WIN_REGION, WIN_TLS_BLOCK_BASE + 0x100000ULL},
+        {USER_STACK_TOP - USER_STACK_PAGES * PAGE, USER_STACK_TOP},
+        {MMAP_BASE, MMAP_LIMIT},
+        {SIG_RESTORER_VA, SIG_RESTORER_VA + PAGE},
+    };
+    for (unsigned i = 0; i < sizeof(fixed) / sizeof(fixed[0]); i++)
+        if (base < fixed[i][1] && fixed[i][0] < end)
+            return 0;
+    for (int i = 0; i < PROCESS_MAX_WIN_MODULES; i++) {
+        win_module_t *m = &p->win_modules[i];
+        if (!m->base)
+            continue;
+        if (base < m->base + m->size && m->base < end)
+            return 0;
+    }
+    return 1;
+}
+
+static uint64_t win_alloc_base(process_t *p, uint64_t preferred,
+                               uint64_t size)
+{
+    size = align_up(size, PAGE);
+    if (preferred && win_range_free(p, preferred, size))
+        return preferred;
+    for (int i = 0; i < 32; i++) {
+        uint64_t base = 0x1C0000000ULL + (uint64_t)i * 0x1000000ULL;
+        if (win_range_free(p, base, size))
+            return base;
+    }
+    return 0;
+}
+
+static win_module_t *win_module_register(process_t *p, const char *name,
+                                         uint64_t base, uint64_t size,
+                                         uint64_t entry)
+{
+    for (int i = 0; i < PROCESS_MAX_WIN_MODULES; i++) {
+        win_module_t *m = &p->win_modules[i];
+        if (m->base)
+            continue;
+        memset(m, 0, sizeof(*m));
+        int j = 0;
+        while (name[j] && j < 31) {
+            char c = name[j];
+            if (c >= 'A' && c <= 'Z')
+                c = (char)(c + 32);
+            m->name[j++] = c;
+        }
+        m->name[j] = '\0';
+        m->base = base;
+        m->size = align_up(size, PAGE);
+        m->entry = entry;
+        m->refcount = 1;
+        m->tls_index = -1;
+        return m;
+    }
+    return NULL;
+}
+
+static void win_unmap_range(process_t *p, uint64_t base, uint64_t size)
+{
+    vmm_t v;
+    proc_vmm(p, &v);
+    for (uint64_t a = base; a < base + size; a += PAGE) {
+        uint64_t old = 0;
+        if (vmm_unmap(&v, a, &old) == 0) {
+            hal_invlpg(a);
+            proc_untrack_free(p, old);
+        }
+    }
+}
+
+/* Read a bounded C string from a mapped module. 0 ok. */
+static int win_read_cstr(process_t *p, uint64_t va, char *out, int cap)
+{
+    for (int i = 0; i < cap - 1; i++) {
+        char c;
+        if (proc_read_bytes(p, va + (uint64_t)i, &c, 1) != 0)
+            return -1;
+        out[i] = c;
+        if (c == '\0')
+            return 0;
+    }
+    return -1;
+}
+
+/* Export lookup in a mapped module (static imports after load,
+ * GetProcAddress at runtime). name==NULL means by ordinal. */
+static int win_export_lookup_mapped(process_t *p, win_module_t *m,
+                                    const char *name, uint32_t ordinal,
+                                    uint64_t *va_out)
+{
+    uint32_t lfanew = 0;
+    if (proc_read_bytes(p, m->base + 0x3c, &lfanew, 4) != 0 ||
+        lfanew > m->size - 256)
+        return -TUSHI_ENOEXEC;
+    uint64_t opt = m->base + lfanew + 24;
+    uint16_t magic = 0;
+    if (proc_read_bytes(p, opt, &magic, 2) != 0 || magic != 0x20b)
+        return -TUSHI_ENOEXEC;
+    uint32_t dir[2];
+    if (proc_read_bytes(p, opt + 112, dir, 8) != 0 || dir[0] == 0 ||
+        dir[0] + 40 > m->size)
+        return -TUSHI_ENOENT;
+    uint32_t exp[10];
+    if (proc_read_bytes(p, m->base + dir[0], exp, sizeof(exp)) != 0)
+        return -TUSHI_ENOEXEC;
+    uint32_t ord_base = exp[4], nfunc = exp[5], nname = exp[6];
+    uint32_t addr_funcs = exp[7], addr_names = exp[8],
+             addr_ords = exp[9];
+    if (nfunc > 65536 || nname > 65536 ||
+        addr_funcs + nfunc * 4 > m->size ||
+        addr_names + nname * 4 > m->size ||
+        addr_ords + nname * 2 > m->size)
+        return -TUSHI_ENOEXEC;
+    uint32_t index;
+    if (name) {
+        int found = 0;
+        index = 0;
+        for (uint32_t i = 0; i < nname; i++) {
+            uint32_t name_rva = 0;
+            uint16_t ord = 0;
+            if (proc_read_bytes(p, m->base + addr_names + i * 4,
+                                &name_rva, 4) != 0 ||
+                name_rva >= m->size)
+                return -TUSHI_ENOEXEC;
+            char buf[128];
+            if (win_read_cstr(p, m->base + name_rva, buf,
+                              sizeof(buf)) != 0)
+                return -TUSHI_ENOEXEC;
+            if (kstrcmp(buf, name) == 0) {
+                if (proc_read_bytes(p, m->base + addr_ords + i * 2,
+                                    &ord, 2) != 0)
+                    return -TUSHI_ENOEXEC;
+                index = ord;
+                found = 1;
+                break;
+            }
+        }
+        if (!found)
+            return -TUSHI_ENOENT;
+    } else {
+        if (ordinal < ord_base || ordinal - ord_base >= nfunc)
+            return -TUSHI_ENOENT;
+        index = ordinal - ord_base;
+    }
+    if (index >= nfunc)
+        return -TUSHI_ENOEXEC;
+    uint32_t func_rva = 0;
+    if (proc_read_bytes(p, m->base + addr_funcs + index * 4,
+                        &func_rva, 4) != 0 || func_rva == 0 ||
+        func_rva >= m->size)
+        return -TUSHI_ENOEXEC;
+    /* Forwarder: RVA points back into the export directory. */
+    if (func_rva >= dir[0] && func_rva < dir[0] + dir[1])
+        return -TUSHI_ENOSYS;
+    *va_out = m->base + func_rva;
+    return 0;
+}
+
+/* Implicit TLS directory setup for one module: allocate an
+ * index, copy the template into a per-thread block, publish it
+ * in the TEB slot array and write the index variable. */
+static int win_setup_tls(process_t *p, win_module_t *m,
+                         const uint8_t *buf, uint64_t size,
+                         const pe32_info_t *info,
+                         const pe32_section_t *secs, uint64_t base,
+                         uint64_t teb_va)
+{
+    if (info->tls_rva == 0)
+        return 0;
+    uint32_t off = 0;
+    if (pe32_rva_to_offset(info, secs, info->tls_rva, 40, &off) != 0)
+        return -TUSHI_ENOEXEC;
+    uint64_t dir[5];
+    memcpy(dir, buf + off, sizeof(dir));
+    (void)size;
+    uint64_t start = dir[0], end = dir[1], index_addr = dir[2];
+    uint64_t callbacks = dir[3];
+    uint32_t zero_fill = (uint32_t)dir[4];
+    if (end < start || end - start > 65536 || zero_fill > 65536)
+        return -TUSHI_ENOEXEC;
+    /* Directory VAs are preferred-base based: rebase them. */
+    int64_t delta = (int64_t)(base - info->image_base);
+    start = (uint64_t)((int64_t)start + delta);
+    end = (uint64_t)((int64_t)end + delta);
+    index_addr = (uint64_t)((int64_t)index_addr + delta);
+    callbacks = callbacks ? (uint64_t)((int64_t)callbacks + delta) : 0;
+    if (start < base || end > base + m->size ||
+        index_addr < base || index_addr + 4 > base + m->size)
+        return -TUSHI_ENOEXEC;
+    if (callbacks && (callbacks < base || callbacks >= base + m->size))
+        return -TUSHI_ENOEXEC;
+    int index = p->win_tls_next;
+    if (index >= 64)
+        return -TUSHI_ENOMEM;
+    p->win_tls_next++;
+    uint64_t block_va = WIN_TLS_BLOCK_BASE + (uint64_t)index * 0x10000ULL;
+    uint64_t block_size = align_up((end - start) + zero_fill, PAGE);
+    if (block_size == 0)
+        block_size = PAGE;
+    vmm_t v;
+    proc_vmm(p, &v);
+    int rc = map_user_range(p, &v, block_va, block_size,
+                            VMM_PRESENT | VMM_USER | VMM_WRITE | VMM_NX);
+    if (rc != 0)
+        return rc;
+    if (end > start) {
+        static uint8_t tmp[4096];
+        uint64_t done = 0;
+        while (done < end - start) {
+            uint64_t chunk = end - start - done;
+            if (chunk > sizeof(tmp))
+                chunk = sizeof(tmp);
+            if (proc_read_bytes(p, start + done, tmp, chunk) != 0 ||
+                proc_write_bytes(p, block_va + done, tmp, chunk) != 0)
+                return -TUSHI_ENOEXEC;
+            done += chunk;
+        }
+    }
+    uint32_t idx32 = (uint32_t)index;
+    if (proc_write_bytes(p, index_addr, &idx32, 4) != 0)
+        return -TUSHI_ENOEXEC;
+    if (teb_va) {
+        proc_write_bytes(p, teb_va + TEB_TLS_SLOTS_OFF +
+                                (uint64_t)index * 8,
+                         &block_va, 8);
+        uint64_t bitmap = 0;
+        proc_read_bytes(p, teb_va + TEB_TLS_BITMAP_OFF, &bitmap, 8);
+        bitmap |= 1ULL << index;
+        proc_write_bytes(p, teb_va + TEB_TLS_BITMAP_OFF, &bitmap, 8);
+    }
+    m->tls_index = index;
+    m->tls_callbacks = callbacks;
+    m->tls_template_va = start;
+    m->tls_template_size = end - start;
+    m->tls_zero_fill = zero_fill;
+    klog(LOG_INFO, "exec", "TLS %s index=%u template=%u callbacks=%x",
+         m->name, (uint64_t)index, end - start, callbacks);
+    return 0;
+}
+
+struct import_resolve_ctx {
     process_t *p;
-    uint64_t app_base;
-    const uint8_t *dll_buf;
-    uint64_t dll_size;
-    const pe32_info_t *dll_info;
-    const pe32_section_t *dll_secs;
-    uint64_t dll_base;
+    const uint8_t *buf;
+    uint64_t size;
+    const pe32_info_t *info;
+    const pe32_section_t *secs;
+    uint64_t base;
+    int depth;
+    int err;
+};
+
+static int win_load_dll(process_t *p, const char *name, int static_import,
+                        int depth, uint64_t teb_va,
+                        win_module_t **out, int *newly_out);
+
+struct thunk_resolve_ctx {
+    process_t *p;
+    uint64_t importer_base;
+    win_module_t *dll;
     int err;
     int resolved;
 };
-static int thunk_cb(void *ctx_, uint32_t iat_rva, const char *name,
-                    uint16_t ordinal, int by_ordinal)
+static int thunk_resolve_cb(void *ctx_, uint32_t iat_rva,
+                            const char *name, uint16_t ordinal,
+                            int by_ordinal)
 {
-    struct import_ctx *c = ctx_;
-    if (c->resolved > 65536) {
-        c->err = -TUSHI_ENOEXEC;
-        return 1;
-    }
-    uint32_t func_rva = 0;
-    int rc = by_ordinal
-        ? pe32_export_lookup_ordinal(c->dll_buf, c->dll_size,
-                                     c->dll_info, c->dll_secs,
-                                     ordinal, &func_rva)
-        : pe32_export_lookup(c->dll_buf, c->dll_size, c->dll_info,
-                             c->dll_secs, name, &func_rva);
+    struct thunk_resolve_ctx *c = ctx_;
+    uint64_t target = 0;
+    int rc = win_export_lookup_mapped(c->p, c->dll,
+                                      by_ordinal ? NULL : name,
+                                      ordinal, &target);
     if (rc != 0) {
-        klog(LOG_WARN, "exec", "unresolved import %s",
-             by_ordinal ? "(ordinal)" : name);
+        klog(LOG_WARN, "exec", "unresolved import %s from %s",
+             by_ordinal ? "(ordinal)" : name, c->dll->name);
         c->err = -TUSHI_ENOEXEC;
         return 1;
     }
-    uint64_t target = c->dll_base + func_rva;
-    if (proc_write_bytes(c->p, c->app_base + iat_rva, &target, 8) != 0) {
+    if (proc_write_bytes(c->p, c->importer_base + iat_rva, &target,
+                         8) != 0) {
         c->err = -TUSHI_ENOEXEC;
         return 1;
     }
@@ -548,100 +852,151 @@ static int thunk_cb(void *ctx_, uint32_t iat_rva, const char *name,
     return 0;
 }
 
-struct dll_ctx {
-    process_t *p;
-    const uint8_t *buf;
-    uint64_t size;
-    const pe32_info_t *info;
-    const pe32_section_t *secs;
-    uint64_t app_base;
-    int err;
-    int dll_loaded;
-    uint64_t dll_base;
-    /* kernel32 image kept in scratch until imports are done */
-    uint8_t *dll_buf;
-    uint64_t dll_size;
-    pe32_info_t dll_info;
-    pe32_section_t dll_secs[PE32_MAX_SECTIONS];
-    int dll_nframes;
-};
 static int import_dll_cb(void *ctx_, const pe32_import_dll_t *dll)
 {
-    struct dll_ctx *c = ctx_;
-    if (!str_ieq(dll->dll_name, "kernel32.dll")) {
-        klog(LOG_WARN, "exec", "unsupported DLL %s", dll->dll_name);
-        c->err = -TUSHI_ENOEXEC;
-        return 1;
-    }
-    if (!c->dll_loaded) {
-        int rc = scratch_load("/lib/kernel32.dll", EXEC_SCRATCH_DLL,
-                              &c->dll_buf, &c->dll_size,
-                              &c->dll_nframes);
-        if (rc != 0) {
-            klog(LOG_WARN, "exec", "kernel32.dll load failed rc=%d",
-                 (int64_t)rc);
-            c->err = rc;
-            return 1;
-        }
-        if (pe32_parse(c->dll_buf, c->dll_size, &c->dll_info,
-                       c->dll_secs) != 0) {
+    struct import_resolve_ctx *c = ctx_;
+    /* Only a bare basename is accepted: /lib/<name> is the one
+     * DLL search path (declared). */
+    const char *name = dll->dll_name;
+    for (const char *s = name; *s; s++)
+        if (*s == '/' || *s == '\\' || *s == ':') {
+            klog(LOG_WARN, "exec", "DLL path refused %s", name);
             c->err = -TUSHI_ENOEXEC;
             return 1;
         }
-        if (c->dll_info.tls_rva != 0) {
-            c->err = -TUSHI_ENOEXEC; /* TLS callbacks not run */
-            return 1;
-        }
-        c->dll_base = c->dll_info.image_base;
-        /* Avoid overlapping app, TEB/PEB/heap region and stack. */
-        uint64_t lo = c->app_base, hi = lo + c->info->image_size;
-        if ((c->dll_base < hi &&
-             lo < c->dll_base + c->dll_info.image_size) ||
-            (c->dll_base < WIN_HEAP + WIN_HEAP_PAGES * PAGE &&
-             WIN_TEB < c->dll_base + c->dll_info.image_size) ||
-            (c->dll_base < USER_STACK_TOP &&
-             USER_STACK_TOP - USER_STACK_PAGES * PAGE <
-                 c->dll_base + c->dll_info.image_size))
-            c->dll_base = hi + 0x10000ULL - (hi & 0xffffULL);
-        rc = map_pe_image(c->p, c->dll_buf, c->dll_size, &c->dll_info,
-                          c->dll_secs, c->dll_base);
-        if (rc == 0)
-            rc = apply_pe_relocs(c->p, c->dll_buf, c->dll_size,
-                                 &c->dll_info, c->dll_secs, c->dll_base);
-        if (rc != 0) {
-            c->err = rc;
-            return 1;
-        }
-        c->dll_loaded = 1;
-        klog(LOG_INFO, "exec", "kernel32.dll mapped at %x",
-             c->dll_base);
+    win_module_t *mod = NULL;
+    int newly = 0;
+    int rc = win_load_dll(c->p, name, 1, c->depth + 1, c->p->teb,
+                          &mod, &newly);
+    if (rc != 0) {
+        /* A statically imported DLL that cannot load makes the
+         * image non-executable (runtime LoadLibrary keeps the
+         * precise ENOENT for ERROR_MOD_NOT_FOUND). */
+        c->err = rc == -TUSHI_ENOENT ? -TUSHI_ENOEXEC : rc;
+        return 1;
     }
-    struct import_ctx ic = {c->p, c->app_base, c->dll_buf, c->dll_size,
-                            &c->dll_info, c->dll_secs, c->dll_base,
-                            0, 0};
-    int rc = pe32_import_thunk_foreach(c->buf, c->size, c->info,
-                                       c->secs, dll, thunk_cb, &ic);
-    if (ic.err) {
-        c->err = ic.err;
+    struct thunk_resolve_ctx tc = {c->p, c->base, mod, 0, 0};
+    rc = pe32_import_thunk_foreach(c->buf, c->size, c->info, c->secs,
+                                   dll, thunk_resolve_cb, &tc);
+    if (tc.err) {
+        c->err = tc.err;
         return 1;
     }
     if (rc != 0) {
         c->err = -TUSHI_ENOEXEC;
         return 1;
     }
-    klog(LOG_INFO, "exec", "resolved %u kernel32 imports",
-         (uint64_t)ic.resolved);
+    klog(LOG_INFO, "exec", "resolved %u imports from %s",
+         (uint64_t)tc.resolved, mod->name);
     return 0;
 }
 
-/* PEB/TEB/heap construction (public offsets, see kernel32.c). */
+static int win_resolve_imports(process_t *p, const uint8_t *buf,
+                               uint64_t size, const pe32_info_t *info,
+                               const pe32_section_t *secs, uint64_t base,
+                               int depth)
+{
+    if (info->import_rva == 0)
+        return 0;
+    struct import_resolve_ctx c = {p, buf, size, info, secs, base,
+                                   depth, 0};
+    int rc = pe32_import_foreach(buf, size, info, secs,
+                                 import_dll_cb, &c);
+    if (c.err)
+        return c.err;
+    return rc == 0 ? 0 : -TUSHI_ENOEXEC;
+}
+
+/* Load (or refcount) one DLL from /lib. Caller holds the exec
+ * mutex. depth bounds recursive imports and picks the scratch
+ * window so a nested load cannot clobber the importer's image. */
+static int win_load_dll(process_t *p, const char *name, int static_import,
+                        int depth, uint64_t teb_va,
+                        win_module_t **out, int *newly_out)
+{
+    if (depth > 4)
+        return -TUSHI_ENOEXEC;
+    win_module_t *existing = win_module_find(p, name);
+    if (existing) {
+        existing->refcount++;
+        if (static_import)
+            existing->static_import = 1;
+        *out = existing;
+        *newly_out = 0;
+        return 0;
+    }
+    char path[64] = "/lib/";
+    int j = 5;
+    for (int i = 0; name[i] && j < 63; i++) {
+        char ch = name[i];
+        if (ch >= 'A' && ch <= 'Z')
+            ch = (char)(ch + 32);
+        path[j++] = ch;
+    }
+    path[j] = '\0';
+    uint64_t scratch = EXEC_SCRATCH_DLL + (uint64_t)depth * 0x800000ULL;
+    uint8_t *buf = NULL;
+    uint64_t size = 0;
+    int nframes = 0;
+    int rc = scratch_load(path, scratch, &buf, &size, &nframes);
+    if (rc != 0) {
+        klog(LOG_WARN, "exec", "DLL %s load failed rc=%d", path,
+             (int64_t)rc);
+        return rc == -TUSHI_ENOENT ? -TUSHI_ENOENT : rc;
+    }
+    pe32_info_t info;
+    pe32_section_t secs[PE32_MAX_SECTIONS];
+    win_module_t *mod = NULL;
+    uint64_t base = 0;
+    if (pe32_parse(buf, size, &info, secs) != 0) {
+        rc = -TUSHI_ENOEXEC;
+        goto out;
+    }
+    base = win_alloc_base(p, info.image_base, info.image_size);
+    if (!base) {
+        rc = -TUSHI_ENOMEM;
+        goto out;
+    }
+    rc = map_pe_image(p, buf, size, &info, secs, base);
+    if (rc == 0)
+        rc = apply_pe_relocs(p, buf, size, &info, secs, base);
+    if (rc != 0)
+        goto out;
+    mod = win_module_register(p, name, base, info.image_size,
+                              info.entry_rva ? base + info.entry_rva : 0);
+    if (!mod) {
+        rc = -TUSHI_ENOMEM;
+        goto out;
+    }
+    mod->static_import = static_import;
+    rc = win_setup_tls(p, mod, buf, size, &info, secs, base, teb_va);
+    if (rc == 0)
+        rc = win_resolve_imports(p, buf, size, &info, secs, base, depth);
+    if (rc != 0) {
+        win_unmap_range(p, base, mod->size);
+        memset(mod, 0, sizeof(*mod));
+        goto out;
+    }
+    klog(LOG_INFO, "exec", "DLL %s mapped at %x entry=%x", mod->name,
+         base, mod->entry);
+    *out = mod;
+    *newly_out = 1;
+    rc = 0;
+out:
+    scratch_free(scratch, nframes);
+    return rc;
+}
+
+/* PEB/TEB/heap construction (public offsets, see kernel32.c).
+ * TEB is two pages so the inline TLS slot array at +0x1480 and
+ * the allocation bitmap at +0x1680 are real memory. */
 static int setup_windows_env(process_t *p, uint64_t image_base,
                              int pid)
 {
     vmm_t v;
     proc_vmm(p, &v);
     uint64_t flags = VMM_PRESENT | VMM_USER | VMM_WRITE | VMM_NX;
-    int rc = map_user_page(p, &v, WIN_TEB, flags);
+    int rc = map_user_range(p, &v, WIN_TEB, 2 * PAGE, flags);
     if (rc == 0)
         rc = map_user_page(p, &v, WIN_PEB, flags);
     if (rc == 0)
@@ -659,8 +1014,11 @@ static int setup_windows_env(process_t *p, uint64_t image_base,
     memcpy(teb + 0x10, &stack_limit, 8);  /* NtTib.StackLimit */
     uint64_t self = WIN_TEB;
     memcpy(teb + 0x30, &self, 8);         /* NtTib.Self */
+    uint64_t slots = WIN_TEB + TEB_TLS_SLOTS_OFF;
+    memcpy(teb + 0x58, &slots, 8);        /* ThreadLocalStoragePointer */
     uint64_t upid = (uint64_t)pid;
     memcpy(teb + 0x40, &upid, 8);         /* ClientId.UniqueProcess */
+    memcpy(teb + 0x48, &upid, 8);         /* ClientId.UniqueThread */
     uint64_t peb = WIN_PEB;
     memcpy(teb + 0x60, &peb, 8);          /* ProcessEnvironmentBlock */
     if (proc_write_bytes(p, WIN_TEB, teb, sizeof(teb)) != 0)
@@ -676,22 +1034,123 @@ static int setup_windows_env(process_t *p, uint64_t image_base,
         return -TUSHI_ENOEXEC;
     p->peb = WIN_PEB;
     p->teb = WIN_TEB;
+    p->win_tls_slots_va = slots;
     p->task->gs_base = WIN_TEB;
     return 0;
 }
 
+/* Generated entry stub: call TLS callbacks + DllMain for every
+ * statically loaded DLL (dependency order = reverse registry
+ * order), then the exe's TLS callbacks, then jump to the exe
+ * entry with RCX/RDX preserved. A DllMain returning FALSE
+ * exits the process with code 225 before the app runs. */
+static int win_build_entry_stub(process_t *p, uint64_t app_entry,
+                                uint64_t *entry_out)
+{
+    /* Collect calls: (fn, base) pairs. TLS callbacks are an
+     * array in the image; the stub walks it at runtime, so one
+     * call site per module handles any count. */
+    struct { uint64_t fn; uint64_t base; int is_callbacks; } calls[32];
+    int ncalls = 0;
+    for (int i = PROCESS_MAX_WIN_MODULES - 1; i >= 0; i--) {
+        win_module_t *m = &p->win_modules[i];
+        if (!m->base || m->base == p->image_base)
+            continue;
+        if (m->tls_callbacks && ncalls < 32) {
+            calls[ncalls].fn = m->tls_callbacks;
+            calls[ncalls].base = m->base;
+            calls[ncalls].is_callbacks = 1;
+            ncalls++;
+        }
+        if (m->entry && ncalls < 32) {
+            calls[ncalls].fn = m->entry;
+            calls[ncalls].base = m->base;
+            calls[ncalls].is_callbacks = 0;
+            ncalls++;
+        }
+    }
+    win_module_t *exe = win_module_by_base(p, p->image_base);
+    if (exe && exe->tls_callbacks && ncalls < 32) {
+        calls[ncalls].fn = exe->tls_callbacks;
+        calls[ncalls].base = exe->base;
+        calls[ncalls].is_callbacks = 1;
+        ncalls++;
+    }
+    if (ncalls == 0) {
+        *entry_out = app_entry;
+        return 0;
+    }
+    vmm_t v;
+    proc_vmm(p, &v);
+    int rc = map_user_page(p, &v, WIN_STUB_VA, VMM_PRESENT | VMM_USER);
+    if (rc != 0)
+        return rc;
+    p->win_stub_va = WIN_STUB_VA;
+    uint8_t code[4096];
+    int n = 0;
+#define EMIT(...) do { \
+        const uint8_t b[] = {__VA_ARGS__}; \
+        for (unsigned k = 0; k < sizeof(b); k++) code[n++] = b[k]; \
+    } while (0)
+#define EMIT64(val) do { \
+        uint64_t vv = (val); \
+        for (int k = 0; k < 8; k++) code[n++] = (uint8_t)(vv >> (8 * k)); \
+    } while (0)
+    EMIT(0x51);             /* push rcx */
+    EMIT(0x52);             /* push rdx */
+    EMIT(0x48, 0x83, 0xec, 40); /* sub rsp,40 (shadow+align) */
+    for (int i = 0; i < ncalls; i++) {
+        if (calls[i].is_callbacks) {
+            /* rbx = callback array; loop while *rbx != 0 */
+            EMIT(0x48, 0xbb); EMIT64(calls[i].fn); /* mov rbx,imm64 */
+            int loop = n;
+            EMIT(0x48, 0x8b, 0x03);       /* mov rax,[rbx] */
+            EMIT(0x48, 0x85, 0xc0);       /* test rax,rax */
+            EMIT(0x74, 0x00);             /* jz done (patched) */
+            int jz_at = n - 1;
+            EMIT(0x48, 0xb9); EMIT64(calls[i].base); /* mov rcx,base */
+            EMIT(0xba, 1, 0, 0, 0);       /* mov edx,1 (ATTACH) */
+            EMIT(0x4d, 0x31, 0xc0);       /* xor r8,r8 */
+            EMIT(0xff, 0xd0);             /* call rax */
+            EMIT(0x48, 0x83, 0xc3, 8);    /* add rbx,8 */
+            EMIT(0xeb, 0x00);             /* jmp loop (patched) */
+            code[n - 1] = (uint8_t)(loop - n);
+            code[jz_at] = (uint8_t)(n - (jz_at + 1));
+        } else {
+            EMIT(0x48, 0xb9); EMIT64(calls[i].base); /* mov rcx,base */
+            EMIT(0xba, 1, 0, 0, 0);       /* mov edx,1 */
+            EMIT(0x4d, 0x31, 0xc0);       /* xor r8,r8 */
+            EMIT(0x48, 0xb8); EMIT64(calls[i].fn);   /* mov rax,fn */
+            EMIT(0xff, 0xd0);             /* call rax */
+            EMIT(0x85, 0xc0);             /* test eax,eax */
+            EMIT(0x75, 0x0f);             /* jnz ok (+15) */
+            EMIT(0xbf, 225, 0, 0, 0);     /* mov edi,225 */
+            EMIT(0x48, 0xc7, 0xc0, 1, 0, 0, 0); /* mov rax,1 (EXIT) */
+            EMIT(0x0f, 0x05);             /* syscall */
+            EMIT(0xcc);                   /* int3 */
+        }
+    }
+    EMIT(0x48, 0x83, 0xc4, 40); /* add rsp,40 */
+    EMIT(0x5a);             /* pop rdx */
+    EMIT(0x59);             /* pop rcx */
+    EMIT(0x48, 0xb8); EMIT64(app_entry); /* mov rax,entry */
+    EMIT(0xff, 0xe0);       /* jmp rax */
+#undef EMIT
+#undef EMIT64
+    if (proc_write_bytes(p, WIN_STUB_VA, code, (uint64_t)n) != 0)
+        return -TUSHI_ENOEXEC;
+    *entry_out = WIN_STUB_VA;
+    return 0;
+}
+
 static int load_pe_image(process_t *p, const uint8_t *buf, uint64_t size,
-                         uint64_t force_base, uint64_t *entry_out,
-                         uint64_t *base_out)
+                         uint64_t force_base, const char *exe_name,
+                         uint64_t *entry_out, uint64_t *base_out)
 {
     pe32_info_t info;
     pe32_section_t secs[PE32_MAX_SECTIONS];
     if (pe32_parse(buf, size, &info, secs) != 0)
         return -TUSHI_ENOEXEC;
-    if (info.tls_rva != 0) {
-        klog(LOG_WARN, "exec", "PE TLS directory not supported");
-        return -TUSHI_ENOEXEC;
-    }
     uint64_t base = force_base ? force_base : info.image_base;
     int rc = map_pe_image(p, buf, size, &info, secs, base);
     if (rc != 0)
@@ -699,26 +1158,210 @@ static int load_pe_image(process_t *p, const uint8_t *buf, uint64_t size,
     rc = apply_pe_relocs(p, buf, size, &info, secs, base);
     if (rc != 0)
         return rc;
-    if (info.import_rva != 0) {
-        struct dll_ctx c;
-        memset(&c, 0, sizeof(c));
-        c.p = p;
-        c.buf = buf;
-        c.size = size;
-        c.info = &info;
-        c.secs = secs;
-        c.app_base = base;
-        int frc = pe32_import_foreach(buf, size, &info, secs,
-                                      import_dll_cb, &c);
-        if (c.dll_nframes)
-            scratch_free(EXEC_SCRATCH_DLL, c.dll_nframes);
-        if (c.err)
-            return c.err;
-        if (frc != 0)
-            return -TUSHI_ENOEXEC;
-    }
-    *entry_out = base + info.entry_rva;
+    p->image_base = base;
+    win_module_t *exe = win_module_register(p, exe_name, base,
+                                            info.image_size, 0);
+    if (!exe)
+        return -TUSHI_ENOMEM;
+    exe->static_import = 1;
+    rc = setup_windows_env(p, base, p->task->id);
+    if (rc != 0)
+        return rc;
+    rc = win_setup_tls(p, exe, buf, size, &info, secs, base, p->teb);
+    if (rc != 0)
+        return rc;
+    rc = win_resolve_imports(p, buf, size, &info, secs, base, 0);
+    if (rc != 0)
+        return rc;
+    uint64_t entry = base + info.entry_rva;
+    rc = win_build_entry_stub(p, entry, &entry);
+    if (rc != 0)
+        return rc;
+    *entry_out = entry;
     *base_out = base;
+    return 0;
+}
+
+/* ---- Windows runtime services for kernel32 (M11 fase 5) ---- */
+
+static int win_copy_name(uint64_t user_name, char *out, int cap)
+{
+    int i = 0;
+    for (; i < cap - 1; i++) {
+        char c;
+        if (copy_from_user(&c, user_name + (uint64_t)i, 1) != 0)
+            return -TUSHI_EFAULT;
+        if (c == '\0')
+            break;
+        if (c == '/' || c == '\\' || c == ':')
+            return -TUSHI_EINVAL;
+        out[i] = c;
+    }
+    if (i == 0 || i == cap - 1)
+        return -TUSHI_EINVAL;
+    out[i] = '\0';
+    /* Append .dll when no extension, like LoadLibrary. */
+    int has_dot = 0;
+    for (int k = 0; out[k]; k++)
+        if (out[k] == '.')
+            has_dot = 1;
+    if (!has_dot) {
+        const char *ext = ".dll";
+        for (int k = 0; ext[k] && i < cap - 1; k++)
+            out[i++] = ext[k];
+        out[i] = '\0';
+    }
+    return 0;
+}
+
+static int win_fill_info(win_module_t *m, int newly, uint64_t user_out)
+{
+    tushi_win_module_info_t info;
+    memset(&info, 0, sizeof(info));
+    info.base = m->base;
+    info.entry = m->entry;
+    info.tls_callbacks = m->tls_callbacks;
+    info.newly_loaded = (uint32_t)newly;
+    info.refcount = (uint32_t)m->refcount;
+    if (user_out &&
+        copy_to_user(user_out, &info, sizeof(info)) != 0)
+        return -TUSHI_EFAULT;
+    return 0;
+}
+
+int64_t win_load_library(uint64_t user_name, uint64_t user_out)
+{
+    task_t *t = task_current();
+    if (!t->is_user || t->personality != PERSONALITY_WINDOWS)
+        return -TUSHI_EPERM;
+    char name[32];
+    int rc = win_copy_name(user_name, name, sizeof(name));
+    if (rc != 0)
+        return rc;
+    process_t *p = t->proc;
+    mutex_lock(&g_exec_mutex);
+    win_module_t *mod = NULL;
+    int newly = 0;
+    rc = win_load_dll(p, name, 0, 0, t->gs_base, &mod, &newly);
+    int64_t result = rc != 0 ? rc : (int64_t)mod->base;
+    if (rc == 0 && win_fill_info(mod, newly, user_out) != 0)
+        result = -TUSHI_EFAULT;
+    mutex_unlock(&g_exec_mutex);
+    return result;
+}
+
+int64_t win_free_library(uint64_t base, uint64_t phase, uint64_t user_out)
+{
+    task_t *t = task_current();
+    if (!t->is_user || t->personality != PERSONALITY_WINDOWS)
+        return -TUSHI_EPERM;
+    process_t *p = t->proc;
+    mutex_lock(&g_exec_mutex);
+    win_module_t *m = win_module_by_base(p, base);
+    if (!m || m->base == p->image_base) {
+        mutex_unlock(&g_exec_mutex);
+        return -TUSHI_EINVAL;
+    }
+    if (phase == 0) {
+        /* Prepare: report whether this free unmaps, so the
+         * wrapper can run detach callbacks first. */
+        int will_unload = m->refcount <= 1 && !m->static_import;
+        int rc = win_fill_info(m, will_unload, user_out);
+        mutex_unlock(&g_exec_mutex);
+        return rc;
+    }
+    /* Commit. */
+    int64_t result = 0;
+    if (--m->refcount <= 0 && !m->static_import) {
+        if (m->tls_index >= 0) {
+            uint64_t block_va = WIN_TLS_BLOCK_BASE +
+                                (uint64_t)m->tls_index * 0x10000ULL;
+            uint64_t block_size = align_up(m->tls_template_size +
+                                           m->tls_zero_fill, PAGE);
+            win_unmap_range(p, block_va,
+                            block_size ? block_size : PAGE);
+            uint64_t zero = 0;
+            if (t->gs_base) {
+                proc_write_bytes(p, t->gs_base + TEB_TLS_SLOTS_OFF +
+                                        (uint64_t)m->tls_index * 8,
+                                 &zero, 8);
+                uint64_t bitmap = 0;
+                proc_read_bytes(p, t->gs_base + TEB_TLS_BITMAP_OFF,
+                                &bitmap, 8);
+                bitmap &= ~(1ULL << m->tls_index);
+                proc_write_bytes(p, t->gs_base + TEB_TLS_BITMAP_OFF,
+                                 &bitmap, 8);
+            }
+        }
+        win_unmap_range(p, m->base, m->size);
+        klog(LOG_INFO, "exec", "DLL %s unmapped", m->name);
+        memset(m, 0, sizeof(*m));
+    } else if (m->refcount < 0) {
+        m->refcount = 0;
+        result = -TUSHI_EINVAL;
+    }
+    mutex_unlock(&g_exec_mutex);
+    return result;
+}
+
+int64_t win_get_module(uint64_t user_name, uint64_t user_out)
+{
+    task_t *t = task_current();
+    if (!t->is_user || t->personality != PERSONALITY_WINDOWS)
+        return -TUSHI_EPERM;
+    process_t *p = t->proc;
+    if (!user_name) {
+        win_module_t *exe = win_module_by_base(p, p->image_base);
+        if (exe)
+            win_fill_info(exe, 0, user_out);
+        return (int64_t)p->image_base;
+    }
+    char name[32];
+    int rc = win_copy_name(user_name, name, sizeof(name));
+    if (rc != 0)
+        return rc;
+    win_module_t *m = win_module_find(p, name);
+    if (!m)
+        return -TUSHI_ENOENT;
+    win_fill_info(m, 0, user_out);
+    return (int64_t)m->base;
+}
+
+int64_t win_get_proc(uint64_t base, uint64_t user_name_or_ord,
+                     uint64_t user_out)
+{
+    task_t *t = task_current();
+    if (!t->is_user || t->personality != PERSONALITY_WINDOWS)
+        return -TUSHI_EPERM;
+    process_t *p = t->proc;
+    win_module_t *m = win_module_by_base(p, base);
+    if (!m)
+        return -TUSHI_EINVAL;
+    uint64_t va = 0;
+    int rc;
+    if (user_name_or_ord <= 0xffffULL) {
+        rc = win_export_lookup_mapped(p, m, NULL,
+                                      (uint32_t)user_name_or_ord, &va);
+    } else {
+        char name[128];
+        int i = 0;
+        for (; i < 127; i++) {
+            char c;
+            if (copy_from_user(&c, user_name_or_ord + (uint64_t)i,
+                               1) != 0)
+                return -TUSHI_EFAULT;
+            name[i] = c;
+            if (c == '\0')
+                break;
+        }
+        if (i == 127)
+            return -TUSHI_EINVAL;
+        rc = win_export_lookup_mapped(p, m, name, 0, &va);
+    }
+    if (rc != 0)
+        return rc;
+    if (user_out && copy_to_user(user_out, &va, 8) != 0)
+        return -TUSHI_EFAULT;
     return 0;
 }
 
@@ -744,8 +1387,9 @@ static process_t *proc_slot_alloc(void)
 
 /* Allocate task + PML4 + user stack. On failure the zombie path
  * reaps everything and NULL is returned with *err set. */
-static process_t *proc_begin(const char *name, int uid, int parent_pid,
-                             int *err)
+static process_t *proc_begin_stack(const char *name, int uid, int gid,
+                             uint32_t caps, int parent_pid, int *err,
+                             int with_stack)
 {
     process_t *p = proc_slot_alloc();
     if (!p) {
@@ -759,10 +1403,19 @@ static process_t *proc_begin(const char *name, int uid, int parent_pid,
         return NULL;
     }
     p->task = t;
+    p->refcount = 1;
+    p->leader_pid = t->id;
     t->is_user = 1;
     t->proc = p;
     t->uid = uid;
+    t->gid = gid;
+    t->caps = caps;
     t->parent_pid = parent_pid;
+    /* Only init (kernel, pid 1) spawns with parent_pid==1; the
+     * spawn syscall always passes the caller's own pid and fork/
+     * clone pass the parent's, so this cannot be forged. Orphans
+     * reparented to pid 1 later keep session_leader==0. */
+    t->session_leader = parent_pid == 1;
     p->mmap_next = MMAP_BASE;
 
     uint64_t pml4 = frame_alloc_zero();
@@ -780,7 +1433,7 @@ static process_t *proc_begin(const char *name, int uid, int parent_pid,
     }
     vmm_t v;
     proc_vmm(p, &v);
-    for (uint32_t i = 0; i < USER_STACK_PAGES; i++) {
+    for (uint32_t i = 0; with_stack && i < USER_STACK_PAGES; i++) {
         uint64_t va = USER_STACK_TOP - (uint64_t)(i + 1) * PAGE;
         int rc = map_user_page(p, &v, va,
                                VMM_PRESENT | VMM_USER | VMM_WRITE |
@@ -814,9 +1467,11 @@ static int proc_fail(process_t *p, int err)
 static int proc_start(process_t *p)
 {
     task_start(p->task);
-    klog(LOG_INFO, "proc", "created %s pid=%u pers=%u entry=%x",
+    klog(LOG_INFO, "proc",
+         "created %s pid=%u pers=%u uid=%u gid=%u caps=%u entry=%x",
          p->task->name, (uint64_t)p->task->id,
-         (uint64_t)p->task->personality, p->entry);
+         (uint64_t)p->task->personality, (uint64_t)p->task->uid,
+         (uint64_t)p->task->gid, (uint64_t)p->task->caps, p->entry);
     return p->task->id;
 }
 
@@ -824,7 +1479,8 @@ int process_create(const uint8_t *elf, uint64_t elf_size, uint64_t arg,
                    const char *name)
 {
     int err = 0;
-    process_t *p = proc_begin(name, 0, 0, &err);
+    /* Embedded self-test programs run unprivileged (M11). */
+    process_t *p = proc_begin_stack(name, 1000, 1000, 0, 0, &err, 1);
     if (!p)
         return err;
     elf64_info_t info;
@@ -852,8 +1508,18 @@ static const char *path_basename(const char *path)
 
 void process_exec_warmup(void)
 {
-    const uint64_t vas[2] = {EXEC_SCRATCH, EXEC_SCRATCH_DLL};
-    for (int i = 0; i < 2; i++) {
+    /* Main image, interp, and DLL import depths 0..4 (M11):
+     * pre-allocating the kernel page tables here keeps the
+     * frame accounting of later execs exact. */
+    const uint64_t vas[7] = {
+        EXEC_SCRATCH, EXEC_SCRATCH_DLL,
+        EXEC_SCRATCH_DLL + 0x800000ULL,
+        EXEC_SCRATCH_DLL + 2 * 0x800000ULL,
+        EXEC_SCRATCH_DLL + 3 * 0x800000ULL,
+        EXEC_SCRATCH_DLL + 4 * 0x800000ULL,
+        EXEC_SCRATCH_DLL + 5 * 0x800000ULL,
+    };
+    for (int i = 0; i < 7; i++) {
         uint64_t pa = frame_alloc_zero();
         if (!pa)
             return;
@@ -880,9 +1546,10 @@ int process_spawn(const spawn_opts_t *opts)
         return rc;
     if (st.is_dir)
         return -TUSHI_ENOEXEC;
-    if (!vfs_exec_allowed(opts->uid, st.perms, st.owner_uid))
+    if (!vfs_exec_allowed(opts->uid, opts->gid, st.perms,
+                          st.owner_uid, st.owner_gid))
         return -TUSHI_EACCES;
-    rc = vfs_ancestors_ok_kernel(opts->path, opts->uid);
+    rc = vfs_ancestors_ok_kernel(opts->path, opts->uid, opts->gid);
     if (rc != 0)
         return rc;
 
@@ -901,7 +1568,8 @@ int process_spawn(const spawn_opts_t *opts)
         tushi_stat_t st2;
         if (vfs_stat_kernel(opts->path, &st2) != 0 ||
             st2.inode != st.inode || st2.size != size ||
-            !vfs_exec_allowed(opts->uid, st2.perms, st2.owner_uid)) {
+            !vfs_exec_allowed(opts->uid, opts->gid, st2.perms,
+                              st2.owner_uid, st2.owner_gid)) {
             scratch_free(EXEC_SCRATCH, nframes);
             mutex_unlock(&g_exec_mutex);
             return -TUSHI_EACCES;
@@ -909,8 +1577,9 @@ int process_spawn(const spawn_opts_t *opts)
     }
 
     int err = 0;
-    process_t *p = proc_begin(path_basename(opts->path), opts->uid,
-                              opts->parent_pid, &err);
+    process_t *p = proc_begin_stack(path_basename(opts->path), opts->uid,
+                              opts->gid, opts->caps,
+                              opts->parent_pid, &err, 1);
     if (!p) {
         scratch_free(EXEC_SCRATCH, nframes);
         mutex_unlock(&g_exec_mutex);
@@ -928,17 +1597,12 @@ int process_spawn(const spawn_opts_t *opts)
             rc = -TUSHI_ENOEXEC;
             goto out_fail;
         }
-        if (info.has_dynamic && !info.has_tushi_note) {
+        if (info.has_dynamic && !info.has_tushi_note &&
+            !info.has_interp) {
+            /* Static-PIE: no interpreter to apply relocations. */
             klog(LOG_WARN, "exec",
                  "ELF %s needs dynamic relocations, unsupported",
                  opts->path);
-            rc = -TUSHI_ENOEXEC;
-            goto out_fail;
-        }
-        if (info.has_interp) {
-            klog(LOG_WARN, "exec",
-                 "dynamic ELF %s interp=%s not supported",
-                 opts->path, info.interp);
             rc = -TUSHI_ENOEXEC;
             goto out_fail;
         }
@@ -948,6 +1612,47 @@ int process_spawn(const spawn_opts_t *opts)
         rc = load_elf_image(p, buf, size, bias, &info, &entry);
         if (rc != 0)
             goto out_fail;
+        uint64_t main_entry = entry;
+        uint64_t interp_base = 0;
+        if (info.has_interp) {
+            /* Dynamic ELF (M11 fase 5): only our own ld.so is a
+             * supported interpreter; a foreign PT_INTERP (glibc /
+             * musl ld) is an honest ENOEXEC, never a fake run. */
+            if (info.has_tushi_note ||
+                kstrcmp(info.interp, "/lib/ld-tushi.so.1") != 0) {
+                klog(LOG_WARN, "exec",
+                     "dynamic ELF %s interp=%s not supported",
+                     opts->path, info.interp);
+                rc = -TUSHI_ENOEXEC;
+                goto out_fail;
+            }
+            uint8_t *ibuf = NULL;
+            uint64_t isize = 0;
+            int inframes = 0;
+            rc = scratch_load(info.interp, EXEC_SCRATCH_DLL,
+                              &ibuf, &isize, &inframes);
+            if (rc == 0) {
+                elf64_info_t iinfo;
+                elf64_segment_t isegs[ELF64_MAX_SEGMENTS];
+                int inseg = 0;
+                if (elf64_parse(ibuf, isize, &iinfo, isegs,
+                                &inseg) != 0 ||
+                    iinfo.type != 3 || iinfo.has_interp ||
+                    iinfo.has_tushi_note)
+                    rc = -TUSHI_ENOEXEC;
+                else {
+                    interp_base = ELF_INTERP_BIAS;
+                    rc = load_elf_image(p, ibuf, isize, interp_base,
+                                        &iinfo, &entry);
+                }
+                scratch_free(EXEC_SCRATCH_DLL, inframes);
+            }
+            if (rc != 0)
+                goto out_fail;
+            klog(LOG_INFO, "exec",
+                 "dynamic ELF %s via ld-tushi base=%x main_entry=%x",
+                 opts->path, interp_base, main_entry);
+        }
         p->entry = entry;
         p->image_base = bias + info.load_min;
         p->brk_base = p->brk_cur =
@@ -955,6 +1660,27 @@ int process_spawn(const spawn_opts_t *opts)
         p->task->personality = info.has_tushi_note
                                    ? PERSONALITY_NATIVE
                                    : PERSONALITY_LINUX;
+        if (p->task->personality == PERSONALITY_LINUX) {
+            /* Kernel rt_sigreturn restorer stub page (RX):
+             * mov rax,15; syscall; int3. */
+            vmm_t v;
+            proc_vmm(p, &v);
+            rc = map_user_page(p, &v, SIG_RESTORER_VA,
+                               VMM_PRESENT | VMM_USER);
+            if (rc != 0)
+                goto out_fail;
+            static const uint8_t stub[] = {
+                0x48, 0xc7, 0xc0, 15, 0, 0, 0, /* mov rax,15 */
+                0x0f, 0x05,                    /* syscall */
+                0xcc,                          /* int3 */
+            };
+            if (proc_write_bytes(p, SIG_RESTORER_VA, stub,
+                                 sizeof(stub)) != 0) {
+                rc = -TUSHI_ENOEXEC;
+                goto out_fail;
+            }
+            p->sig_restorer_va = SIG_RESTORER_VA;
+        }
         const char *argv_default[1];
         const char *const *argv = opts->argv;
         int argc = opts->argc;
@@ -964,7 +1690,9 @@ int process_spawn(const spawn_opts_t *opts)
             argc = 1;
         }
         uint64_t rsp = build_user_stack(p, argc, argv, opts->uid,
-                                        &info, bias, entry);
+                                        opts->gid, &info, bias,
+                                        main_entry, interp_base,
+                                        opts->path);
         if (!rsp) {
             rc = -TUSHI_ENOMEM;
             goto out_fail;
@@ -974,16 +1702,12 @@ int process_spawn(const spawn_opts_t *opts)
         p->arg2 = rsp + 8; /* argv array */
     } else if (is_pe) {
         uint64_t entry = 0, base = 0;
-        rc = load_pe_image(p, buf, size, opts->force_base, &entry,
-                           &base);
+        rc = load_pe_image(p, buf, size, opts->force_base,
+                           path_basename(opts->path), &entry, &base);
         if (rc != 0)
             goto out_fail;
         p->entry = entry;
-        p->image_base = base;
         p->task->personality = PERSONALITY_WINDOWS;
-        rc = setup_windows_env(p, base, p->task->id);
-        if (rc != 0)
-            goto out_fail;
         /* Fake return address 0 at [rsp], rsp%16==8 like a call. */
         uint64_t zero = 0;
         if (proc_write_bytes(p, USER_STACK_TOP - 8, &zero, 8) != 0) {
@@ -1016,6 +1740,8 @@ _Noreturn void process_enter_current(void)
          t->name, (uint64_t)t->id, (uint64_t)t->personality);
     hal_wrmsr(0xC0000100u, t->fs_base);
     hal_wrmsr(0xC0000101u, t->gs_base);
+    if (t->resume.valid)
+        enter_user_frame(&t->resume);
     enter_user(p->entry, p->user_stack_top, p->arg, p->arg2);
 }
 
@@ -1026,12 +1752,14 @@ void process_reap(task_t *t)
     process_t *p = t->proc;
     if (!p)
         return;
+    t->proc = NULL;
+    if (--p->refcount > 0)
+        return; /* other threads still own the address space */
     display_process_exit(p); /* release FB claim + shm refs (M7) */
     for (int i = 0; i < p->frame_count; i++)
         if (p->frames[i])
             frame_free(p->frames[i]);
     memset(p, 0, sizeof(*p));
-    t->proc = NULL;
 }
 
 /* ---------------- mmap / munmap / brk ---------------- */
@@ -1243,20 +1971,50 @@ int user_range_writable(uint64_t addr, uint64_t len)
     return user_pages_ok(addr, len, 1);
 }
 
+/* Review: validate+memcpy was not atomic against a sibling
+ * thread munmap/mprotect-ing the buffer while this task was
+ * preempted mid-copy: the kernel then faulted in ring 0 (panic)
+ * or wrote a remapped page. Tasks run only on the BSP, so copy
+ * one page-chunk at a time with interrupts off (no preemption,
+ * sibling cannot run) and revalidate every chunk. */
+static int copy_user_chunked(uint64_t user, void *kern, uint64_t len,
+                             int to_user)
+{
+    uint64_t done = 0;
+    while (done < len) {
+        uint64_t cur = user + done;
+        uint64_t chunk = PAGE - (cur & (PAGE - 1));
+        if (chunk > len - done)
+            chunk = len - done;
+        if (!user_pages_ok(cur, chunk, to_user))
+            return -TUSHI_EFAULT;
+        uint64_t flags = hal_read_rflags();
+        hal_cli();
+        if (to_user)
+            memcpy((void *)(uintptr_t)cur,
+                   (const uint8_t *)kern + done, (size_t)chunk);
+        else
+            memcpy((uint8_t *)kern + done,
+                   (const void *)(uintptr_t)cur, (size_t)chunk);
+        if (flags & (1ULL << 9))
+            hal_sti();
+        done += chunk;
+    }
+    return 0;
+}
+
 int copy_from_user(void *dst, uint64_t user_src, uint64_t len)
 {
-    if (!user_pages_ok(user_src, len, 0))
+    if (!tushi_user_range_ok(user_src, len))
         return -TUSHI_EFAULT;
-    memcpy(dst, (const void *)(uintptr_t)user_src, (size_t)len);
-    return 0;
+    return copy_user_chunked(user_src, dst, len, 0);
 }
 
 int copy_to_user(uint64_t user_dst, const void *src, uint64_t len)
 {
-    if (!user_pages_ok(user_dst, len, 1))
+    if (!tushi_user_range_ok(user_dst, len))
         return -TUSHI_EFAULT;
-    memcpy((void *)(uintptr_t)user_dst, src, (size_t)len);
-    return 0;
+    return copy_user_chunked(user_dst, (void *)src, len, 1);
 }
 
 /* ---------------- user fault termination ---------------- */
@@ -1267,6 +2025,35 @@ int handle_user_exception(regs_t *r)
         return 0;
     task_t *t = task_current();
     uint64_t cr2 = (r->int_no == 14) ? hal_read_cr2() : 0;
+    /* Linux personality: a ring-3 fault is a signal first. With
+     * a handler installed the process may recover (sigreturn);
+     * without one it dies by that signal, wait status included. */
+    if (t->personality == PERSONALITY_LINUX) {
+        int sig = r->int_no == 0 ? 8 :   /* SIGFPE */
+                  r->int_no == 6 ? 4 :   /* SIGILL */
+                  r->int_no == 3 ? 5 : 11; /* SIGTRAP / SIGSEGV */
+        if (signal_deliver_regs(r, sig))
+            return 1;
+        klog(LOG_WARN, "proc",
+             "user fault %s pid=%u vec=%u sig=%u rip=%x cr2=%x: terminated",
+             t->name, (uint64_t)t->id, r->int_no, (uint64_t)sig,
+             r->rip, cr2);
+        serial_puts("USER-FAULT pid=");
+        char buf[12];
+        int i = 0;
+        uint64_t v = (uint64_t)t->id;
+        if (!v)
+            serial_putc('0');
+        while (v) {
+            buf[i++] = (char)('0' + v % 10);
+            v /= 10;
+        }
+        while (i)
+            serial_putc(buf[--i]);
+        serial_puts("\n");
+        t->exit_signal = sig;
+        task_exit(128 + sig);
+    }
     klog(LOG_WARN, "proc",
          "user fault %s pid=%u vec=%u err=%x rip=%x cr2=%x: terminated",
          t->name, (uint64_t)t->id, r->int_no, r->err_code, r->rip, cr2);
@@ -1286,4 +2073,380 @@ int handle_user_exception(regs_t *r)
     }
     serial_puts("\n");
     task_exit(100 + (int)r->int_no);
+}
+
+/* ---------------- M11 fase 5: fork / clone / threads ---------------- */
+
+static void frame_from_syscall(user_frame_t *u, syscall_frame_t *f,
+                               uint64_t rax)
+{
+    memset(u, 0, sizeof(*u));
+    u->rax = rax;
+    u->rbx = f->rbx; u->rcx = f->rcx; u->rdx = f->rdx;
+    u->rsi = f->rsi; u->rdi = f->rdi; u->rbp = f->rbp;
+    u->r8 = f->r8; u->r9 = f->r9; u->r10 = f->r10; u->r11 = f->r11;
+    u->r12 = f->r12; u->r13 = f->r13; u->r14 = f->r14; u->r15 = f->r15;
+    u->rip = f->rcx;
+    u->rflags = (f->r11 & ~0x100ULL) | 0x202ULL;
+    u->rsp = f->user_rsp;
+    u->valid = 1;
+}
+
+/* Copy one user page table level recursively (eager fork).
+ * va_base is the VA of entry 0 of this table. */
+static int fork_copy_level(process_t *child, uint64_t table_phys,
+                           int level, uint64_t va_base)
+{
+    uint64_t *table = phys_ptr(table_phys);
+    int entries = level == 4 ? 256 : 512; /* user half only */
+    vmm_t cv;
+    proc_vmm(child, &cv);
+    for (int i = 0; i < entries; i++) {
+        uint64_t e = table[i];
+        if (!(e & VMM_PRESENT) &&
+            !(level == 1 && (e & VMM_USER) && (e & VMM_ADDR_MASK)))
+            continue; /* PROT_NONE leaf still copied */
+        uint64_t va = va_base + ((uint64_t)i << (12 + 9 * (level - 1)));
+        if (level == 1) {
+            if (!(e & VMM_USER))
+                continue; /* kernel page in user half: skip */
+            uint64_t pa = frame_alloc_zero();
+            if (!pa || proc_track(child, pa) != 0) {
+                if (pa)
+                    frame_free(pa);
+                return -TUSHI_ENOMEM;
+            }
+            memcpy(phys_ptr(pa), phys_ptr(e & VMM_ADDR_MASK),
+                   (size_t)PAGE);
+            uint64_t flags = e & (VMM_PRESENT | VMM_WRITE | VMM_USER |
+                                  VMM_NX | VMM_PAT_PTE | VMM_WT | VMM_CD);
+            if (vmm_map(&cv, va, pa, flags) != 0) {
+                proc_untrack_free(child, pa);
+                return -TUSHI_ENOMEM;
+            }
+            if (!(e & VMM_PRESENT))
+                vmm_protect(&cv, va, flags & ~VMM_PRESENT);
+        } else {
+            if (e & VMM_HUGE)
+                return -TUSHI_ENOSYS; /* no huge user pages today */
+            int rc = fork_copy_level(child, e & VMM_ADDR_MASK,
+                                     level - 1, va);
+            if (rc != 0)
+                return rc;
+        }
+    }
+    return 0;
+}
+
+int process_fork(syscall_frame_t *frame)
+{
+    task_t *parent = task_current();
+    if (!parent->is_user)
+        return -TUSHI_EPERM;
+    process_t *pp = parent->proc;
+    if (pp->fb_va)
+        return -TUSHI_ENOSYS; /* display server cannot fork */
+    for (int i = 0; i < PROCESS_MAX_SHM; i++)
+        if (pp->shm_maps[i].va)
+            return -TUSHI_ENOSYS; /* shm surfaces are not inherited */
+    int err = 0;
+    process_t *child = proc_begin_stack(parent->name, parent->uid,
+                                        parent->gid, parent->caps,
+                                        parent->id, &err, 0);
+    if (!child)
+        return err;
+    task_t *ct = child->task;
+    ct->personality = parent->personality;
+    ct->fs_base = parent->fs_base;
+    ct->gs_base = parent->gs_base;
+    ct->blocked_signals = parent->blocked_signals;
+    /* Pending signals are not inherited; dispositions are. */
+    child->entry = pp->entry;
+    child->image_base = pp->image_base;
+    child->brk_base = pp->brk_base;
+    child->brk_cur = pp->brk_cur;
+    child->mmap_next = pp->mmap_next;
+    child->peb = pp->peb;
+    child->teb = pp->teb;
+    child->sig_restorer_va = pp->sig_restorer_va;
+    child->win_tls_next = pp->win_tls_next;
+    child->win_tls_slots_va = pp->win_tls_slots_va;
+    memcpy(child->sigactions, pp->sigactions, sizeof(pp->sigactions));
+    memcpy(child->win_modules, pp->win_modules, sizeof(pp->win_modules));
+    fd_table_copy(ct, parent);
+    int rc = fork_copy_level(child, pp->pml4_phys, 4, 0);
+    if (rc != 0)
+        return proc_fail(child, rc);
+    frame_from_syscall(&ct->resume, frame, 0);
+    return proc_start(child);
+}
+
+static task_t *thread_task_alloc(task_t *parent, process_t *p)
+{
+    task_t *t = task_alloc(parent->name, PRIO_NORMAL);
+    if (!t)
+        return NULL;
+    t->is_user = 1;
+    t->is_thread = 1;
+    t->proc = p;
+    t->personality = parent->personality;
+    t->uid = parent->uid;
+    t->gid = parent->gid;
+    t->caps = parent->caps;
+    /* Parent is the creating thread: when the leader dies the
+     * zombie thread becomes an orphan and idle reaps it (it is
+     * not wait4-able, see task_wait_child). */
+    t->parent_pid = parent->id;
+    t->tgid = parent->tgid;
+    t->pml4_phys = p->pml4_phys;
+    t->blocked_signals = parent->blocked_signals;
+    fd_table_copy(t, parent);
+    p->refcount++;
+    return t;
+}
+
+int process_clone_thread(syscall_frame_t *frame, uint64_t child_stack,
+                         uint64_t tls_fs, uint64_t clear_tid_addr)
+{
+    task_t *parent = task_current();
+    if (!parent->is_user || !child_stack)
+        return -TUSHI_EINVAL;
+    process_t *p = parent->proc;
+    task_t *t = thread_task_alloc(parent, p);
+    if (!t)
+        return -TUSHI_ENOMEM;
+    t->fs_base = tls_fs;
+    t->gs_base = parent->gs_base;
+    t->clear_tid_addr = clear_tid_addr;
+    frame_from_syscall(&t->resume, frame, 0);
+    t->resume.rsp = child_stack;
+    task_start(t);
+    klog(LOG_INFO, "proc", "clone thread pid=%u tgid=%u",
+         (uint64_t)t->id, (uint64_t)t->tgid);
+    return t->id;
+}
+
+int process_win_thread(uint64_t entry, uint64_t start, uint64_t param,
+                       int *tid_out)
+{
+    task_t *parent = task_current();
+    if (!parent->is_user || parent->personality != PERSONALITY_WINDOWS)
+        return -TUSHI_EPERM;
+    process_t *p = parent->proc;
+    /* Stack + TEB in the shared address space (mmap bump). */
+    int64_t stack = process_mmap(64 * 1024,
+                                 TUSHI_PROT_READ | TUSHI_PROT_WRITE);
+    if (stack < 0)
+        return (int)stack;
+    int64_t teb = process_mmap(2 * PAGE,
+                               TUSHI_PROT_READ | TUSHI_PROT_WRITE);
+    if (teb < 0)
+        return (int)teb;
+    task_t *t = thread_task_alloc(parent, p);
+    if (!t)
+        return -TUSHI_ENOMEM;
+    uint8_t teb_buf[0x100];
+    memset(teb_buf, 0, sizeof(teb_buf));
+    uint64_t stack_base = (uint64_t)stack + 64 * 1024;
+    uint64_t stack_limit = (uint64_t)stack;
+    memcpy(teb_buf + 0x08, &stack_base, 8);
+    memcpy(teb_buf + 0x10, &stack_limit, 8);
+    uint64_t self = (uint64_t)teb;
+    memcpy(teb_buf + 0x30, &self, 8);
+    uint64_t slots = (uint64_t)teb + TEB_TLS_SLOTS_OFF;
+    memcpy(teb_buf + 0x58, &slots, 8);
+    uint64_t upid = (uint64_t)t->tgid;
+    uint64_t utid = (uint64_t)t->id;
+    memcpy(teb_buf + 0x40, &upid, 8);
+    memcpy(teb_buf + 0x48, &utid, 8);
+    memcpy(teb_buf + 0x60, &p->peb, 8);
+    if (proc_write_bytes(p, (uint64_t)teb, teb_buf, sizeof(teb_buf)) != 0)
+        return -TUSHI_EIO;
+    /* Per-thread TLS: own slot array in the second TEB page,
+     * allocation bitmap copied from the leader, and a fresh
+     * copy of every module's implicit TLS template. Explicit
+     * TlsAlloc values are per-thread (start NULL), as Win32. */
+    if (p->teb) {
+        uint64_t bitmap = 0;
+        proc_read_bytes(p, p->teb + TEB_TLS_BITMAP_OFF, &bitmap, 8);
+        proc_write_bytes(p, (uint64_t)teb + TEB_TLS_BITMAP_OFF,
+                         &bitmap, 8);
+    }
+    for (int i = 0; i < PROCESS_MAX_WIN_MODULES; i++) {
+        win_module_t *m = &p->win_modules[i];
+        if (!m->base || m->tls_index < 0)
+            continue;
+        uint64_t block_size = align_up(m->tls_template_size +
+                                       m->tls_zero_fill, PAGE);
+        int64_t block = process_mmap(block_size ? block_size : PAGE,
+                                     TUSHI_PROT_READ |
+                                     TUSHI_PROT_WRITE);
+        if (block < 0)
+            return (int)block;
+        if (m->tls_template_size) {
+            static uint8_t tmp[4096];
+            uint64_t done = 0;
+            while (done < m->tls_template_size) {
+                uint64_t chunk = m->tls_template_size - done;
+                if (chunk > sizeof(tmp))
+                    chunk = sizeof(tmp);
+                if (proc_read_bytes(p, m->tls_template_va + done, tmp,
+                                    chunk) != 0 ||
+                    proc_write_bytes(p, (uint64_t)block + done, tmp,
+                                     chunk) != 0)
+                    return -TUSHI_EIO;
+                done += chunk;
+            }
+        }
+        uint64_t block_va = (uint64_t)block;
+        proc_write_bytes(p, slots + (uint64_t)m->tls_index * 8,
+                         &block_va, 8);
+    }
+    /* SYSRET consumes RCX for RIP, so start/param travel on the
+     * stack: [rsp]=0 return slot, [rsp+8]=start, [rsp+16]=param
+     * (kernel32's thread trampoline reads them there). */
+    uint64_t zero = 0;
+    proc_write_bytes(p, stack_base - 24, &zero, 8);
+    proc_write_bytes(p, stack_base - 16, &start, 8);
+    proc_write_bytes(p, stack_base - 8, &param, 8);
+    t->gs_base = (uint64_t)teb;
+    t->fs_base = 0;
+    memset(&t->resume, 0, sizeof(t->resume));
+    t->resume.rip = entry;
+    t->resume.rflags = 0x202;
+    t->resume.rsp = stack_base - 24;
+    t->resume.rcx = start;
+    t->resume.rdx = param;
+    t->resume.valid = 1;
+    task_start(t);
+    *tid_out = t->id;
+    return 0;
+}
+
+int process_mprotect(uint64_t addr, uint64_t len, uint64_t prot)
+{
+    task_t *t = task_current();
+    if (!t->is_user)
+        return -TUSHI_EPERM;
+    if (len == 0 || (addr & (PAGE - 1)) != 0)
+        return -TUSHI_EINVAL;
+    if ((prot & TUSHI_PROT_WRITE) && (prot & TUSHI_PROT_EXEC))
+        return -TUSHI_EINVAL; /* W^X */
+    if (prot & ~(uint64_t)(TUSHI_PROT_READ | TUSHI_PROT_WRITE |
+                           TUSHI_PROT_EXEC))
+        return -TUSHI_EINVAL;
+    uint64_t end = align_up(addr + len, PAGE);
+    if (end < addr || !tushi_user_range_ok(addr, end - addr))
+        return -TUSHI_EINVAL;
+    process_t *p = t->proc;
+    vmm_t v;
+    proc_vmm(p, &v);
+    /* Validate first: every page mapped USER, no shm/fb ranges. */
+    for (uint64_t a = addr; a < end; a += PAGE) {
+        uint64_t pte = 0;
+        if (vmm_walk_leaf(&v, a, &pte) != 0 || !(pte & VMM_USER))
+            return -TUSHI_ENOMEM; /* ENOMEM like Linux unmapped */
+    }
+    for (int i = 0; i < PROCESS_MAX_SHM; i++) {
+        if (!p->shm_maps[i].va)
+            continue;
+        uint64_t s0 = p->shm_maps[i].va;
+        uint64_t s1 = s0 + p->shm_maps[i].pages * PAGE;
+        if (addr < s1 && s0 < end)
+            return -TUSHI_EINVAL;
+    }
+    if (p->fb_va) { /* framebuffer: as munmap, review */
+        uint64_t s1 = p->fb_va + p->fb_pages * PAGE;
+        if (addr < s1 && p->fb_va < end)
+            return -TUSHI_EINVAL;
+    }
+    uint64_t flags = VMM_USER;
+    if (prot != 0)
+        flags |= VMM_PRESENT;
+    if (prot & TUSHI_PROT_WRITE)
+        flags |= VMM_WRITE;
+    if (!(prot & TUSHI_PROT_EXEC))
+        flags |= VMM_NX;
+    for (uint64_t a = addr; a < end; a += PAGE) {
+        if (vmm_protect(&v, a, flags) != 0)
+            return -TUSHI_EINVAL;
+        hal_invlpg(a);
+    }
+    klog(LOG_INFO, "proc", "mprotect %x len=%u prot=%u", addr,
+         end - addr, prot);
+    return 0;
+}
+
+int64_t process_mmap_file(int fd, uint64_t offset, uint64_t len,
+                          uint64_t prot)
+{
+    task_t *t = task_current();
+    if (!t->is_user || len == 0)
+        return -TUSHI_EINVAL;
+    tushi_stat_t st;
+    if (vfs_fstat_fd(t, fd, &st) != 0)
+        return -TUSHI_EBADF;
+    if (st.is_dir)
+        return -TUSHI_EISDIR;
+    int64_t va = process_mmap(len, prot);
+    if (va < 0)
+        return va;
+    /* Private copy: fill from the file, zero past EOF (the
+     * anonymous pages are already zero). Writes never go back
+     * to the file and MAP_SHARED is refused by the caller. */
+    uint8_t buf[4096];
+    uint64_t done = 0;
+    while (done < len) {
+        uint64_t chunk = len - done;
+        if (chunk > sizeof(buf))
+            chunk = sizeof(buf);
+        int64_t got = vfs_pread_kernel(t, fd, buf, chunk,
+                                       offset + done);
+        if (got < 0) {
+            process_munmap((uint64_t)va, len);
+            return got;
+        }
+        if (got == 0)
+            break;
+        /* The mapping may be RX: write through the page tables. */
+        if (proc_write_bytes(t->proc, (uint64_t)va + done, buf,
+                             (uint64_t)got) != 0) {
+            process_munmap((uint64_t)va, len);
+            return -TUSHI_EIO;
+        }
+        done += (uint64_t)got;
+        if ((uint64_t)got < chunk)
+            break;
+    }
+    return va;
+}
+
+int process_rw_current(uint64_t va, void *buf, uint64_t len, int write)
+{
+    task_t *t = task_current();
+    if (!t->is_user)
+        return -TUSHI_EPERM;
+    process_t *p = t->proc;
+    vmm_t v;
+    proc_vmm(p, &v);
+    uint64_t done = 0;
+    while (done < len) {
+        uint64_t cur = va + done;
+        uint64_t pte = 0;
+        if (vmm_walk(&v, cur, &pte, NULL) != 0 || !(pte & VMM_USER))
+            return -TUSHI_EFAULT;
+        if (write && !(pte & VMM_WRITE))
+            return -TUSHI_EFAULT;
+        uint64_t pa = (pte & VMM_ADDR_MASK) + (cur & (PAGE - 1));
+        uint64_t chunk = PAGE - (cur & (PAGE - 1));
+        if (chunk > len - done)
+            chunk = len - done;
+        if (write)
+            memcpy(phys_ptr(pa), (const uint8_t *)buf + done,
+                   (size_t)chunk);
+        else
+            memcpy((uint8_t *)buf + done, phys_ptr(pa), (size_t)chunk);
+        done += chunk;
+    }
+    return 0;
 }

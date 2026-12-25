@@ -25,6 +25,9 @@ void pic_eoi(uint8_t irq);
 void pic_mask(uint8_t irq);
 void pic_unmask(uint8_t irq);
 
+/* Mask every line on both PICs (APIC takeover). */
+void pic_mask_all(void);
+
 /* Spurious-interrupt check for IRQ7 and IRQ15: reads the in-service
  * register via OCW3 and returns 1 if the IRQ bit is not set, meaning
  * the interrupt was spurious and must not be EOI'd on that PIC

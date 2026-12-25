@@ -117,4 +117,155 @@ __attribute__((noreturn)) static inline void lx_exit_group(lx_long code)
         __asm__ volatile("hlt");
 }
 
+
+/* ---- M11 fase 5: pipes, signals, fork/clone, futex, dirs ---- */
+#define LX_SYS_OPEN 2
+#define LX_SYS_STAT 4
+#define LX_SYS_FSTAT 5
+#define LX_SYS_LSTAT 6
+#define LX_SYS_POLL 7
+#define LX_SYS_LSEEK 8
+#define LX_SYS_MPROTECT 10
+#define LX_SYS_RT_SIGACTION 13
+#define LX_SYS_RT_SIGPROCMASK 14
+#define LX_SYS_RT_SIGRETURN 15
+#define LX_SYS_IOCTL 16
+#define LX_SYS_PREAD64 17
+#define LX_SYS_PWRITE64 18
+#define LX_SYS_ACCESS 21
+#define LX_SYS_PIPE 22
+#define LX_SYS_SELECT 23
+#define LX_SYS_DUP 32
+#define LX_SYS_DUP2 33
+#define LX_SYS_PAUSE 34
+#define LX_SYS_NANOSLEEP 35
+#define LX_SYS_ALARM 37
+#define LX_SYS_SOCKET 41
+#define LX_SYS_CLONE 56
+#define LX_SYS_FORK 57
+#define LX_SYS_VFORK 58
+#define LX_SYS_EXECVE 59
+#define LX_SYS_EXIT 60
+#define LX_SYS_WAIT4 61
+#define LX_SYS_KILL 62
+#define LX_SYS_FCNTL 72
+#define LX_SYS_GETCWD 79
+#define LX_SYS_CHDIR 80
+#define LX_SYS_MKDIR 83
+#define LX_SYS_RMDIR 84
+#define LX_SYS_UNLINK 87
+#define LX_SYS_GETUID 102
+#define LX_SYS_GETGID 104
+#define LX_SYS_SETUID 105
+#define LX_SYS_SETGID 106
+#define LX_SYS_GETPPID 110
+#define LX_SYS_RT_SIGPENDING 127
+#define LX_SYS_RT_SIGSUSPEND 130
+#define LX_SYS_ARCH_PRCTL 158
+#define LX_SYS_GETTID 186
+#define LX_SYS_TKILL 200
+#define LX_SYS_FUTEX 202
+#define LX_SYS_GETDENTS64 217
+#define LX_SYS_SET_TID_ADDRESS 218
+#define LX_SYS_TGKILL 234
+#define LX_SYS_PIPE2 293
+#define LX_SYS_DUP3 292
+#define LX_SYS_PPOLL 271
+#define LX_SYS_NEWFSTATAT 262
+
+#define LX_O_RDWR 2
+#define LX_O_APPEND 02000
+#define LX_O_NONBLOCK 04000
+#define LX_O_CLOEXEC 02000000
+#define LX_O_DIRECTORY 0200000
+#define LX_O_EXCL 0200
+#define LX_PROT_EXEC 4
+#define LX_PROT_NONE 0
+#define LX_MAP_SHARED 0x01
+#define LX_MAP_FIXED 0x10
+#define LX_SEEK_SET 0
+#define LX_SEEK_CUR 1
+#define LX_SEEK_END 2
+#define LX_POLLIN 0x1
+#define LX_POLLOUT 0x4
+#define LX_POLLERR 0x8
+#define LX_POLLHUP 0x10
+#define LX_F_DUPFD 0
+#define LX_F_GETFD 1
+#define LX_F_SETFD 2
+#define LX_F_GETFL 3
+#define LX_F_SETFL 4
+#define LX_FD_CLOEXEC 1
+#define LX_TIOCGWINSZ 0x5413
+#define LX_FIONREAD 0x541b
+
+#define LX_SIGHUP 1
+#define LX_SIGINT 2
+#define LX_SIGQUIT 3
+#define LX_SIGILL 4
+#define LX_SIGTRAP 5
+#define LX_SIGABRT 6
+#define LX_SIGBUS 7
+#define LX_SIGFPE 8
+#define LX_SIGKILL 9
+#define LX_SIGUSR1 10
+#define LX_SIGSEGV 11
+#define LX_SIGUSR2 12
+#define LX_SIGPIPE 13
+#define LX_SIGALRM 14
+#define LX_SIGTERM 15
+#define LX_SIGCHLD 17
+#define LX_SIGCONT 18
+#define LX_SIGSTOP 19
+#define LX_SIGTSTP 20
+#define LX_SIG_BLOCK 0
+#define LX_SIG_UNBLOCK 1
+#define LX_SIG_SETMASK 2
+#define LX_SA_RESTORER 0x04000000UL
+#define LX_SA_SIGINFO 0x4UL
+#define LX_SIG_DFL ((void *)0)
+#define LX_SIG_IGN ((void *)1)
+
+#define LX_CLONE_VM 0x00000100UL
+#define LX_CLONE_FS 0x00000200UL
+#define LX_CLONE_FILES 0x00000400UL
+#define LX_CLONE_SIGHAND 0x00000800UL
+#define LX_CLONE_THREAD 0x00010000UL
+#define LX_CLONE_SETTLS 0x00080000UL
+#define LX_CLONE_PARENT_SETTID 0x00100000UL
+#define LX_CLONE_CHILD_CLEARTID 0x00200000UL
+#define LX_CLONE_CHILD_SETTID 0x01000000UL
+#define LX_ARCH_SET_FS 0x1002
+#define LX_FUTEX_WAIT 0
+#define LX_FUTEX_WAKE 1
+#define LX_FUTEX_PRIVATE 128
+
+#define LX_EAGAIN 11
+#define LX_EFAULT 14
+#define LX_EINVAL 22
+#define LX_EPIPE 32
+#define LX_ESPIPE 29
+#define LX_ENOTTY 25
+#define LX_ECHILD 10
+
+struct lx_sigaction {
+    void *handler;
+    unsigned long flags;
+    void *restorer;
+    unsigned long mask[2];
+};
+struct lx_pollfd { int fd; short events; short revents; };
+struct lx_timespec { long tv_sec; long tv_nsec; };
+struct lx_stat {
+    unsigned long st_dev, st_ino, st_nlink;
+    unsigned int st_mode, st_uid, st_gid, __pad0;
+    unsigned long st_rdev;
+    long st_size, st_blksize, st_blocks;
+    long atime, atime_nsec, mtime, mtime_nsec, ctime, ctime_nsec;
+    long __unused[3];
+};
+
+static inline lx_long lx3(lx_long n, lx_long a, lx_long b, lx_long c)
+{ return lx_sys6(n, a, b, c, 0, 0, 0); }
+
 #endif /* LINUX_SYS_H */

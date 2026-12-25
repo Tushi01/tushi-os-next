@@ -1,9 +1,9 @@
 # compat/linux/
 
-Stato: **IN CORSO (M6)** — parser ELF64 e app di test presenti nel
-repo; il lato kernel (loader + traduzione syscall) e' lavoro del
-coordinatore in M6 e la verifica in QEMU e' pendente. Nessuna
-feature e' dichiarata funzionante finche' quel test non passa.
+Stato: **IMPLEMENTATO + TESTATO** in QEMU (M6, esteso M11 fase 5: vedi docs/COMPAT-*.md e ADR-013) per l'app nominata
+`linux_hello`; loader e traduzione syscall in `kernel/process.c` +
+`kernel/syscall.c`. Nessun claim generico: tabella verificata in
+`docs/COMPAT-LINUX.md`.
 
 Layer di compatibilita' Linux: eseguire binari ELF64 x86-64 statici
 traducendo le syscall Linux sull'ABI nativa.

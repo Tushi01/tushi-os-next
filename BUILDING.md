@@ -23,17 +23,22 @@ con il comando sopra. Il repo non dipende da nulla fuori da `build/`.
 ## Comandi
 
 ```sh
-make            # build/BOOTX64.EFI + build/kernel.elf + build/esp.img
-make test-host  # unit test host
-make test-boot  # boot test QEMU (marker + screendump + negativi)
+make            # BOOTX64.EFI + kernel.elf + esp.img + dischi TushiFS
+make test-host  # unit test host (ASan/UBSan)
+make test-boot  # boot test QEMU M1-M10 (marker, screendump, negativi,
+                # fault indotti, GUI, compat, installer, update A/B)
 make test       # entrambi
+make release    # artefatti 0.1.0-rc1 + SHA256SUMS in build/release/
 make run        # QEMU interattivo, seriale su stdio, Ctrl-A X per uscire
 make clean
 ```
 
 Build da un comando (non bit-riproducibile: PE e FAT portano timestamp), warning aggressivi
-(`-Wall -Wextra -Werror`). Nessuna dipendenza terza nel codice M0/M1:
-header UEFI e font scritti da noi.
+(`-Wall -Wextra -Werror`). Nessuna dipendenza terza nel codice:
+header UEFI, font e driver scritti da noi. Dipendenze host complete:
+clang, lld, gcc (host test/mkimage), make, python3, mtools,
+qemu-system-x86 + ovmf (boot test), python3-pil opzionale per gli
+screendump PNG (senza, i PPM restano e lo SKIP e' contato).
 
 ## Debug
 

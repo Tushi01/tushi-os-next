@@ -59,6 +59,57 @@
 #define TUSHI_SYS_DISK_INFO 38 /* (index, out tushi_disk_info_t) (M10) */
 #define TUSHI_SYS_DISK_READ 39 /* (index, lba, buf, sectors) root (M10) */
 #define TUSHI_SYS_DISK_WRITE 40 /* (index, lba, buf, sectors) root (M10) */
+#define TUSHI_SYS_GETGID  41 /* () -> gid (M11) */
+#define TUSHI_SYS_SETGID  42 /* (gid) -> 0, root only (M11) */
+#define TUSHI_SYS_SPAWN_EX 43 /* (path, argv_blob, blob_len,
+                                 tushi_spawn_cred_t*) -> pid (M11):
+                                 explicit child uid/gid/caps; only a
+                                 root parent may differ from itself
+                                 or grant capabilities */
+#define TUSHI_SYS_GETCAPS 44 /* () -> capability mask (M11) */
+#define TUSHI_SYS_HWINFO  45 /* (out tushi_hwinfo_t) -> 0 (M11 fase 4):
+                                CPU/RAM/ACPI/PCI hardware report */
+
+/* Windows compat runtime services (M11 fase 5): implemented by the
+ * kernel loader registry, called only by our kernel32.dll.
+ * WIN_LOAD_LIBRARY(name_ptr, out tushi_win_module_info_t) -> base
+ * WIN_FREE_LIBRARY(base, phase, out) phase 0=prepare 1=commit
+ * WIN_GET_MODULE(name_ptr_or_0, out) -> base
+ * WIN_GET_PROC(base, name_ptr_or_ordinal, out_addr) -> 0
+ * WIN_CREATE_THREAD(start, param, out_tid) -> handle(tid)
+ * WIN_WAIT_THREAD(tid, timeout_ticks, out_code) -> 1 done/0 timeout
+ * WIN_EXIT_THREAD(code) noreturn; WIN_GET_TID() -> tid */
+#define TUSHI_SYS_WIN_LOAD_LIBRARY 46
+#define TUSHI_SYS_WIN_FREE_LIBRARY 47
+#define TUSHI_SYS_WIN_GET_MODULE   48
+#define TUSHI_SYS_WIN_GET_PROC     49
+#define TUSHI_SYS_WIN_CREATE_THREAD 50
+#define TUSHI_SYS_WIN_WAIT_THREAD  51
+#define TUSHI_SYS_WIN_EXIT_THREAD  52
+#define TUSHI_SYS_WIN_GET_TID      53
+typedef struct {
+    uint64_t base;
+    uint64_t entry;       /* DllMain VA, 0 if none */
+    uint64_t tls_callbacks; /* VA of callback array, 0 if none */
+    uint32_t newly_loaded;
+    uint32_t refcount;
+} tushi_win_module_info_t;
+
+/* Capabilities (M11, ADR-010): granted explicitly at spawn by
+ * init/root only, never inherited by ordinary spawn, never
+ * delegable by a non-root parent. uid 0 implicitly holds all. */
+#define TUSHI_CAP_DISPLAY (1u << 0) /* fb_claim + input_read + shm_map_for */
+#define TUSHI_CAP_DISK    (1u << 1) /* raw disk info/read/write */
+#define TUSHI_CAP_NET_RAW (1u << 2) /* ICMP ping (raw network) */
+#define TUSHI_CAP_ALL     (TUSHI_CAP_DISPLAY | TUSHI_CAP_DISK | \
+                           TUSHI_CAP_NET_RAW)
+
+typedef struct {
+    uint32_t uid;
+    uint32_t gid;
+    uint32_t caps;
+    uint32_t reserved;
+} tushi_spawn_cred_t;
 
 #define TUSHI_EINVAL 1
 #define TUSHI_EFAULT 2
@@ -79,6 +130,9 @@
 #define TUSHI_EPERM  17
 #define TUSHI_ENOTTY 18
 #define TUSHI_EAGAIN 19
+#define TUSHI_EPIPE 20
+#define TUSHI_EINTR 21
+#define TUSHI_ESPIPE 22
 
 #define TUSHI_IPC_DATA_MAX 56
 #define TUSHI_IPC_MSG_SIZE 64
@@ -96,6 +150,7 @@ typedef struct {
  * READ_ONLY only the read bit. Both bits together is EINVAL. */
 #define TUSHI_OPEN_WRITE_ONLY 4
 #define TUSHI_OPEN_READ_ONLY  8
+#define TUSHI_OPEN_APPEND     16 /* seek-to-end on every write */
 
 /* mmap protection bits (M5). W+X together is refused (W^X). */
 #define TUSHI_PROT_READ  1
@@ -118,7 +173,7 @@ typedef struct {
     uint32_t is_dir;
     uint32_t perms;
     uint32_t owner_uid;
-    uint32_t reserved;
+    uint32_t owner_gid;
 } tushi_stat_t;
 
 /* ---- M7 display / input / shared memory ---- */
@@ -168,10 +223,13 @@ typedef struct {
     int64_t id;    /* shared-memory object id */
 } tushi_shm_info_t;
 
+#define TUSHI_PROC_FLAG_SESSION_LEADER 1u /* spawned directly by init */
+#define TUSHI_PROC_FLAG_ORPHANED 2u /* reparented to init after parent death */
 typedef struct {
     int32_t pid, parent_pid;
     uint32_t state; /* 1 runnable 2 running 3 sleeping 4 blocked 5 zombie */
-    uint32_t is_user, personality, uid;
+    uint32_t is_user, personality, uid, gid, caps;
+    uint32_t flags; /* TUSHI_PROC_FLAG_* */
     uint64_t cpu_ticks, syscall_count;
     char name[16];
 } tushi_proc_info_t;
@@ -195,8 +253,9 @@ typedef struct {
     uint64_t rx_packets, tx_packets;
 } tushi_net_info_t;
 
-/* M10 raw disk access (installer/updater, root only). index counts
- * virtio-blk disks in PCI order; is_root marks the mounted root. */
+/* M10 raw disk access (installer/updater: uid 0 or CAP_DISK).
+ * index counts registered disks (virtio-blk + AHCI); is_root marks
+ * the mounted root. */
 typedef struct {
     uint64_t sectors;
     uint32_t index;
@@ -205,6 +264,29 @@ typedef struct {
     uint64_t esp_sectors;
 } tushi_disk_info_t;
 #define TUSHI_DISK_MAX_SECTORS 128u /* per syscall, 64 KiB cap */
+
+/* Hardware report (M11 fase 4). driver is the kernel driver that
+ * binds the device, or "none"/"*-planned" honestly. */
+#define TUSHI_HWINFO_PCI_MAX 24
+typedef struct {
+    uint16_t vendor, device;
+    uint8_t bus, dev, fn, class_code, subclass, prog_if, irq_line;
+    uint8_t reserved;
+    char driver[16];
+} tushi_hw_pci_t;
+typedef struct {
+    char cpu_vendor[16];
+    char cpu_brand[64];
+    uint32_t cpu_family, cpu_model, cpu_stepping;
+    uint32_t cpus_present, cpus_online;
+    uint32_t apic_mode; /* 1 = LAPIC+IOAPIC, 0 = PIC+PIT fallback */
+    uint32_t ioapic_count, acpi_tables;
+    uint64_t ram_mib, free_mib;
+    uint32_t fb_width, fb_height;
+    uint32_t pci_count; /* entries valid in pci[] */
+    uint32_t pci_total; /* devices found (may exceed pci_count) */
+    tushi_hw_pci_t pci[TUSHI_HWINFO_PCI_MAX];
+} tushi_hwinfo_t;
 
 #define TUSHI_USER_LIMIT 0x0000800000000000ULL
 #define TUSHI_SYSCALL_MAX_TRANSFER 65536ULL

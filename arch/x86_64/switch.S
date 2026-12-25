@@ -146,4 +146,32 @@ syscall_entry:
     sysretq
     .size syscall_entry, . - syscall_entry
 
+
+/* _Noreturn void enter_user_frame(const user_frame_t *f)
+ * Resume ring 3 with a full saved context (fork/clone/thread):
+ * struct offsets must match user_frame_t in kernel/process.h:
+ * rax0 rbx8 rcx16 rdx24 rsi32 rdi40 rbp48 r8..r15 56..112,
+ * rip120 rflags128 rsp136. Uses SYSRET: rcx=rip, r11=rflags. */
+    .globl enter_user_frame
+    .type enter_user_frame, @function
+enter_user_frame:
+    movq %rdi, %rax
+    movq 136(%rax), %rsp
+    movq 120(%rax), %rcx
+    movq 128(%rax), %r11
+    movq 8(%rax), %rbx
+    movq 24(%rax), %rdx
+    movq 32(%rax), %rsi
+    movq 40(%rax), %rdi
+    movq 48(%rax), %rbp
+    movq 56(%rax), %r8
+    movq 64(%rax), %r9
+    movq 72(%rax), %r10
+    movq 88(%rax), %r12
+    movq 96(%rax), %r13
+    movq 104(%rax), %r14
+    movq 112(%rax), %r15
+    movq 0(%rax), %rax
+    sysretq
+    .size enter_user_frame, . - enter_user_frame
     .section .note.GNU-stack, "", @progbits

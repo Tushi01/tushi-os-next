@@ -1,10 +1,9 @@
 # compat/windows/
 
-Stato: **M6 in corso** — parser PE32+, `kernel32.dll` nostra e app
-Windows di test sono implementati e compilano sull'host; il loader
-kernel che li mappa ed esegue in QEMU è lavoro del coordinatore e
-**non è ancora stato provato end-to-end**. Nessuna feature qui sotto
-è dichiarata funzionante in VM finché il boot test non la esercita.
+Stato: **IMPLEMENTATO + TESTATO** in QEMU (M6, esteso M11 fase 5: vedi docs/COMPAT-*.md e ADR-013) per le app nominate
+`win_hello`/`win_bad`; loader PE in `kernel/process.c`. Nessun claim
+generico: tabella verificata in `docs/COMPAT-WINDOWS.md`. Il testo
+sotto resta il contratto col loader.
 
 Implementazione pulita da specifiche ABI pubbliche (PE/COFF, Win32):
 nessun codice Wine/Windows copiato.
@@ -28,7 +27,8 @@ nessun codice Wine/Windows copiato.
   PEB+0x30 ProcessHeap = arena heap azzerata da 64 KiB.
   Costanti in `win32.h` (`TUSHI_TEB_*`, `TUSHI_PEB_*`,
   `TUSHI_WIN_HEAP_SIZE`).
-- `DllEntry` **non viene chiamato** dal loader M6: tutto lo stato
+- `DllEntry` **viene chiamato** dal loader (M11 fase 5, attach/
+  detach + TLS callback; prima M6 non lo chiamava): lo stato
   della DLL è inizializzato pigramente. La DLL ha bisogno di
   `.data`/`.bss` scrivibili per-processo (tabella VirtualAlloc).
 - Base preferite: exe `0x140000000`, `kernel32.dll` `0x180000000`.

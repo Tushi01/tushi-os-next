@@ -99,10 +99,16 @@ int vmm_unmap(vmm_t *v, uint64_t va, uint64_t *old_pa_out);
  * page, 2 for a 2 MiB page). Returns -1 when va is not mapped. */
 int vmm_walk(const vmm_t *v, uint64_t va, uint64_t *pte_out,
              int *level_out);
+int vmm_walk_leaf(const vmm_t *v, uint64_t va, uint64_t *pte_out);
 
 /* Translate va to a full physical address including the in-page offset.
  * Returns 0 on success, -1 when va is not mapped or pa_out is NULL. */
 int vmm_translate(const vmm_t *v, uint64_t va, uint64_t *pa_out);
+
+/* Change the permission bits (PRESENT/WRITE/USER/NX) of the 4 KiB
+ * leaf at va, preserving the physical address and cache bits.
+ * 0 ok, -1 unmapped, -3 huge leaf. Caller flushes the TLB. */
+int vmm_protect(vmm_t *v, uint64_t va, uint64_t flags);
 
 #ifdef __cplusplus
 }

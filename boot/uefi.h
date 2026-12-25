@@ -160,15 +160,16 @@ struct efi_file {
                        const efi_char16 *file_name, uint64_t open_mode,
                        uint64_t attributes);
     efi_status (*close)(efi_file *self);
-    void *delete_;
+    efi_status (*delete_)(efi_file *self);
     efi_status (*read)(efi_file *self, uint64_t *buffer_size, void *buffer);
-    void *write;
+    efi_status (*write)(efi_file *self, uint64_t *buffer_size,
+                        const void *buffer);
     void *get_position;
-    void *set_position;
+    efi_status (*set_position)(efi_file *self, uint64_t position);
     efi_status (*get_info)(efi_file *self, const efi_guid *info_type,
                            uint64_t *buffer_size, void *buffer);
     void *set_info;
-    void *flush;
+    efi_status (*flush)(efi_file *self);
 };
 
 typedef struct {
@@ -188,6 +189,8 @@ typedef struct {
 } efi_file_info;
 
 #define EFI_FILE_MODE_READ 0x1ULL
+#define EFI_FILE_MODE_WRITE 0x2ULL
+#define EFI_FILE_MODE_CREATE 0x8000000000000000ULL
 
 /* Graphics Output Protocol. */
 typedef struct {

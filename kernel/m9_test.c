@@ -11,6 +11,7 @@
 #include "serial.h"
 #include "pit.h"
 #include "ahci.h"
+#include "nvme.h"
 #include "uhci.h"
 #include "ac97.h"
 #include "net.h"
@@ -179,6 +180,101 @@ fail:
     return -1;
 }
 
+/* --- NVMe: same safe-scratch discipline as AHCI --- */
+static int test_nvme(void)
+{
+    static blockdev_t dev;
+    if (nvme_init(&dev) != 0) {
+        serial_puts("M9-SKIP-NVME\n");
+        return 0;
+    }
+    static uint8_t sec0[512];
+    if (dev.read(dev.ctx, 0, 1, sec0) != 0)
+        goto fail;
+    int zero = 1;
+    for (int i = 0; i < 512; i++)
+        if (sec0[i] != 0)
+            zero = 0;
+    if (!zero) {
+        /* Somebody's filesystem: never write. Presence + identify
+         * + sector-0 read still prove the driver path. */
+        serial_puts("NVME-PRESENT-UNSAFE-SKIP-WRITE\n");
+        return 0;
+    }
+    marker_u64("NVME_SECTORS=", nvme_sectors());
+    if (dev.sector_count < 16384)
+        goto fail;
+    static uint8_t buf[4096];
+    if (dev.read(dev.ctx, 2048, 8, buf) != 0)
+        goto fail;
+    int existed = 1;
+    for (uint64_t i = 0; i < sizeof(buf); i++)
+        if (buf[i] != ahci_pattern(i))
+            existed = 0;
+    if (!existed) {
+        for (uint64_t i = 0; i < sizeof(buf); i++)
+            buf[i] = ahci_pattern(i);
+        if (dev.write(dev.ctx, 2048, 8, buf) != 0)
+            goto fail;
+        if (dev.flush && dev.flush(dev.ctx) != 0)
+            goto fail;
+        memset(buf, 0, sizeof(buf));
+        if (dev.read(dev.ctx, 2048, 8, buf) != 0)
+            goto fail;
+        for (uint64_t i = 0; i < sizeof(buf); i++)
+            if (buf[i] != ahci_pattern(i))
+                goto fail;
+    } else {
+        serial_puts("NVME-PERSIST-OK\n");
+    }
+    static win_ctx_t win;
+    static blockdev_t wdev;
+    win.inner = &dev;
+    win.off = 4096;
+    win.count = dev.sector_count - 4096;
+    if (win.count > 65536)
+        win.count = 65536;
+    wdev.ctx = &win;
+    wdev.sector_count = win.count;
+    wdev.read = win_read;
+    wdev.write = win_write;
+    wdev.flush = win_flush;
+    static tushifs_t fs;
+    int rc = tushifs_mount(&fs, &wdev);
+    if (rc == TUSHIFS_ERR_BLANK) {
+        if (tushifs_format(&wdev) != 0)
+            goto fail;
+        rc = tushifs_mount(&fs, &wdev);
+    }
+    if (rc != 0)
+        goto fail;
+    tushifs_stat_t st;
+    if (tushifs_stat(&fs, "/nvme-hello.txt", &st) != 0) {
+        if (tushifs_create(&fs, "/nvme-hello.txt", 0) != 0)
+            goto fail;
+        const char *msg = "tushi-nvme-tushifs-ok\n";
+        uint64_t wrote = 0;
+        if (tushifs_write(&fs, "/nvme-hello.txt", 0, msg, 22,
+                          &wrote) != 0 || wrote != 22)
+            goto fail;
+    }
+    char rbuf[32];
+    uint64_t got = 0;
+    if (tushifs_read(&fs, "/nvme-hello.txt", 0, rbuf, 22, &got) != 0 ||
+        got != 22)
+        goto fail;
+    const char *want = "tushi-nvme-tushifs-ok\n";
+    for (int i = 0; i < 22; i++)
+        if (rbuf[i] != want[i])
+            goto fail;
+    serial_puts("NVME-TUSHIFS-OK\n");
+    serial_puts("NVME-OK\n");
+    return 1;
+fail:
+    serial_puts("M9-FAIL-NVME\n");
+    return -1;
+}
+
 /* --- USB HID: enumerate, then wait briefly for injected input --- */
 static int test_usb(void)
 {
@@ -309,38 +405,32 @@ static void production_init(void)
     (void)ac97_init();
 }
 
-int m9_selftest(int level)
+int m9_selftest(int level, int gate)
 {
-    /* ACPI parse (informational; CPU count declared, no SMP claim). */
-    if (g_acpi_rsdp && acpi_init(g_acpi_rsdp) == 0) {
-        const acpi_info_t *ai = acpi_info();
-        marker_u64("ACPI_CPUS=", ai ? ai->cpu_count : 0);
-        serial_puts("ACPI-OK\n");
-    } else {
-        serial_puts("M9-SKIP-ACPI\n");
-    }
+    /* ACPI parse + APIC switch happen in main.c phase 2 (M11
+     * fase 4), before the scheduler; markers ACPI-OK/APIC-OK or
+     * APIC-FALLBACK are already emitted by the time we run. */
 
-    /* Destructive/network self-test ONLY on mkimage-built live/test
-     * disks carrying /etc/m9-selftest (adversarial review M9/M10:
-     * sector-0-zero is not proof a disk is scratch, and a normal
-     * boot must not write disks, play tones or emit test traffic).
-     * Installed systems do not carry the marker. */
-    tushi_stat_t mst;
-    if (!vfs_mounted() ||
-        vfs_stat_kernel("/etc/m9-selftest", &mst) != 0) {
+    /* Destructive/network self-test ONLY behind the live/test
+     * gate (M11 F4: \\SELFTEST on ESP or /etc/selftest on root;
+     * installed systems carry neither). A normal boot must not
+     * write disks, play tones or emit test traffic. */
+    if (!gate) {
         serial_puts("M9-SKIP-SELFTEST\n");
         production_init();
         return level;
     }
     int ahci = test_ahci();
+    int nvme = test_nvme();
     int usb = test_usb();
     int audio = test_audio();
     int net = test_net();
-    if (ahci == 1 && usb == 1 && audio == 1 && net == 1) {
+    if (ahci == 1 && nvme == 1 && usb == 1 && audio == 1 &&
+        net == 1) {
         serial_puts("TUSHI-NEXT-M9-OK\n");
         return 9;
     }
-    if (ahci < 0 || usb < 0 || audio < 0 || net < 0)
+    if (ahci < 0 || nvme < 0 || usb < 0 || audio < 0 || net < 0)
         serial_puts("M9-SELFTEST-FAIL\n");
     return level;
 }

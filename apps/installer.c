@@ -117,11 +117,20 @@ static const char *const system_files[] = {
     "/bin/welcome", "/bin/demo", "/bin/explorer", "/bin/terminal",
     "/bin/text", "/bin/calculator", "/bin/taskmgr", "/bin/settings",
     "/bin/netinfo", "/bin/installer", "/bin/updater",
-    "/bin/linux-hello", "/bin/win-hello.exe",
-    /* Hostile-image fixtures the M5/M6 self-tests require; without
-     * them an installed system fails M5 and never autostarts the
-     * desktop/shell (found by the M10 boot test). */
-    "/bin/bad-elf", "/bin/win-bad.exe", NULL
+    "/bin/serviced",
+    "/bin/linux-hello", "/bin/win-hello.exe", NULL
+    /* Hostile-image fixtures (bad-elf, win-bad.exe) are NOT
+     * installed (M11 F4): self-tests are gated to live/test
+     * images, an installed system never needs them. */
+};
+
+/* Compat runtime libraries (review: user32/dynamic loader were
+ * live-only, so an installed system could not run win-gui or
+ * dynamically linked Linux apps at all). Test apps/fixtures
+ * (linux-posix, win-posix, testdll, ...) stay live-only. */
+static const char *const lib_files[] = {
+    "/lib/kernel32.dll", "/lib/user32.dll",
+    "/lib/ld-tushi.so.1", "/lib/libtushilinux.so.1", NULL
 };
 
 static int copy_to_tushifs(tushifs_t *fs, const char *path, int exec)
@@ -183,9 +192,10 @@ int main(int argc, char **argv)
         if (!ok)
             return fail("bad username (a-z, 0-9, _-, max 32)");
     }
-    /* Test fixtures (published HMAC key + update packages) are NOT
-     * copied by default; only with this explicit flag, used by the
-     * boot test. A default install ships no known update key. */
+    /* Test update packages are NOT copied by default; only with
+     * this explicit flag, used by the boot test. No private or
+     * symmetric key ever ships: verification uses the embedded
+     * public key (M11). */
     int with_fixtures = argc > 4 &&
         strcmp(argv[4], "--with-test-update-fixtures") == 0;
     if (getuid() != 0)
@@ -207,10 +217,11 @@ int main(int argc, char **argv)
     /* Preflight: EVERYTHING must exist before we erase anything
      * (review M9/M10: missing system file used to surface after
      * GPT/ESP/root format, leaving a half-install). */
-    uint64_t efi_len = 0, kern_len = 0;
+    uint64_t efi_len = 0, kern_len = 0, ksig_len = 0;
     uint8_t *efi = read_whole_file("/install/BOOTX64.EFI", &efi_len);
     uint8_t *kern = read_whole_file("/install/KERNEL.ELF", &kern_len);
-    if (!efi || !kern)
+    uint8_t *ksig = read_whole_file("/install/KERNEL.SIG", &ksig_len);
+    if (!efi || !kern || !ksig || ksig_len != 64)
         return fail("missing /install payloads on live system");
     for (int i = 0; system_files[i]; i++) {
         tushi_stat_t st;
@@ -219,10 +230,12 @@ int main(int argc, char **argv)
             return fail("preflight: system file missing");
         }
     }
-    {
+    for (int i = 0; lib_files[i]; i++) {
         tushi_stat_t st;
-        if (stat("/lib/kernel32.dll", &st) != 0)
-            return fail("preflight: kernel32.dll missing");
+        if (stat(lib_files[i], &st) != 0 || st.is_dir) {
+            printf("installer: preflight missing %s\n", lib_files[i]);
+            return fail("preflight: library missing");
+        }
     }
 
     if (write_gpt(index, info.sectors, root_sectors) != 0)
@@ -242,12 +255,15 @@ int main(int argc, char **argv)
         return fail("esp bootloader write");
     if (fat32_write_file(&esp, "/KERNEL.ELF", kern, kern_len) != 0)
         return fail("esp kernel write");
+    if (fat32_write_file(&esp, "/KERNEL.SIG", ksig, ksig_len) != 0)
+        return fail("esp kernel sig write");
     const char *cfg = "slot=a\n";
     if (fat32_write_file(&esp, "/TUSHI.CFG", (const uint8_t *)cfg,
                          strlen(cfg)) != 0)
         return fail("esp cfg write");
     free(efi);
     free(kern);
+    free(ksig);
     printf("installer: ESP written\n");
 
     /* TushiFS root. */
@@ -267,14 +283,23 @@ int main(int argc, char **argv)
     for (int i = 0; system_files[i]; i++)
         if (copy_to_tushifs(&fs, system_files[i], 1) != 0)
             return fail("system copy");
-    if (copy_to_tushifs(&fs, "/lib/kernel32.dll", 0) != 0)
-        return fail("kernel32 copy");
+    for (int i = 0; lib_files[i]; i++)
+        if (copy_to_tushifs(&fs, lib_files[i], 0) != 0)
+            return fail("library copy");
     /* Initial user + config. */
     char home[64];
     strcpy(home, "/home/");
     strncpy(home + 6, username, sizeof(home) - 7);
     if (tushifs_create(&fs, home, 1) != 0)
         return fail("home mkdir");
+    /* /home + user home belong to uid/gid 1000 (M11 multiuser);
+     * everything else stays root-owned. */
+    tushifs_chown(&fs, "/home", 1000, 1000);
+    tushifs_chown(&fs, home, 1000, 1000);
+    /* /update belongs to the user so they can deposit a package;
+     * authenticity comes from the Ed25519 signature, not from
+     * who could write the file (review). */
+    tushifs_chown(&fs, "/update", 1000, 1000);
     char path[96];
     strcpy(path, home);
     strcat(path, "/welcome.txt");
@@ -288,16 +313,7 @@ int main(int argc, char **argv)
     strcat(userconf, "\nversion=0.1.0-rc1\n");
     if (write_text(&fs, "/etc/user.conf", userconf) != 0)
         return fail("user.conf write");
-    /* Shell self-test script (same content mkimage writes on the
-     * live disk); M5 runs sh --selftest against it at every boot. */
-    if (write_text(&fs, "/etc/shell-script",
-                   "help\n"
-                   "ls /bin\n"
-                   "cat /etc/motd\n"
-                   "echo shell-echo-ok\n"
-                   "run /bin/hello world\n"
-                   "exit\n") != 0)
-        return fail("shell-script write");
+    tushifs_chown(&fs, path, 1000, 1000);
     if (write_text(&fs, "/home/note.txt",
                    "Appunti di Tushi\n\n"
                    "Benvenuto in Tushi Text.\n"
@@ -308,17 +324,22 @@ int main(int argc, char **argv)
                    "Explorer naviga il vero TushiFS.\n"
                    "Text salva su disco, Terminal esegue comandi veri.\n") != 0)
         return fail("readme write");
+    tushifs_chown(&fs, "/home/note.txt", 1000, 1000);
+    tushifs_chown(&fs, "/home/readme.txt", 1000, 1000);
     if (write_text(&fs, "/etc/motd",
                    "Tushi OS NEXT 0.1.0-rc1 - sistema installato\n") != 0)
         return fail("motd write");
-    /* Desktop config + update key from live system when present. */
-    if (copy_to_tushifs(&fs, "/etc/desktop.conf", 0) != 0)
+    /* Desktop config from live system when present. */
+    if (copy_to_tushifs(&fs, "/home/desktop.conf", 0) != 0)
         printf("installer: no desktop.conf on live system, skipped\n");
+    else
+        tushifs_chown(&fs, "/home/desktop.conf", 1000, 1000);
     if (with_fixtures) {
-        if (copy_to_tushifs(&fs, "/etc/update.key", 0) == 0)
-            tushifs_chmod(&fs, "/etc/update.key", 0600);
         (void)copy_to_tushifs(&fs, "/update/pkg.tupd", 0);
+        (void)copy_to_tushifs(&fs, "/update/pkg3.tupd", 0);
         (void)copy_to_tushifs(&fs, "/update/corrupt.tupd", 0);
+        (void)copy_to_tushifs(&fs, "/update/wrongkey.tupd", 0);
+        (void)copy_to_tushifs(&fs, "/update/legacy.tupd", 0);
         printf("installer: test update fixtures copied (explicit flag)\n");
     }
     printf("INSTALL-OK disk=%llu user=%s\n",

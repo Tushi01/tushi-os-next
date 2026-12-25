@@ -1,9 +1,9 @@
 # arch/x86_64/
 
-Stato: **M2 in corso** — codice scritto e compilato con i flag kernel
-(freestanding, `-Wall -Wextra -Werror`), integrazione nel boot e test
-in QEMU a cura del coordinatore: finché non girano, nessuna feature è
-dichiarata funzionante end-to-end.
+Stato: **IMPLEMENTATO + TESTATO** in QEMU (M2, usato da M3 in poi:
+ring 3, syscall, IRQ driver). Il testo sotto descrive il contenuto
+M2; da M11 fase 4: APIC LAPIC+IOAPIC con fallback PIC+PIT, SMP
+con AP reali e scheduler sul BSP (ADR-012, docs/INTERRUPTS.md).
 
 Contenuto:
 
@@ -12,8 +12,9 @@ Contenuto:
 - `gdt.h`/`gdt.c` — GDT flat (kernel/user code+data) e TSS con rsp0 e
   IST1, `lgdt` + reload CS via far return + `ltr`. I segmenti user
   (DPL 3) sono preparati ma **non usati**: niente ring 3 in M2.
-- `idt.h`/`idt.c`/`isr.S` — IDT 256 gate, stub asm per vettori 0–47
-  (eccezioni CPU + IRQ PIC), frame `regs_t`, dispatch: `#BP`
+- `idt.h`/`idt.c`/`isr.S` — IDT 256 gate, stub asm per vettori
+  0–66 e 255 (eccezioni, IRQ legacy, timer LAPIC, IPI), frame
+  `regs_t`, dispatch: `#BP`
   riprendibile, altre eccezioni fatali (log + panic nel kernel),
   IRQ con handler registrati via `irq_register()` e gestione spurious
   IRQ7/IRQ15. `#DF` gira su IST1.
@@ -28,8 +29,7 @@ Limiti dichiarati M2:
 - Interrupt controller: **PIC 8259, non APIC** (niente local APIC /
   IOAPIC, niente MSI).
 - **SMP no**: un solo core, niente strutture per-CPU.
-- Segmenti user presenti in GDT ma nessun codice ring 3, niente
-  syscall.
+- Segmenti user usati da M3 (ring 3 + syscall SYSCALL/SYSRET).
 - Timer: solo PIT; niente HPET/APIC timer, niente calibrazione TSC.
 
 Vedi `ROADMAP.md` e `ARCHITECTURE.md` nella root del repo.

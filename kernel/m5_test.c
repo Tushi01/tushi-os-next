@@ -22,6 +22,7 @@ static int spawn_wait(const char *path, int argc,
     opts.argc = argc;
     opts.argv = argv;
     opts.uid = uid;
+    opts.gid = uid;
     opts.parent_pid = task_current()->id;
     opts.force_base = force_base;
     int pid = process_spawn(&opts);
@@ -70,7 +71,7 @@ int m5_selftest(void)
 
     int code = -1;
     const char *hello_argv[] = {"hello", "world"};
-    if (spawn_wait("/bin/hello", 2, hello_argv, 0, 0, &code) != 0 ||
+    if (spawn_wait("/bin/hello", 2, hello_argv, 1000, 0, &code) != 0 ||
         code != 42) {
         klog(LOG_ERROR, "m5", "hello exec failed code=%d",
              (int64_t)code);
@@ -80,7 +81,7 @@ int m5_selftest(void)
     serial_puts("EXEC-FS-OK\n");
 
     const char *sh_argv[] = {"sh", "--selftest"};
-    if (spawn_wait("/bin/sh", 2, sh_argv, 0, 0, &code) != 0 ||
+    if (spawn_wait("/bin/sh", 2, sh_argv, 1000, 0, &code) != 0 ||
         code != 0) {
         klog(LOG_ERROR, "m5", "shell selftest failed code=%d",
              (int64_t)code);
@@ -102,6 +103,8 @@ int m5_selftest(void)
     spawn_opts_t bad;
     memset(&bad, 0, sizeof(bad));
     bad.path = "/bin/bad-elf";
+    bad.uid = 1000;
+    bad.gid = 1000;
     bad.parent_pid = task_current()->id;
     int rc = process_spawn(&bad);
     if (rc != -TUSHI_ENOEXEC) {

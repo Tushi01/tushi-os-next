@@ -1,8 +1,10 @@
 # Architettura — Tushi OS NEXT
 
-Documento di design. Distingue sempre tra **implementato** (M0/M1),
-**implementato e testato** (M0-M2) e **pianificato**:
-il disegno guarda lontano, i claim no.
+Documento di design. Stato attuale: M0-M10 implementate e testate in
+QEMU (prove in TESTING.md, audit in docs/M11-AUDIT.md); hardware
+reale, Secure Boot, SMP/APIC e compatibilita' generica restano
+NOT TESTED/pianificati. Le sezioni per milestone sotto conservano il
+disegno originale con lo stato aggiornato in testa a ciascuna.
 
 ## Componenti
 
@@ -92,7 +94,7 @@ Decisione di layout in ADR-006; dettagli in `docs/MEMORY.md` e
 - In M1 il kernel gira identity-mapped all'indirizzo fisico 1 MiB con
   le page table lasciate da UEFI: limite dichiarato, che M2 rimuove.
 
-## Processi e thread (pianificato, M3)
+## Processi e thread (M3, implementato + testato in QEMU)
 
 Processo = address space + tabella handle + thread. Thread schedulati
 preemptively (priorita' + round-robin inizialmente), context switch in
@@ -117,15 +119,17 @@ La compatibilita' Windows/Linux condiziona il disegno da subito:
 - Suite di compatibilita' dedicate con applicazioni reali; copertura
   API documentata voce per voce. Nessun claim senza evidenza.
 
-In M1 di tutto questo esiste solo il disegno e il caricamento ELF64 del
-kernel da parte del bootloader. Compatibilita' applicativa: **zero,
-dichiarata**.
+Stato attuale (M6): personality nativa/Linux/Windows all'exec, prime
+app nominate eseguite (linux_hello, win_hello); dynamic linking,
+libc/CRT veri e app di terzi NOT TESTED. Tabelle verificate:
+docs/COMPAT-LINUX.md, docs/COMPAT-WINDOWS.md.
 
-## Filesystem (pianificato, M4)
+## Filesystem (M4, implementato + testato in QEMU)
 
-VFS sopra: TushiFS nativo (superblock, bitmap blocchi/inode, directory,
-permessi, checksum, recovery; journaling dopo la v1 affidabile) e
-FAT32 per l'ESP. Block layer con VirtIO-blk prima, AHCI/NVMe dopo.
+VFS sopra TushiFS v1 (superblock CRC32, bitmap, inode con checksum,
+directory, permessi enforced da M5, fsck-lite al mount; niente
+journaling) e FAT32 per l'ESP. Block layer VirtIO-blk + AHCI (M9);
+NVMe pianificato. Dettagli docs/STORAGE.md.
 
 ## Grafica e desktop (M7+M8, implementato)
 
@@ -146,10 +150,13 @@ socket netdev (egress UDP host bloccato dalla sandbox).
 
 ## Sicurezza
 
-Separazione kernel/user, W^X/NX, validazione input syscall, permessi
-file, account e autenticazione (M5+), caricamento eseguibili firmato e
-Secure Boot/TPM da investigare (M10). In M1: validazione rigorosa
-dell'ELF del kernel e del boot-info; Secure Boot NOT TESTED.
+Separazione kernel/user, W^X/NX, validazione input syscall,
+permessi owner/group/other, sessione uid/gid 1000 con capability
+e root solo servizi dichiarati (ADR-010), update/kernel firmati
+Ed25519 con trial boot e rollback automatico (ADR-011), Secure
+Boot provato in OVMF con chiavi TEST. Login/password, chiave di
+produzione e hardware reale restano NOT TESTED/dichiarati:
+vedi SECURITY.md.
 
 ## Rischi architetturali principali
 

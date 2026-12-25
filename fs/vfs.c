@@ -10,9 +10,11 @@
 #include "pci.h"
 #include "virtio_blk.h"
 #include "ahci.h"
+#include "nvme.h"
 #include "tushifs.h"
 #include "gpt.h"
 #include "tushi/syscall.h"
+#include "cred.h"
 
 #define OPEN_MAX 32
 #define PATH_MAX 128
@@ -26,11 +28,14 @@ typedef struct {
     int can_write;
     uint32_t inode; /* identity check: path must still name it */
     uint32_t generation;
+    int refs;       /* fd slots referencing this open file (M11) */
+    int append;     /* O_APPEND: write seeks to end first */
 } open_file_t;
 
 #define VFS_DISK_MAX 6
 static virtio_blk_t g_disks[VFS_DISK_MAX];
 static blockdev_t g_ahci_devs[4];
+static blockdev_t g_nvme_dev;
 static blockdev_t *g_disk_devs[VFS_DISK_MAX];
 static int g_disk_ro[VFS_DISK_MAX];
 static int g_disk_count;
@@ -86,26 +91,25 @@ static open_file_t g_open[OPEN_MAX];
 
 static int map_err(int rc);
 
-/* Permission bits: root bypasses; owner gets owner bits, others
- * get other bits (owner uid in inode since M5/M6 review).
- * need is a 4/2/1 rwx mask. */
-static int perm_ok_uid(int uid, uint32_t perms, uint32_t owner,
-                       uint32_t need)
+/* Permission bits via cred.h: root bypasses; owner/group/other
+ * bits against the inode owner uid/gid (M11). */
+static cred_t task_cred(task_t *t)
 {
-    if (uid == 0)
-        return 1;
-    uint32_t bits = ((uint32_t)uid == owner) ? (perms >> 6) & 7u
-                                             : perms & 7u;
-    return (bits & need) == need;
+    cred_t c = {t->uid, t->gid, t->caps};
+    return c;
 }
 static int perm_ok(task_t *t, const tushifs_stat_t *st, uint32_t need)
 {
-    return perm_ok_uid(t->uid, st->perms, st->owner_uid, need);
+    cred_t c = task_cred(t);
+    return cred_perm_ok(&c, st->perms, st->owner_uid, st->owner_gid,
+                        need);
 }
 
-int vfs_exec_allowed(int uid, uint32_t perms, uint32_t owner_uid)
+int vfs_exec_allowed(int uid, int gid, uint32_t perms,
+                     uint32_t owner_uid, uint32_t owner_gid)
 {
-    return perm_ok_uid(uid, perms, owner_uid, 1);
+    cred_t c = {uid, gid, 0};
+    return cred_perm_ok(&c, perms, owner_uid, owner_gid, 1);
 }
 
 /* Caller holds g_fs_mutex. Every ancestor directory of path must
@@ -114,6 +118,15 @@ static int ancestors_ok(task_t *t, const char *path)
 {
     if (t->uid == 0)
         return 0;
+    /* Review: "/" itself is an ancestor of every absolute path;
+     * chmod 0700 / must actually close the tree. */
+    if (path[0] == '/' && path[1] != '\0') {
+        tushifs_stat_t rst;
+        if (tushifs_stat(&g_fs, "/", &rst) != 0)
+            return -TUSHI_ENOENT;
+        if (!perm_ok(t, &rst, 1))
+            return -TUSHI_EACCES;
+    }
     char prefix[PATH_MAX];
     for (int i = 1; path[i]; i++) {
         if (path[i] != '/')
@@ -133,13 +146,14 @@ static int ancestors_ok(task_t *t, const char *path)
     return 0;
 }
 
-int vfs_ancestors_ok_kernel(const char *path, int uid)
+int vfs_ancestors_ok_kernel(const char *path, int uid, int gid)
 {
     if (!g_mounted)
         return -TUSHI_ENOENT;
     task_t fake;
     memset(&fake, 0, sizeof(fake));
     fake.uid = uid;
+    fake.gid = gid;
     mutex_lock(&g_fs_mutex);
     int rc = ancestors_ok(&fake, path);
     mutex_unlock(&g_fs_mutex);
@@ -207,9 +221,35 @@ void vfs_close_all(task_t *t)
     mutex_lock(&g_fs_mutex);
     for (int i = 0; i < TASK_FD_MAX; i++) {
         int idx = t->fds[i];
-        if (idx >= 0 && idx < OPEN_MAX)
-            g_open[idx].used = 0;
-        t->fds[i] = -1;
+        if (idx >= 0 && idx < OPEN_MAX && g_open[idx].used) {
+            if (--g_open[idx].refs <= 0) {
+                g_open[idx].used = 0;
+                g_open[idx].refs = 0;
+            }
+            t->fds[i] = FD_CLOSED;
+        }
+    }
+    mutex_unlock(&g_fs_mutex);
+}
+
+void vfs_fd_ref(int idx)
+{
+    if (idx < 0 || idx >= OPEN_MAX)
+        return;
+    mutex_lock(&g_fs_mutex);
+    if (g_open[idx].used)
+        g_open[idx].refs++;
+    mutex_unlock(&g_fs_mutex);
+}
+
+void vfs_fd_unref(int idx)
+{
+    if (idx < 0 || idx >= OPEN_MAX)
+        return;
+    mutex_lock(&g_fs_mutex);
+    if (g_open[idx].used && --g_open[idx].refs <= 0) {
+        g_open[idx].used = 0;
+        g_open[idx].refs = 0;
     }
     mutex_unlock(&g_fs_mutex);
 }
@@ -279,6 +319,17 @@ int vfs_init(void)
         klog(LOG_INFO, "vfs", "disk%u ahci model=%s capacity=%u sectors",
              (uint64_t)g_disk_count, ahci_model_nth(nth),
              ahci_sectors_nth(nth));
+        g_disk_count++;
+    }
+    /* NVMe joins the registry too (M11 fase 4): installer target
+     * and GPT root work through the same path; blank auto-format
+     * stays virtio-only. */
+    if (g_disk_count < VFS_DISK_MAX &&
+        nvme_init(&g_nvme_dev) == 0) {
+        g_disk_devs[g_disk_count] = &g_nvme_dev;
+        g_disk_ro[g_disk_count] = 0;
+        klog(LOG_INFO, "vfs", "disk%u nvme model=%s capacity=%u sectors",
+             (uint64_t)g_disk_count, nvme_model(), nvme_sectors());
         g_disk_count++;
     }
     if (g_disk_count == 0) {
@@ -391,9 +442,9 @@ static int copy_path(char *dst, uint64_t user_path)
 
 static open_file_t *fd_lookup(task_t *t, int fd)
 {
-    if (fd < 3 || fd >= 3 + TASK_FD_MAX)
+    if (fd < 0 || fd >= TASK_FD_MAX)
         return NULL;
-    int idx = t->fds[fd - 3];
+    int idx = t->fds[fd];
     if (idx < 0 || idx >= OPEN_MAX || !g_open[idx].used)
         return NULL;
     return &g_open[idx];
@@ -409,14 +460,15 @@ int64_t vfs_open(task_t *t, uint64_t user_path, uint64_t flags)
         return rc;
     int slot = -1;
     for (int i = 0; i < TASK_FD_MAX; i++)
-        if (t->fds[i] < 0) {
+        if (t->fds[i] == FD_CLOSED) {
             slot = i;
             break;
         }
     if (slot < 0)
         return -TUSHI_ENOMEM;
     if (flags & ~(uint64_t)(TUSHI_OPEN_CREATE | TUSHI_OPEN_TRUNC |
-                            TUSHI_OPEN_WRITE_ONLY | TUSHI_OPEN_READ_ONLY))
+                            TUSHI_OPEN_WRITE_ONLY | TUSHI_OPEN_READ_ONLY |
+                            TUSHI_OPEN_APPEND))
         return -TUSHI_EINVAL;
     if ((flags & TUSHI_OPEN_WRITE_ONLY) && (flags & TUSHI_OPEN_READ_ONLY))
         return -TUSHI_EINVAL;
@@ -444,6 +496,7 @@ int64_t vfs_open(task_t *t, uint64_t user_path, uint64_t flags)
     rc = ancestors_ok(t, path);
     if (rc != 0) {
         g_open[idx].used = 0;
+        g_open[idx].refs = 0;
         mutex_unlock(&g_fs_mutex);
         return rc;
     }
@@ -453,10 +506,12 @@ int64_t vfs_open(task_t *t, uint64_t user_path, uint64_t flags)
         int prc = parent_write_ok(t, path);
         if (prc != 0) {
             g_open[idx].used = 0;
+            g_open[idx].refs = 0;
             mutex_unlock(&g_fs_mutex);
             return prc; /* already a negative TUSHI_E* */
         }
-        rc = tushifs_create_owner(&g_fs, path, 0, (uint32_t)t->uid);
+        rc = tushifs_create_owner_gid(&g_fs, path, 0, (uint32_t)t->uid,
+                                 (uint32_t)t->gid);
         if (rc == 0)
             rc = tushifs_stat(&g_fs, path, &st);
     }
@@ -464,6 +519,7 @@ int64_t vfs_open(task_t *t, uint64_t user_path, uint64_t flags)
         uint32_t need = (can_read ? 4u : 0u) | (can_write ? 2u : 0u);
         if (!perm_ok(t, &st, need)) {
             g_open[idx].used = 0;
+            g_open[idx].refs = 0;
             mutex_unlock(&g_fs_mutex);
             return -TUSHI_EACCES;
         }
@@ -471,6 +527,7 @@ int64_t vfs_open(task_t *t, uint64_t user_path, uint64_t flags)
     if (rc == 0 && st.is_dir && can_write &&
         (flags & TUSHI_OPEN_WRITE_ONLY)) {
         g_open[idx].used = 0;
+        g_open[idx].refs = 0;
         mutex_unlock(&g_fs_mutex);
         return -TUSHI_EISDIR;
     }
@@ -480,6 +537,7 @@ int64_t vfs_open(task_t *t, uint64_t user_path, uint64_t flags)
         rc = tushifs_stat(&g_fs, path, &st); /* refresh after trunc */
     if (rc != 0) {
         g_open[idx].used = 0;
+        g_open[idx].refs = 0;
         mutex_unlock(&g_fs_mutex);
         return map_err(rc);
     }
@@ -489,14 +547,21 @@ int64_t vfs_open(task_t *t, uint64_t user_path, uint64_t flags)
     g_open[idx].can_write = can_write;
     g_open[idx].inode = st.inode;
     g_open[idx].generation = st.generation;
+    g_open[idx].append = (flags & TUSHI_OPEN_APPEND) != 0;
+    if (g_open[idx].append && !st.is_dir) {
+        tushifs_stat_t st2;
+        if (tushifs_stat(&g_fs, path, &st2) == 0)
+            g_open[idx].offset = st2.size;
+    }
     for (int i = 0; i < PATH_MAX; i++) {
         g_open[idx].path[i] = path[i];
         if (!path[i])
             break;
     }
     t->fds[slot] = idx;
+    t->fd_flags[slot] = 0;
     mutex_unlock(&g_fs_mutex);
-    return slot + 3;
+    return slot;
 }
 
 /* The fd is path-based; verify the path still names the same inode
@@ -586,6 +651,11 @@ int64_t vfs_write(task_t *t, int fd, uint64_t user_buf, uint64_t len)
         mutex_unlock(&g_fs_mutex);
         return -TUSHI_EBADF;
     }
+    if (of->append) {
+        tushifs_stat_t st;
+        if (tushifs_stat(&g_fs, of->path, &st) == 0)
+            of->offset = st.size;
+    }
     static char buf[4096]; /* under g_fs_mutex */
     uint64_t done = 0;
     int64_t result = 0;
@@ -623,8 +693,12 @@ int64_t vfs_close(task_t *t, int fd)
         mutex_unlock(&g_fs_mutex);
         return -TUSHI_EBADF;
     }
-    of->used = 0;
-    t->fds[fd - 3] = -1;
+    if (--of->refs <= 0) {
+        of->used = 0;
+        of->refs = 0;
+    }
+    t->fds[fd] = FD_CLOSED;
+    t->fd_flags[fd] = 0;
     mutex_unlock(&g_fs_mutex);
     return 0;
 }
@@ -693,7 +767,7 @@ int64_t vfs_stat(task_t *t, uint64_t user_path, uint64_t user_buf)
     out.is_dir = st.is_dir;
     out.perms = st.perms;
     out.owner_uid = st.owner_uid;
-    out.reserved = 0;
+    out.owner_gid = st.owner_gid;
     if (copy_to_user(user_buf, &out, sizeof(out)) != 0)
         return -TUSHI_EFAULT;
     return 0;
@@ -811,7 +885,8 @@ int64_t vfs_mkdir(task_t *t, uint64_t user_path)
     mutex_lock(&g_fs_mutex);
     rc = parent_write_ok(t, path);
     if (rc == 0) {
-        int trc = tushifs_create_owner(&g_fs, path, 1, (uint32_t)t->uid);
+        int trc = tushifs_create_owner_gid(&g_fs, path, 1, (uint32_t)t->uid,
+                                 (uint32_t)t->gid);
         rc = trc == 0 ? 0 : map_err(trc);
     }
     mutex_unlock(&g_fs_mutex);
@@ -853,7 +928,7 @@ int vfs_stat_kernel(const char *path, tushi_stat_t *out)
     out->is_dir = st.is_dir;
     out->perms = st.perms;
     out->owner_uid = st.owner_uid;
-    out->reserved = 0;
+    out->owner_gid = st.owner_gid;
     return 0;
 }
 
@@ -896,4 +971,164 @@ int vfs_chmod_kernel(const char *path, uint32_t perms)
     int rc = tushifs_chmod(&g_fs, path, (uint16_t)(perms & 0777u));
     mutex_unlock(&g_fs_mutex);
     return rc == 0 ? 0 : map_err(rc);
+}
+
+/* ---------------- M11 fase 5: fd helpers ---------------- */
+
+int vfs_fstat_fd(task_t *t, int fd, tushi_stat_t *out)
+{
+    mutex_lock(&g_fs_mutex);
+    open_file_t *of = fd_lookup(t, fd);
+    if (!of) {
+        mutex_unlock(&g_fs_mutex);
+        return -TUSHI_EBADF;
+    }
+    tushifs_stat_t st;
+    int rc = tushifs_stat(&g_fs, of->path, &st);
+    mutex_unlock(&g_fs_mutex);
+    if (rc != 0)
+        return map_err(rc);
+    out->size = st.size;
+    out->inode = st.inode;
+    out->is_dir = st.is_dir;
+    out->perms = st.perms;
+    out->owner_uid = st.owner_uid;
+    out->owner_gid = st.owner_gid;
+    return 0;
+}
+
+int vfs_fd_info(task_t *t, int fd)
+{
+    mutex_lock(&g_fs_mutex);
+    open_file_t *of = fd_lookup(t, fd);
+    int info = -1;
+    if (of)
+        info = (of->can_read ? 1 : 0) | (of->can_write ? 2 : 0) |
+               (of->is_dir ? 4 : 0) | (of->append ? 8 : 0);
+    mutex_unlock(&g_fs_mutex);
+    return info;
+}
+
+int64_t vfs_pread_kernel(task_t *t, int fd, void *buf, uint64_t len,
+                         uint64_t offset)
+{
+    mutex_lock(&g_fs_mutex);
+    open_file_t *of = fd_lookup(t, fd);
+    if (!of) {
+        mutex_unlock(&g_fs_mutex);
+        return -TUSHI_EBADF;
+    }
+    if (of->is_dir) {
+        mutex_unlock(&g_fs_mutex);
+        return -TUSHI_EISDIR;
+    }
+    if (!of->can_read) {
+        /* Review: pread/mmap-file must not read through a
+         * write-only fd (open checked write perm only). */
+        mutex_unlock(&g_fs_mutex);
+        return -TUSHI_EBADF;
+    }
+    if (!fd_identity_ok(of)) {
+        mutex_unlock(&g_fs_mutex);
+        return -TUSHI_EBADF;
+    }
+    uint64_t got = 0;
+    int rc = tushifs_read(&g_fs, of->path, offset, buf, len, &got);
+    mutex_unlock(&g_fs_mutex);
+    if (rc != 0)
+        return map_err(rc);
+    return (int64_t)got;
+}
+
+struct dent_ctx {
+    char names[64][52];
+    uint8_t is_dir[64];
+    int count;
+    int overflow;
+};
+static int dent_cb(void *ctx, const char *name, int is_dir, uint64_t size)
+{
+    (void)size;
+    struct dent_ctx *dc = ctx;
+    if (dc->count >= 64) {
+        dc->overflow = 1;
+        return 1;
+    }
+    int i = dc->count++;
+    int j = 0;
+    while (name[j] && j < 51) {
+        dc->names[i][j] = name[j];
+        j++;
+    }
+    dc->names[i][j] = '\0';
+    dc->is_dir[i] = (uint8_t)is_dir;
+    return 0;
+}
+
+int64_t vfs_getdents64(task_t *t, int fd, uint64_t user_buf, uint64_t len)
+{
+    if (len < 32)
+        return -TUSHI_EINVAL;
+    mutex_lock(&g_fs_mutex);
+    open_file_t *of = fd_lookup(t, fd);
+    if (!of) {
+        mutex_unlock(&g_fs_mutex);
+        return -TUSHI_EBADF;
+    }
+    if (!of->is_dir) {
+        mutex_unlock(&g_fs_mutex);
+        return -TUSHI_ENOTDIR;
+    }
+    if (!of->can_read) {
+        mutex_unlock(&g_fs_mutex);
+        return -TUSHI_EBADF;
+    }
+    /* Collect entries (dirs here are small; cap declared: a
+     * directory with >64 entries returns the first 64 then EOF,
+     * which the compat matrix documents). */
+    static struct dent_ctx dc;
+    dc.count = 0;
+    dc.overflow = 0;
+    char path[PATH_MAX];
+    for (int i = 0; i < PATH_MAX; i++) {
+        path[i] = of->path[i];
+        if (!path[i])
+            break;
+    }
+    uint64_t cookie = of->offset;
+    int rc = tushifs_list(&g_fs, path, dent_cb, &dc);
+    mutex_unlock(&g_fs_mutex);
+    if (rc != 0 && rc != 1)
+        return map_err(rc);
+    uint64_t done = 0;
+    uint64_t idx = cookie;
+    while (idx < (uint64_t)dc.count) {
+        const char *name = dc.names[idx];
+        uint64_t nlen = kstrlen(name);
+        uint64_t reclen = (19 + nlen + 1 + 7) & ~7ULL;
+        if (done + reclen > len)
+            break;
+        uint8_t rec[96];
+        memset(rec, 0, sizeof(rec));
+        uint64_t ino = idx + 2; /* stable within one listing */
+        int64_t off = (int64_t)(idx + 1);
+        uint16_t rl = (uint16_t)reclen;
+        memcpy(rec + 0, &ino, 8);
+        memcpy(rec + 8, &off, 8);
+        memcpy(rec + 16, &rl, 2);
+        rec[18] = dc.is_dir[idx] ? 4 : 8; /* DT_DIR / DT_REG */
+        memcpy(rec + 19, name, (size_t)nlen + 1);
+        if (copy_to_user(user_buf + done, rec, reclen) != 0)
+            return done ? (int64_t)done : -TUSHI_EFAULT;
+        done += reclen;
+        idx++;
+    }
+    if (done == 0 && idx < (uint64_t)dc.count)
+        return -TUSHI_EINVAL; /* buffer too small for one record */
+    mutex_lock(&g_fs_mutex);
+    of = fd_lookup(t, fd);
+    if (of)
+        of->offset = idx;
+    mutex_unlock(&g_fs_mutex);
+    return (int64_t)done;
 }

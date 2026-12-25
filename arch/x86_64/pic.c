@@ -88,3 +88,9 @@ int pic_is_spurious(uint8_t irq)
     uint8_t isr = hal_inb(port);
     return (isr & (1u << (irq & 7))) == 0;
 }
+
+void pic_mask_all(void)
+{
+    hal_outb(PIC1_DATA, 0xFF);
+    hal_outb(PIC2_DATA, 0xFF);
+}

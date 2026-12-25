@@ -3,6 +3,7 @@
 #include "hal.h"
 #include "idt.h"
 #include "pic.h"
+#include "apic.h"
 
 #define PIT_CHANNEL0 0x40
 #define PIT_COMMAND  0x43
@@ -22,12 +23,17 @@ void pit_set_tick_callback(void (*cb)(void))
     g_tick_cb = cb;
 }
 
-static void pit_irq_handler(regs_t *r)
+void pit_tick_isr(void)
 {
-    (void)r;
     g_ticks++;
     if (g_tick_cb)
         g_tick_cb();
+}
+
+static void pit_irq_handler(regs_t *r)
+{
+    (void)r;
+    pit_tick_isr();
 }
 
 void pit_init(uint32_t hz)
@@ -50,7 +56,7 @@ void pit_init(uint32_t hz)
     hal_outb(PIT_CHANNEL0, (uint8_t)((divisor >> 8) & 0xFFu));
 
     irq_register(0, pit_irq_handler);
-    pic_unmask(0);
+    irq_unmask(0);
 }
 
 uint64_t pit_ticks(void)

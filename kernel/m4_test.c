@@ -85,25 +85,36 @@ static int list_count_cb(void *ctx, const char *name, int is_dir,
 
 static int g_m4_locked;
 
-void m4_selftest(void)
+/* Production storage init (always runs): PCI scan, disk
+ * registry, root mount. Returns the vfs_init code. */
+int m4_storage_init(void)
 {
     int rc = vfs_init();
     if (rc == 1) {
         serial_puts("M4-SKIP-NODISK\n");
-        return;
+        return rc;
     }
     serial_puts("PCI-OK\n");
     if (rc == 2) {
         serial_puts("TUSHIFS-CORRUPT-REJECTED\n");
-        return;
+        return rc;
     }
     if (rc != 0 || !vfs_mounted()) {
         klog(LOG_ERROR, "m4", "storage unavailable rc=%d, degraded",
              (int64_t)rc);
-        serial_puts("M4-SELFTEST-FAIL\n");
-        return;
+        serial_puts("STORAGE-FAIL\n");
+        return rc;
     }
     serial_puts("VIRTIO-BLK-OK\n");
+    return rc;
+}
+
+/* Destructive persistence self-test: live/test gate only (M11 F4).
+ * Call only after m4_storage_init() mounted a writable root. */
+void m4_selftest(void)
+{
+    if (!vfs_mounted())
+        return;
     if (vfs_read_only()) {
         serial_puts("M4-SKIP-READONLY\n");
         return;

@@ -21,7 +21,12 @@
 
 #define TASK_MAX 32
 #define TASK_NAME_MAX 16
-#define TASK_FD_MAX 16
+#define TASK_FD_MAX 32
+/* fd slot encoding (M11 fase 5): -1 closed, >=0 VFS open-file
+ * index, FD_CONSOLE_BASE-fd = serial console, <=-1000 = pipe
+ * endpoint (see compat.h). Slots 0..2 start as console. */
+#define FD_CLOSED (-1)
+#define FD_CONSOLE_BASE (-100)
 #define PRIO_IDLE 0
 #define PRIO_NORMAL 1
 #define PRIO_HIGH 2
@@ -45,6 +50,16 @@ enum task_state {
     TASK_REAPING
 };
 
+/* Saved user context for fork/clone/thread resume: the child
+ * task re-enters ring 3 through enter_user_frame (switch.S)
+ * exactly where the parent's syscall would have returned. */
+typedef struct {
+    uint64_t rax, rbx, rcx, rdx, rsi, rdi, rbp;
+    uint64_t r8, r9, r10, r11, r12, r13, r14, r15;
+    uint64_t rip, rflags, rsp;
+    int valid;
+} user_frame_t;
+
 typedef struct task {
     int id; /* pid, >0 when in use */
     char name[TASK_NAME_MAX];
@@ -61,9 +76,15 @@ typedef struct task {
     struct task *join_waiters; /* tasks waiting for this one to exit */
     int is_user;
     int personality;   /* enum personality (M5) */
-    int uid;           /* 0 = root; file perms enforced vs this (M5) */
+    int uid;           /* 0 = root (M5); desktop/shell/apps run as
+                          uid 1000 since M11 (ADR-010) */
+    int gid;
+    uint32_t caps;     /* TUSHI_CAP_* granted at spawn (M11) */
     int parent_pid;
-    int orphaned;      /* parent died: idle reaps when zombie */    /* spawner pid, 0 for kernel-created (M5) */
+    int orphaned;      /* parent died: reparented to init, idle reaps */
+    int session_leader; /* spawned directly by init (parent_pid==1 at
+                           creation, never set by reparenting): the
+                           only identity serviced trusts (review) */
     uint64_t fs_base;  /* MSR_FS_BASE, Linux TLS (M6) */
     uint64_t gs_base;  /* MSR_GS_BASE, Windows TEB (M5/M6) */
     uint64_t pml4_phys;
@@ -73,7 +94,20 @@ typedef struct task {
     ipc_ring_t mailbox;
     struct task *ipc_send_waiters;
     struct task *ipc_recv_waiters;
-    int fds[TASK_FD_MAX]; /* VFS open-file indices, -1 = closed (M4) */
+    int fds[TASK_FD_MAX]; /* encoded fd objects, see above */
+    int fd_flags[TASK_FD_MAX]; /* FD_FLAG_* per slot (compat.h) */
+    int tgid;              /* thread-group leader pid (= id if leader) */
+    int is_thread;         /* shares process_t with the leader */
+    int exit_signal;       /* signal that killed it, 0 = exited */
+    uint64_t pending_signals;  /* bit (sig-1), Linux personality */
+    uint64_t blocked_signals;  /* sigprocmask */
+    uint64_t clear_tid_addr;   /* CLONE_CHILD_CLEARTID / set_tid_address */
+    int group_exit_code;       /* exit_group propagation to threads */
+    int group_exit_pending;
+    int in_kernel;         /* inside syscall_dispatch: signal_tick
+                              must not force-terminate here, the task
+                              may hold a kernel mutex (review) */
+    user_frame_t resume; /* fork/clone/thread entry frame */
     uint8_t fxsave[512] __attribute__((aligned(16)));
 } task_t;
 
@@ -127,6 +161,21 @@ int task_wait(int pid, int *exit_code_out);
 /* Non-blocking wait (M7): 1 = reaped, 0 = still running,
  * -1 = no such task / reap already claimed. */
 int task_wait_nohang(int pid, int *exit_code_out);
+/* As task_wait_nohang, also reporting the killing signal (0 when
+ * the task exited normally) for Linux wait4 status encoding. */
+int task_wait_nohang_ex(int pid, int *exit_code_out, int *signal_out);
+/* Mark a non-current task zombie with a killing signal (fatal
+ * signal delivery from the tick). Caller holds cli. Only for
+ * RUNNABLE/SLEEPING tasks: blocked tasks are never force-killed
+ * because they may hold kernel locks. */
+void task_force_terminate(task_t *t, int sig, int code);
+void task_group_exit(task_t *t, int code);
+/* Linux wait4 helper: find a child of parent_pid (pid > 0 for a
+ * specific child, -1 for any). Returns 1 when a zombie child was
+ * reaped (*child_pid/code/signal filled), 0 when children exist
+ * but none is a zombie, -1 when there is no such child. */
+int task_wait_child(int parent_pid, int pid, int *child_pid,
+                    int *code_out, int *signal_out);
 /* Snapshot up to max tasks into out (M7 task manager). Returns
  * the number of entries written. */
 int sched_snapshot(tushi_proc_info_t *out, int max);

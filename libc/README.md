@@ -1,7 +1,7 @@
 # libc/
 
-Stato: **PIANIFICATO** — nessun codice ancora, nessuna feature dichiarata.
-
-Libreria C nativa / POSIX. PIANIFICATO: M5.
-
-Vedi `ROADMAP.md` e `ARCHITECTURE.md` nella root del repo.
+Stato: **PIANIFICATO** — nessuna libc nativa/POSIX completa. Esiste la
+SDK nativa (`sdk/`: crt0, libtushi con wrapper syscall, stringhe,
+printf minimale, malloc su mmap), che non e' una libc: niente
+segnali/fork/thread/locale/errno. Le app Linux con libc vera
+(glibc/musl) non sono ancora eseguite: vedi `docs/COMPAT-LINUX.md`.

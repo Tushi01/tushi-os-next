@@ -20,7 +20,7 @@ COMMON_INC := -Icommon/include
 
 # Bootloader: UEFI application (PE32+, Microsoft x64 convention).
 BOOT_CFLAGS := -target x86_64-pc-win32-coff -ffreestanding -fno-builtin -fno-stack-protector \
-               -fshort-wchar -mno-red-zone $(WARN) $(COMMON_INC) -O2
+               -fshort-wchar -mno-red-zone $(WARN) $(COMMON_INC) -Icrypto -O2
 # Kernel: freestanding ELF64, higher-half (mcmodel=kernel), no red zone,
 # no SSE (kernel must not rely on it).
 KERN_INC := $(COMMON_INC) -Ikernel -Iarch/x86_64 -Imm -Idrivers -Ifs -Iexec -Iuser -I$(BUILD)/generated
@@ -29,17 +29,20 @@ KERN_CFLAGS := -target x86_64-unknown-elf -ffreestanding -fno-builtin -fno-stack
                $(WARN) $(KERN_INC) -O2
 
 KERN_SRCS := kernel/main.c kernel/log.c kernel/sched.c \
-             kernel/process.c kernel/syscall.c kernel/display.c kernel/m3_test.c \
+             kernel/process.c kernel/syscall.c kernel/compat.c kernel/display.c kernel/m3_test.c \
              kernel/m4_test.c kernel/m5_test.c kernel/m6_test.c \
              kernel/m9_test.c kernel/net.c kernel/acpi.c kernel/sha256.c \
+             kernel/smp.c kernel/hwinfo.c \
              exec/elf64.c exec/pe32.c \
              drivers/serial.c drivers/ps2.c drivers/pci.c drivers/virtio_blk.c \
-             drivers/ahci.c drivers/uhci.c drivers/ac97.c \
+             drivers/ahci.c drivers/nvme.c drivers/uhci.c drivers/ac97.c \
              drivers/virtio_net.c \
              fs/vfs.c fs/tushifs.c fs/gpt.c fs/fat32.c \
              arch/x86_64/gdt.c arch/x86_64/idt.c arch/x86_64/pic.c \
+             arch/x86_64/apic.c \
              arch/x86_64/pit.c mm/pmm.c mm/vmm.c mm/heap.c
-KERN_ASM  := kernel/entry.S arch/x86_64/isr.S arch/x86_64/switch.S
+KERN_ASM  := kernel/entry.S arch/x86_64/isr.S arch/x86_64/switch.S \
+             arch/x86_64/ap_trampoline.S
 KERN_OBJS := $(patsubst %.c,$(BUILD)/%.o,$(KERN_SRCS)) \
              $(patsubst %.S,$(BUILD)/%.o,$(KERN_ASM))
 KERN_HDRS := $(wildcard kernel/*.h arch/x86_64/*.h mm/*.h drivers/*.h \
@@ -55,11 +58,16 @@ all: $(ESP) $(BUILD)/disk.img $(BUILD)/disk-m5.img
 $(BUILD):
 	mkdir -p $(BUILD)/esp/EFI/BOOT
 
-$(BUILD)/boot.o: boot/boot.c boot/uefi.h boot/elf.h common/include/tushi/boot_info.h | $(BUILD)
+$(BUILD)/boot.o: boot/boot.c boot/uefi.h boot/elf.h common/include/tushi/boot_info.h \
+    crypto/ed25519.h crypto/update_key.h | $(BUILD)
+	$(CLANG) $(BOOT_CFLAGS) -c $< -o $@
+$(BUILD)/boot-sha512.o: crypto/sha512.c crypto/sha512.h | $(BUILD)
+	$(CLANG) $(BOOT_CFLAGS) -c $< -o $@
+$(BUILD)/boot-ed25519.o: crypto/ed25519.c crypto/ed25519.h crypto/sha512.h | $(BUILD)
 	$(CLANG) $(BOOT_CFLAGS) -c $< -o $@
 
-$(BUILD)/BOOTX64.EFI: $(BUILD)/boot.o
-	$(LLDLINK) /subsystem:efi_application /entry:efi_main /out:$@ $<
+$(BUILD)/BOOTX64.EFI: $(BUILD)/boot.o $(BUILD)/boot-sha512.o $(BUILD)/boot-ed25519.o
+	$(LLDLINK) /subsystem:efi_application /entry:efi_main /out:$@ $^
 
 $(BUILD)/%.o: %.c $(KERN_HDRS) | $(BUILD)
 	mkdir -p $(dir $@)
@@ -127,7 +135,8 @@ $(eval $(call NATIVE_APP,hello))
 $(eval $(call NATIVE_APP,sh))
 $(eval $(call NATIVE_APP,permtest))
 $(eval $(call NATIVE_APP,netinfo))
-NATIVE_APPS := $(BUILD)/apps/hello $(BUILD)/apps/sh $(BUILD)/apps/permtest $(BUILD)/apps/netinfo
+$(eval $(call NATIVE_APP,serviced))
+NATIVE_APPS := $(BUILD)/apps/hello $(BUILD)/apps/sh $(BUILD)/apps/permtest $(BUILD)/apps/netinfo $(BUILD)/apps/serviced
 
 # --- GUI apps (M7 desktop + clients): SDK + gfx + gui_client ---
 $(BUILD)/sdk/gfx.o: sdk/gfx.c sdk/include/gfx.h sdk/gfx_font.h | $(BUILD)
@@ -159,15 +168,18 @@ $(eval $(call GUI_APP,text))
 $(eval $(call GUI_APP,calculator))
 $(eval $(call GUI_APP,taskmgr))
 $(eval $(call GUI_APP,settings))
+$(eval $(call GUI_APP,crashclient))
 GUI_APPS := $(BUILD)/apps/desktop $(BUILD)/apps/welcome $(BUILD)/apps/demo \
-    $(BUILD)/apps/explorer $(BUILD)/apps/terminal $(BUILD)/apps/text $(BUILD)/apps/calculator $(BUILD)/apps/taskmgr $(BUILD)/apps/settings
+    $(BUILD)/apps/explorer $(BUILD)/apps/terminal $(BUILD)/apps/text $(BUILD)/apps/calculator $(BUILD)/apps/taskmgr $(BUILD)/apps/settings \
+    $(BUILD)/apps/crashclient
 
 # --- Installer/updater (M10): SDK + fat32/tushifs/gpt/sha256 in ring 3 ---
-INST_CFLAGS := $(SDK_CFLAGS) -Idrivers -Ifs -Ikernel
+INST_CFLAGS := $(SDK_CFLAGS) -Idrivers -Ifs -Ikernel -Icrypto
 $(BUILD)/apps/installer.o: apps/installer.c apps/disk_shim.h fs/fat32.h fs/tushifs.h fs/gpt.h | $(BUILD)
 	mkdir -p $(dir $@)
 	$(CLANG) $(INST_CFLAGS) -c $< -o $@
-$(BUILD)/apps/updater.o: apps/updater.c apps/disk_shim.h fs/fat32.h kernel/update_pkg.h | $(BUILD)
+$(BUILD)/apps/updater.o: apps/updater.c apps/disk_shim.h fs/fat32.h kernel/update_pkg.h \
+    crypto/ed25519.h crypto/update_key.h | $(BUILD)
 	mkdir -p $(dir $@)
 	$(CLANG) $(INST_CFLAGS) -c $< -o $@
 $(BUILD)/apps/fat32-user.o: fs/fat32.c fs/fat32.h | $(BUILD)
@@ -182,6 +194,12 @@ $(BUILD)/apps/gpt-user.o: fs/gpt.c fs/gpt.h | $(BUILD)
 $(BUILD)/apps/sha256-user.o: kernel/sha256.c kernel/sha256.h | $(BUILD)
 	mkdir -p $(dir $@)
 	$(CLANG) $(INST_CFLAGS) -c $< -o $@
+$(BUILD)/apps/sha512-user.o: crypto/sha512.c crypto/sha512.h | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CLANG) $(INST_CFLAGS) -c $< -o $@
+$(BUILD)/apps/ed25519-user.o: crypto/ed25519.c crypto/ed25519.h crypto/sha512.h | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CLANG) $(INST_CFLAGS) -c $< -o $@
 $(BUILD)/apps/installer: $(BUILD)/apps/installer.o $(BUILD)/sdk/crt0.o \
     $(BUILD)/sdk/libtushi.o $(BUILD)/apps/fat32-user.o \
     $(BUILD)/apps/tushifs-user.o $(BUILD)/apps/gpt-user.o sdk/user.ld
@@ -191,10 +209,12 @@ $(BUILD)/apps/installer: $(BUILD)/apps/installer.o $(BUILD)/sdk/crt0.o \
 	    $(BUILD)/apps/gpt-user.o
 $(BUILD)/apps/updater: $(BUILD)/apps/updater.o $(BUILD)/sdk/crt0.o \
     $(BUILD)/sdk/libtushi.o $(BUILD)/apps/fat32-user.o \
-    $(BUILD)/apps/sha256-user.o sdk/user.ld
+    $(BUILD)/apps/sha256-user.o $(BUILD)/apps/sha512-user.o \
+    $(BUILD)/apps/ed25519-user.o sdk/user.ld
 	$(LLD) -T sdk/user.ld -o $@ $(BUILD)/sdk/crt0.o \
 	    $(BUILD)/apps/updater.o $(BUILD)/sdk/libtushi.o \
-	    $(BUILD)/apps/fat32-user.o $(BUILD)/apps/sha256-user.o
+	    $(BUILD)/apps/fat32-user.o $(BUILD)/apps/sha256-user.o \
+	    $(BUILD)/apps/sha512-user.o $(BUILD)/apps/ed25519-user.o
 M10_APPS := $(BUILD)/apps/installer $(BUILD)/apps/updater
 
 # --- Linux compat app (M6): static, nostdlib, raw syscalls ---
@@ -246,21 +266,132 @@ $(BUILD)/compat/win-bad.exe: $(BUILD)/compat/win_bad.obj \
 	    /nodefaultlib /out:$@ $(BUILD)/compat/win_bad.obj \
 	    $(BUILD)/compat/nosuch.lib $(BUILD)/compat/kernel32.lib
 
-# Update signing key fixture for tests (hex). This is a published
-# test key: it proves the mechanism, it authenticates nothing in
-# production. Real deployments provision /etc/update.key privately.
-$(BUILD)/update.key: | $(BUILD)
+
+# --- M11 fase 5 compat: linux-posix, dynamic ELF, user32/testdll ---
+LINUX_CFLAGS := -target x86_64-unknown-linux-gnu -ffreestanding \
+    -fno-builtin -fno-stack-protector -mno-red-zone -mno-mmx \
+    -mno-sse -mno-sse2 $(WARN) -nostdlib -O2
+$(BUILD)/compat/linux-posix: tests/compat/linux/linux_posix.c \
+    tests/compat/linux/linux_sys.h tests/compat/linux/linux.ld | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CLANG) $(LINUX_CFLAGS) -fno-pic -static \
+	    -c tests/compat/linux/linux_posix.c \
+	    -o $(BUILD)/compat/linux_posix.o
+	$(LLD) --build-id=none -z noexecstack \
+	    -T tests/compat/linux/linux.ld -o $@ \
+	    $(BUILD)/compat/linux_posix.o
+$(BUILD)/compat/libtushilinux.so.1: compat/linux/libtushilinux.c | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CLANG) $(LINUX_CFLAGS) -fPIC -shared \
+	    -Wl,-soname,libtushilinux.so.1 -Wl,--hash-style=sysv \
+	    -Wl,-z,norelro -Wl,--build-id=none \
+	    -o $@ compat/linux/libtushilinux.c
+$(BUILD)/compat/ld-tushi.so.1: compat/linux/ld_tushi.c | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CLANG) $(LINUX_CFLAGS) -fPIC -shared -fvisibility=hidden \
+	    -fno-plt -Wl,-e,_start -Wl,--hash-style=sysv \
+	    -Wl,-z,norelro -Wl,--build-id=none \
+	    -o $@ compat/linux/ld_tushi.c
+$(BUILD)/compat/linux-dynamic: tests/compat/linux/linux_dyn.c \
+    tests/compat/linux/linux_sys.h \
+    $(BUILD)/compat/libtushilinux.so.1 | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CLANG) $(LINUX_CFLAGS) -fPIE -pie \
+	    -Wl,--dynamic-linker,/lib/ld-tushi.so.1 \
+	    -Wl,--hash-style=sysv -Wl,-z,norelro -Wl,--build-id=none \
+	    -o $@ tests/compat/linux/linux_dyn.c \
+	    -L$(BUILD)/compat -l:libtushilinux.so.1
+$(BUILD)/compat/user32.obj: compat/windows/user32.c \
+    compat/windows/user32.h compat/windows/win32.h | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CLANG) $(WIN_CFLAGS) -Isdk/include -Isdk -c $< -o $@
+$(BUILD)/compat/gfx-win.obj: sdk/gfx.c sdk/include/gfx.h \
+    sdk/gfx_font.h | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CLANG) $(WIN_CFLAGS) -Isdk/include -Isdk -c $< -o $@
+$(BUILD)/compat/user32.dll: $(BUILD)/compat/user32.obj \
+    $(BUILD)/compat/gfx-win.obj $(BUILD)/compat/kernel32.dll
+	$(LLDLINK) /dll /nodefaultlib /entry:DllEntry \
+	    /base:0x1a0000000 /implib:$(BUILD)/compat/user32.lib \
+	    /out:$@ $(BUILD)/compat/user32.obj \
+	    $(BUILD)/compat/gfx-win.obj $(BUILD)/compat/kernel32.lib
+$(BUILD)/compat/testdll.obj: compat/windows/testdll.c \
+    compat/windows/win32.h | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CLANG) $(WIN_CFLAGS) -c $< -o $@
+$(BUILD)/compat/testdll.dll: $(BUILD)/compat/testdll.obj \
+    $(BUILD)/compat/kernel32.dll
+	$(LLDLINK) /dll /nodefaultlib /entry:DllEntry \
+	    /base:0x1b0000000 /out:$@ $(BUILD)/compat/testdll.obj \
+	    $(BUILD)/compat/kernel32.lib
+$(BUILD)/compat/win_posix.obj: tests/compat/windows/win_posix.c \
+    compat/windows/win32.h | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CLANG) $(WIN_CFLAGS) -c $< -o $@
+$(BUILD)/compat/win-posix.exe: $(BUILD)/compat/win_posix.obj \
+    $(BUILD)/compat/kernel32.dll
+	$(LLDLINK) /entry:_start /subsystem:console /base:0x140000000 \
+	    /nodefaultlib /out:$@ $(BUILD)/compat/win_posix.obj \
+	    $(BUILD)/compat/kernel32.lib
+$(BUILD)/compat/win_gui.obj: tests/compat/windows/win_gui.c \
+    compat/windows/user32.h compat/windows/win32.h | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CLANG) $(WIN_CFLAGS) -c $< -o $@
+$(BUILD)/compat/win-gui.exe: $(BUILD)/compat/win_gui.obj \
+    $(BUILD)/compat/kernel32.dll $(BUILD)/compat/user32.dll
+	$(LLDLINK) /entry:_start /subsystem:console /base:0x140000000 \
+	    /nodefaultlib /out:$@ $(BUILD)/compat/win_gui.obj \
+	    $(BUILD)/compat/user32.lib $(BUILD)/compat/kernel32.lib
+
+# Update signing TEST key fixture (M11): Ed25519 seed 00..1f,
+# published on purpose; its public key is embedded in
+# crypto/update_key.h (tushi-test-key-1). It proves the mechanism
+# and authenticates NOTHING in production. The private seed never
+# ships on the device; production provisioning is documented in
+# docs/SECURITY.md. Wrong-key and legacy-HMAC fixtures exist so
+# the updater rejection paths are boot-tested.
+$(BUILD)/update-test-seed.hex: | $(BUILD)
+	printf '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\n' > $@
+$(BUILD)/update-wrong-seed.hex: | $(BUILD)
+	printf 'ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\n' > $@
+$(BUILD)/update-legacy.key: | $(BUILD)
 	printf '00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff\n' > $@
 
-# Update package fixture: kernel payload, package_version 2, signed
-# with the published test key above. Corrupt variant flips a payload
-# byte so digest/HMAC verification must reject it.
-$(BUILD)/update.tupd: $(BUILD)/kernel.elf $(BUILD)/update.key tools/update_pkg.py
-	$(PYTHON) tools/update_pkg.py create --key-file $(BUILD)/update.key \
+# Detached kernel signature for slot A (bootloader verifies).
+$(BUILD)/kernel.sig: $(BUILD)/kernel.elf $(BUILD)/update-test-seed.hex tools/update_pkg.py
+	$(PYTHON) tools/update_pkg.py sign-file \
+	    --signing-key-file $(BUILD)/update-test-seed.hex \
+	    --in $(BUILD)/kernel.elf --out $@ --force
+
+# Update package fixture v2: kernel payload, package_version 2,
+# Ed25519-signed with the test key. Corrupt flips a payload byte;
+# wrongkey is signed by another key; legacy is HMAC-only v1.
+$(BUILD)/update.tupd: $(BUILD)/kernel.elf $(BUILD)/update-test-seed.hex tools/update_pkg.py
+	$(PYTHON) tools/update_pkg.py create \
+	    --signing-key-file $(BUILD)/update-test-seed.hex \
+	    --key-id tushi-test-key-1 \
 	    --version 2 --target /KERNEL.ELF \
+	    --payload $(BUILD)/kernel.elf --out $@ --force
+# v3 fixture: second update after B is committed must target A.
+$(BUILD)/update3.tupd: $(BUILD)/kernel.elf $(BUILD)/update-test-seed.hex tools/update_pkg.py
+	$(PYTHON) tools/update_pkg.py create \
+	    --signing-key-file $(BUILD)/update-test-seed.hex \
+	    --key-id tushi-test-key-1 \
+	    --version 3 --target /KERNEL.ELF \
 	    --payload $(BUILD)/kernel.elf --out $@ --force
 $(BUILD)/update-corrupt.tupd: $(BUILD)/update.tupd
 	$(PYTHON) -c "d=bytearray(open('$<','rb').read()); d[-1]^=0xFF; open('$@','wb').write(d)"
+$(BUILD)/update-wrongkey.tupd: $(BUILD)/kernel.elf $(BUILD)/update-wrong-seed.hex tools/update_pkg.py
+	$(PYTHON) tools/update_pkg.py create \
+	    --signing-key-file $(BUILD)/update-wrong-seed.hex \
+	    --key-id tushi-test-key-1 \
+	    --version 2 --target /KERNEL.ELF \
+	    --payload $(BUILD)/kernel.elf --out $@ --force
+$(BUILD)/update-legacy.tupd: $(BUILD)/kernel.elf $(BUILD)/update-legacy.key tools/update_pkg.py
+	$(PYTHON) tools/update_pkg.py create-legacy-hmac \
+	    --key-file $(BUILD)/update-legacy.key \
+	    --version 2 --target /KERNEL.ELF \
+	    --payload $(BUILD)/kernel.elf --out $@ --force
 
 # Hostile ELF fixture: truncated hello.
 $(BUILD)/compat/bad-elf: $(BUILD)/apps/hello | $(BUILD)
@@ -272,10 +403,16 @@ $(BUILD)/mkimage: tools/mkimage.c fs/tushifs.c fs/tushifs.h | $(BUILD)
 	    tools/mkimage.c fs/tushifs.c -o $@
 $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(M10_APPS) $(BUILD)/BOOTX64.EFI $(BUILD)/kernel.elf \
-    $(BUILD)/update.key $(BUILD)/update.tupd \
-    $(BUILD)/update-corrupt.tupd \
+    $(BUILD)/kernel.sig $(BUILD)/update.tupd $(BUILD)/update3.tupd \
+    $(BUILD)/update-corrupt.tupd $(BUILD)/update-wrongkey.tupd \
+    $(BUILD)/update-legacy.tupd \
     $(BUILD)/compat/linux-hello $(BUILD)/compat/win-hello.exe \
     $(BUILD)/compat/win-bad.exe $(BUILD)/compat/kernel32.dll \
+    $(BUILD)/compat/linux-posix $(BUILD)/compat/linux-dynamic \
+    $(BUILD)/compat/ld-tushi.so.1 \
+    $(BUILD)/compat/libtushilinux.so.1 \
+    $(BUILD)/compat/win-posix.exe $(BUILD)/compat/win-gui.exe \
+    $(BUILD)/compat/user32.dll $(BUILD)/compat/testdll.dll \
     $(BUILD)/compat/bad-elf
 	./$(BUILD)/mkimage $@ \
 	    $(BUILD)/apps/hello:/bin/hello \
@@ -285,6 +422,14 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
 	    $(BUILD)/compat/win-hello.exe:/bin/win-hello.exe \
 	    $(BUILD)/compat/win-bad.exe:/bin/win-bad.exe \
 	    $(BUILD)/compat/kernel32.dll:/lib/kernel32.dll \
+	    $(BUILD)/compat/linux-posix:/bin/linux-posix \
+	    $(BUILD)/compat/linux-dynamic:/bin/linux-dynamic \
+	    $(BUILD)/compat/ld-tushi.so.1:/lib/ld-tushi.so.1 \
+	    $(BUILD)/compat/libtushilinux.so.1:/lib/libtushilinux.so.1 \
+	    $(BUILD)/compat/win-posix.exe:/bin/win-posix.exe \
+	    $(BUILD)/compat/win-gui.exe:/bin/win-gui.exe \
+	    $(BUILD)/compat/user32.dll:/lib/user32.dll \
+	    $(BUILD)/compat/testdll.dll:/lib/testdll.dll \
 	    $(BUILD)/compat/bad-elf:/bin/bad-elf \
     $(BUILD)/apps/desktop:/bin/desktop \
     $(BUILD)/apps/welcome:/bin/welcome \
@@ -295,14 +440,19 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(BUILD)/apps/calculator:/bin/calculator \
     $(BUILD)/apps/taskmgr:/bin/taskmgr \
     $(BUILD)/apps/settings:/bin/settings \
+    $(BUILD)/apps/crashclient:/bin/crashclient \
     $(BUILD)/apps/netinfo:/bin/netinfo \
+    $(BUILD)/apps/serviced:/bin/serviced \
     $(BUILD)/apps/installer:/bin/installer \
     $(BUILD)/apps/updater:/bin/updater \
     $(BUILD)/BOOTX64.EFI:/install/BOOTX64.EFI \
     $(BUILD)/kernel.elf:/install/KERNEL.ELF \
-    $(BUILD)/update.key:/etc/update.key \
+    $(BUILD)/kernel.sig:/install/KERNEL.SIG \
     $(BUILD)/update.tupd:/update/pkg.tupd \
-    $(BUILD)/update-corrupt.tupd:/update/corrupt.tupd
+    $(BUILD)/update3.tupd:/update/pkg3.tupd \
+    $(BUILD)/update-corrupt.tupd:/update/corrupt.tupd \
+    $(BUILD)/update-wrongkey.tupd:/update/wrongkey.tupd \
+    $(BUILD)/update-legacy.tupd:/update/legacy.tupd
 $(BUILD)/disk-m5.img: $(BUILD)/mkimage $(NATIVE_APPS) \
     $(BUILD)/compat/win-bad.exe $(BUILD)/compat/bad-elf
 	./$(BUILD)/mkimage $@ \
@@ -312,8 +462,10 @@ $(BUILD)/disk-m5.img: $(BUILD)/mkimage $(NATIVE_APPS) \
 	    $(BUILD)/compat/win-bad.exe:/bin/win-bad.exe \
 	    $(BUILD)/compat/bad-elf:/bin/bad-elf
 
-$(ESP): $(BUILD)/BOOTX64.EFI $(BUILD)/kernel.elf scripts/make-esp.sh
-	./scripts/make-esp.sh $@ $(BUILD)/BOOTX64.EFI $(BUILD)/kernel.elf
+# Live/test ESP: carries the \SELFTEST gate (kernel self-tests).
+# The installer builds installed ESPs without it (M11 F4).
+$(ESP): $(BUILD)/BOOTX64.EFI $(BUILD)/kernel.elf $(BUILD)/kernel.sig scripts/make-esp.sh
+	./scripts/make-esp.sh --selftest $@ $(BUILD)/BOOTX64.EFI $(BUILD)/kernel.elf $(BUILD)/kernel.sig
 
 run: $(ESP)
 	./scripts/run-qemu.sh $(ESP)
@@ -361,8 +513,9 @@ test-host: | $(BUILD)
 	    -o $(BUILD)/host-tests-net
 	./$(BUILD)/host-tests-net
 	$(HOST_CC) -std=c11 $(WARN) -fsanitize=address,undefined \
-	    $(COMMON_INC) -Ikernel -Idrivers -Ifs \
+	    $(COMMON_INC) -Ikernel -Idrivers -Ifs -Icrypto \
 	    tests/host/test_fat32.c fs/fat32.c kernel/sha256.c \
+	    crypto/sha512.c crypto/ed25519.c \
 	    -o $(BUILD)/host-tests-fat32
 	./$(BUILD)/host-tests-fat32
 	$(HOST_CC) -std=c11 $(WARN) -fsanitize=address,undefined \
@@ -377,6 +530,11 @@ test-host: | $(BUILD)
 	./$(BUILD)/host-tests-ahci
 	$(HOST_CC) -std=c11 $(WARN) -fsanitize=address,undefined \
 	    $(COMMON_INC) -Ikernel -Iarch/x86_64 -Imm -Idrivers \
+	    tests/host/test_nvme.c drivers/nvme.c \
+	    -o $(BUILD)/host-tests-nvme
+	./$(BUILD)/host-tests-nvme
+	$(HOST_CC) -std=c11 $(WARN) -fsanitize=address,undefined \
+	    $(COMMON_INC) -Ikernel -Iarch/x86_64 -Imm -Idrivers \
 	    tests/host/test_uhci.c \
 	    -o $(BUILD)/host-tests-uhci
 	./$(BUILD)/host-tests-uhci
@@ -385,15 +543,22 @@ test-host: | $(BUILD)
 	    tests/host/test_ac97.c \
 	    -o $(BUILD)/host-tests-ac97
 	./$(BUILD)/host-tests-ac97
+	$(HOST_CC) -std=c11 $(WARN) -fsanitize=address,undefined \
+	    $(COMMON_INC) -Ikernel -Icrypto \
+	    tests/host/test_security.c crypto/sha512.c crypto/ed25519.c \
+	    kernel/sha256.c \
+	    -o $(BUILD)/host-tests-security
+	./$(BUILD)/host-tests-security
 
 test-boot: $(ESP) $(FAULT_ELFS) $(BUILD)/disk.img $(BUILD)/disk-m5.img $(BUILD)/tushi-gpt.img
 	$(PYTHON) tests/boot_test.py
 
 # --- M10 GPT boot image + local release candidate ---
 $(BUILD)/tushi-gpt.img: $(BUILD)/BOOTX64.EFI $(BUILD)/kernel.elf \
-    scripts/make-gpt.py
+    $(BUILD)/kernel.sig scripts/make-gpt.py
 	$(PYTHON) scripts/make-gpt.py $@ --esp-size-mib 64 \
-	    --efi $(BUILD)/BOOTX64.EFI --kernel $(BUILD)/kernel.elf --force
+	    --efi $(BUILD)/BOOTX64.EFI --kernel $(BUILD)/kernel.elf \
+	    --kernel-sig $(BUILD)/kernel.sig --force
 
 .PHONY: release
 release: $(BUILD)/tushi-gpt.img $(ESP) $(BUILD)/disk.img

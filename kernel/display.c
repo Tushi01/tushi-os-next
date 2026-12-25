@@ -7,6 +7,7 @@
 #include "pit.h"
 #include "ps2.h"
 #include "tushi/syscall.h"
+#include "cred.h"
 
 #define PAGE 4096ULL
 #define SHM_MAX_OBJECTS 32
@@ -74,15 +75,13 @@ int64_t sys_fb_claim(uint64_t user_out)
     task_t *t = task_current();
     if (!t->is_user)
         return -TUSHI_EPERM;
-    /* Only the desktop process may claim the display (name comes
-     * from the exec path basename; prevents display squatting by
-     * an arbitrary app after the desktop exits). */
+    /* Only a process explicitly granted CAP_DISPLAY by init at
+     * spawn may claim the display (M11, ADR-010). Identity is the
+     * capability in the task credentials, never the process name:
+     * a binary copied or spawned as "desktop" gets EPERM. */
     {
-        const char *want = "desktop";
-        int i = 0;
-        while (want[i] && t->name[i] == want[i])
-            i++;
-        if (want[i] != '\0' || t->name[i] != '\0')
+        cred_t c = {t->uid, t->gid, t->caps};
+        if (!cred_has_cap(&c, TUSHI_CAP_DISPLAY))
             return -TUSHI_EPERM;
     }
     if (!g_fb_ok)
@@ -153,7 +152,9 @@ int64_t sys_fb_owner(void)
 int64_t sys_input_read(uint64_t user_out, uint64_t timeout_ticks)
 {
     task_t *t = task_current();
-    if (!t->is_user || g_fb_owner_pid != t->id)
+    cred_t c = {t->uid, t->gid, t->caps};
+    if (!t->is_user || g_fb_owner_pid != t->id ||
+        !cred_has_cap(&c, TUSHI_CAP_DISPLAY))
         return -TUSHI_EACCES; /* input belongs to the display server */
     if (!user_range_writable(user_out, sizeof(tushi_input_event_t)))
         return -TUSHI_EFAULT;
@@ -281,7 +282,9 @@ int64_t sys_shm_map_for(uint64_t id, uint64_t expected_owner,
             return -TUSHI_EACCES;
         }
     } else {
+        cred_t c = {t->uid, t->gid, t->caps};
         if (g_fb_owner_pid != t->id ||
+            !cred_has_cap(&c, TUSHI_CAP_DISPLAY) ||
             o->owner_pid != (int)expected_owner) {
             mutex_unlock(&g_display_mutex);
             return -TUSHI_EACCES;
@@ -381,10 +384,8 @@ static uint8_t rtc_read(uint8_t reg)
 }
 static uint32_t bcd(uint8_t v) { return (v >> 4) * 10 + (v & 0x0F); }
 
-int64_t sys_time(uint64_t user_out)
+void sys_time_kernel(tushi_time_t *out)
 {
-    if (!user_range_writable(user_out, sizeof(tushi_time_t)))
-        return -TUSHI_EFAULT;
     tushi_time_t tm;
     memset(&tm, 0, sizeof(tm));
     /* Wait out an update-in-progress, bounded. */
@@ -422,6 +423,15 @@ int64_t sys_time(uint64_t user_out)
             tm.hour = 0;
     }
     tm.ticks = pit_ticks();
+    *out = tm;
+}
+
+int64_t sys_time(uint64_t user_out)
+{
+    if (!user_range_writable(user_out, sizeof(tushi_time_t)))
+        return -TUSHI_EFAULT;
+    tushi_time_t tm;
+    sys_time_kernel(&tm);
     return copy_to_user(user_out, &tm, sizeof(tm)) == 0
                ? 0 : -TUSHI_EFAULT;
 }

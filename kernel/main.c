@@ -39,6 +39,10 @@
 #include "vfs.h"
 #include "ps2.h"
 #include "display.h"
+#include "acpi.h"
+#include "apic.h"
+#include "smp.h"
+#include "hwinfo.h"
 
 #ifndef FAULT_MODE
 #define FAULT_MODE 0
@@ -514,6 +518,13 @@ int kernel_unmap(uint64_t va, uint64_t *old_pa)
     uint64_t f = spin_lock_irqsave(&g_vmm_lock);
     int rc = vmm_unmap(&g_vmm, va, old_pa);
     spin_unlock_irqrestore(&g_vmm_lock, f);
+    if (rc == 0) {
+        /* No stale kernel TLB entry anywhere: local invlpg plus
+         * IPI shootdown to online APs (no-op single-CPU). The AP
+         * handler takes no locks, so this is safe under cli. */
+        hal_invlpg(va);
+        smp_tlb_shootdown(va);
+    }
     return rc;
 }
 void *kernel_mmio_map(uint64_t pa, uint64_t size)
@@ -554,6 +565,14 @@ size_t kstrlen(const char *s)
     while (s[n])
         n++;
     return n;
+}
+int kstrcmp(const char *a, const char *b)
+{
+    while (*a && *a == *b) {
+        a++;
+        b++;
+    }
+    return (int)(uint8_t)*a - (int)(uint8_t)*b;
 }
 
 static void selftest_pmm(void)
@@ -811,6 +830,112 @@ void kernel_main_high(void)
     selftest_heap();
     selftest_timer();
 
+    /* ACPI + APIC (M11 fase 4): parse MADT, then try to switch
+     * interrupts from PIC+PIT to LAPIC+IOAPIC with the LAPIC timer
+     * as tick source. Fallback to PIC+PIT is declared, with the
+     * reason, and is a supported configuration (\NOAPIC forces it
+     * for test/recovery). */
+    {
+        const acpi_info_t *ai = NULL;
+        if (g_acpi_rsdp && acpi_init(g_acpi_rsdp) == 0) {
+            ai = acpi_info();
+            marker_u64("ACPI_CPUS=", ai ? ai->cpu_count : 0);
+            serial_puts("ACPI-OK\n");
+        } else {
+            serial_puts("M9-SKIP-ACPI\n");
+        }
+        if (apic_init_bsp(ai,
+                          (g_boot.boot_flags &
+                           TUSHI_BOOT_FLAG_NOAPIC) != 0)) {
+            char line[96];
+            int pos = buf_puts(line, 0, "APIC-OK lapic_id=");
+            pos = buf_putu(line, pos, apic_bsp_id());
+            pos = buf_puts(line, pos, " ioapic=");
+            pos = buf_putu(line, pos, apic_ioapic_count());
+            pos = buf_puts(line, pos, " timer_counts=");
+            pos = buf_putu(line, pos, apic_timer_counts());
+            (void)pos;
+            serial_puts(line);
+            serial_putc('\n');
+        } else {
+            serial_puts("APIC-FALLBACK reason=");
+            serial_puts(apic_fallback_reason());
+            serial_puts(" pic-pit\n");
+        }
+
+        /* SMP bring-up (APs: kernel idle/work only, processes stay
+         * on the BSP — smp.h). Proof, not claim: per-CPU LAPIC
+         * timer counters must advance, every AP must answer an
+         * IPI ping and execute a verified work-queue job. */
+        int cpus = smp_init(ai);
+        if (cpus > 1) {
+            uint64_t ticks_before = 0, ticks_after = 0;
+            for (int i = 1; i < SMP_MAX_CPUS; i++) {
+                const percpu_t *pc = smp_percpu(i);
+                if (pc && pc->online)
+                    ticks_before += pc->timer_ticks;
+            }
+            uint64_t deadline = pit_ticks() + 30;
+            while (pit_ticks() < deadline)
+                hal_hlt();
+            uint64_t jobs = 0;
+            for (int i = 1; i < SMP_MAX_CPUS; i++) {
+                const percpu_t *pc = smp_percpu(i);
+                if (pc && pc->online)
+                    ticks_after += pc->timer_ticks;
+            }
+            int ping_ok = smp_ipi_ping_test();
+            int work_ok = smp_work_test();
+            for (int i = 1; i < SMP_MAX_CPUS; i++) {
+                const percpu_t *pc = smp_percpu(i);
+                if (pc && pc->online)
+                    jobs += pc->jobs_done;
+            }
+            if (ticks_after > ticks_before && ping_ok && work_ok) {
+                char line[128];
+                int pos = buf_puts(line, 0, "SMP-OK cpus=");
+                pos = buf_putu(line, pos, (uint64_t)cpus);
+                pos = buf_puts(line, pos, " ap_timer_ticks=");
+                pos = buf_putu(line, pos, ticks_after);
+                pos = buf_puts(line, pos, " ipi=ok jobs=");
+                pos = buf_putu(line, pos, jobs);
+                (void)pos;
+                serial_puts(line);
+                serial_putc('\n');
+            } else {
+                serial_puts("SMP-FAIL proof-incomplete\n");
+            }
+        } else {
+            serial_puts("SMP-SKIP reason=");
+            serial_puts(smp_skip_reason());
+            serial_puts(" cpus=1\n");
+        }
+
+        /* Hardware report marker: real CPU/RAM/PCI inventory
+         * (full detail via shell `hwinfo`). */
+        {
+            static tushi_hwinfo_t hw;
+            hwinfo_fill(&hw);
+            char line[160];
+            int pos = buf_puts(line, 0, "HWREPORT cpu=");
+            pos = buf_puts(line, pos, hw.cpu_vendor);
+            pos = buf_puts(line, pos, " cpus=");
+            pos = buf_putu(line, pos, hw.cpus_online);
+            pos = buf_puts(line, pos, "/");
+            pos = buf_putu(line, pos, hw.cpus_present);
+            pos = buf_puts(line, pos, " ram_mib=");
+            pos = buf_putu(line, pos, hw.ram_mib);
+            pos = buf_puts(line, pos, " pci=");
+            pos = buf_putu(line, pos, hw.pci_total);
+            pos = buf_puts(line, pos,
+                           hw.apic_mode ? " irq=apic" : " irq=pic-pit");
+            (void)pos;
+            serial_puts(line);
+            serial_putc('\n');
+            serial_puts("HWREPORT-OK\n");
+        }
+    }
+
 #if FAULT_MODE != 0
     trigger_fault();
 #endif
@@ -827,17 +952,43 @@ void kernel_main_high(void)
     int level = 3;
     {
         extern void m3_selftest(void);
+        extern int m4_storage_init(void);
         extern void m4_selftest(void);
         extern int m5_selftest(void);
         extern int m6_selftest(int);
-        extern int m9_selftest(int);
-        m3_selftest();
-        m4_selftest();
-        if (vfs_mounted())
-            level = 4;
-        level = m5_selftest();
-        level = m6_selftest(level);
-        level = m9_selftest(level);
+        extern int m9_selftest(int, int);
+        /* Storage init is production code and always runs. The
+         * M3-M6/M9 self-tests are destructive/test-only and run
+         * ONLY behind the live/test gate (M11 F4): \SELFTEST on
+         * the ESP (boot_flags) or /etc/selftest on the root fs.
+         * Installed systems carry neither. */
+        m4_storage_init();
+        tushi_stat_t gst;
+        int gate = (g_boot.boot_flags & TUSHI_BOOT_FLAG_SELFTEST) != 0 ||
+                   (vfs_mounted() &&
+                    vfs_stat_kernel("/etc/selftest", &gst) == 0);
+        if (gate) {
+            serial_puts("SELFTEST-GATE-OK\n");
+            m3_selftest();
+            m4_selftest();
+            if (vfs_mounted())
+                level = 4;
+            level = m5_selftest();
+            level = m6_selftest(level);
+            level = m9_selftest(level, 1);
+        } else {
+            serial_puts("SELFTEST-SKIP\n");
+            if (vfs_mounted()) {
+                level = 4;
+                tushi_stat_t st;
+                if (vfs_stat_kernel("/bin/sh", &st) == 0 && !st.is_dir)
+                    level = 5;
+                if (vfs_stat_kernel("/bin/desktop", &st) == 0 &&
+                    !st.is_dir)
+                    level = 8;
+            }
+            level = m9_selftest(level, 0);
+        }
         serial_puts("VERSION=" TUSHI_VERSION "\n");
         {
             /* Installed-system marker (M10): installer writes
@@ -864,15 +1015,41 @@ void kernel_main_high(void)
     draw_screen(level);
     serial_puts("TUSHI-NEXT-BOOT-OK\n");
     if (level >= 5) {
-        /* Init (M5 shell + M7 desktop): the graphical display
-         * server and the serial shell run side by side; init
-         * respawns either if it exits. The desktop is optional:
-         * disks without /bin/desktop just get the shell. */
+        /* Init services (M11, ADR-010): only serviced runs as
+         * root (declared service broker for installer/updater,
+         * CAP_DISK). The desktop runs as uid/gid 1000 (utente
+         * tushi) with CAP_DISPLAY only; the shell and every app
+         * they spawn run as uid/gid 1000 with no capabilities.
+         * Init respawns each service if it exits. */
         tushi_stat_t dst;
         int have_desktop = vfs_stat_kernel("/bin/desktop", &dst) == 0 &&
                            !dst.is_dir;
-        int desktop_pid = -1, shell_pid = -1;
+        int have_serviced =
+            vfs_stat_kernel("/bin/serviced", &dst) == 0 && !dst.is_dir;
+        int desktop_pid = -1, shell_pid = -1, serviced_pid = -1;
+        int trial_confirmed = 0;
+        if (g_boot.boot_flags & TUSHI_BOOT_FLAG_TRIAL)
+            serial_puts("TRIAL-KERNEL-BOOT\n");
         for (;;) {
+            if (have_serviced && serviced_pid < 0) {
+                const char *argv[] = {"serviced"};
+                spawn_opts_t opts;
+                memset(&opts, 0, sizeof(opts));
+                opts.path = "/bin/serviced";
+                opts.argc = 1;
+                opts.argv = argv;
+                opts.uid = 0;
+                opts.gid = 0;
+                opts.caps = TUSHI_CAP_DISK;
+                opts.parent_pid = 1;
+                serviced_pid = process_spawn(&opts);
+                if (serviced_pid < 0) {
+                    klog(LOG_ERROR, "init",
+                         "serviced spawn failed rc=%d",
+                         (int64_t)serviced_pid);
+                    have_serviced = 0;
+                }
+            }
             if (have_desktop && desktop_pid < 0) {
                 const char *argv[] = {"desktop"};
                 spawn_opts_t opts;
@@ -880,6 +1057,9 @@ void kernel_main_high(void)
                 opts.path = "/bin/desktop";
                 opts.argc = 1;
                 opts.argv = argv;
+                opts.uid = 1000;
+                opts.gid = 1000;
+                opts.caps = TUSHI_CAP_DISPLAY;
                 opts.parent_pid = 1;
                 desktop_pid = process_spawn(&opts);
                 if (desktop_pid < 0) {
@@ -887,6 +1067,8 @@ void kernel_main_high(void)
                          "desktop spawn failed rc=%d",
                          (int64_t)desktop_pid);
                     have_desktop = 0;
+                } else {
+                    serial_puts("DESKTOP-UID1000\n");
                 }
             }
             if (shell_pid < 0) {
@@ -896,12 +1078,41 @@ void kernel_main_high(void)
                 opts.path = "/bin/sh";
                 opts.argc = 1;
                 opts.argv = argv;
+                opts.uid = 1000;
+                opts.gid = 1000;
+                opts.caps = 0;
                 opts.parent_pid = 1;
                 shell_pid = process_spawn(&opts);
                 if (shell_pid < 0) {
                     klog(LOG_ERROR, "init", "shell spawn failed rc=%d",
                          (int64_t)shell_pid);
                     break;
+                }
+                serial_puts("SHELL-UID1000\n");
+            }
+            /* Trial-boot confirmation (M11 ADR-011): only after
+             * the desktop process actually owns the framebuffer
+             * (init + desktop reached) spawn root updater confirm,
+             * which commits slot+version. A kernel that panics or
+             * never brings the desktop up never confirms and the
+             * bootloader rolls back after 3 attempts. */
+            if (!trial_confirmed &&
+                (g_boot.boot_flags & TUSHI_BOOT_FLAG_TRIAL) &&
+                desktop_pid > 0 &&
+                sys_fb_owner() == desktop_pid) {
+                const char *argv[] = {"updater", "confirm"};
+                spawn_opts_t opts;
+                memset(&opts, 0, sizeof(opts));
+                opts.path = "/bin/updater";
+                opts.argc = 2;
+                opts.argv = argv;
+                opts.uid = 0;
+                opts.gid = 0;
+                opts.caps = TUSHI_CAP_DISK;
+                opts.parent_pid = 1;
+                if (process_spawn(&opts) > 0) {
+                    serial_puts("TRIAL-CONFIRM-SPAWN\n");
+                    trial_confirmed = 1;
                 }
             }
             task_sleep(10);
@@ -914,6 +1125,14 @@ void kernel_main_high(void)
                 net_poll();
             }
             int code = 0;
+            if (serviced_pid > 0 &&
+                task_wait_nohang(serviced_pid, &code) == 1) {
+                klog(LOG_INFO, "init",
+                     "serviced exited code=%d, respawn",
+                     (int64_t)code);
+                serviced_pid = -1;
+                task_sleep(50);
+            }
             if (desktop_pid > 0 &&
                 task_wait_nohang(desktop_pid, &code) == 1) {
                 klog(LOG_INFO, "init",

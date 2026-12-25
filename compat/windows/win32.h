@@ -162,4 +162,42 @@ WIN32API BOOL VirtualFree(LPVOID lpAddress, SIZE_T dwSize,
                           DWORD dwFreeType);
 WIN32API DWORD GetCurrentProcessId(void);
 
+
+/* ---- M11 fase 5: loader, TLS, threads ---- */
+#define DLL_PROCESS_DETACH 0u
+#define DLL_PROCESS_ATTACH 1u
+#define DLL_THREAD_ATTACH  2u
+#define DLL_THREAD_DETACH  3u
+#define TLS_OUT_OF_INDEXES 0xffffffffu
+#define INFINITE 0xffffffffu
+#define WAIT_OBJECT_0 0u
+#define WAIT_TIMEOUT 0x102u
+#define WAIT_FAILED 0xffffffffu
+#define STILL_ACTIVE 259u
+#define ERROR_MOD_NOT_FOUND 126u
+#define ERROR_PROC_NOT_FOUND 127u
+#define ERROR_DLL_INIT_FAILED 1114u
+#define WINAPI
+typedef DWORD (*LPTHREAD_START_ROUTINE)(LPVOID lpParameter);
+typedef void *FARPROC;
+
+WIN32API HMODULE LoadLibraryA(LPCSTR lpLibFileName);
+WIN32API BOOL FreeLibrary(HMODULE hLibModule);
+WIN32API HMODULE GetModuleHandleA(LPCSTR lpModuleName);
+WIN32API FARPROC GetProcAddress(HMODULE hModule, LPCSTR lpProcName);
+WIN32API DWORD TlsAlloc(void);
+WIN32API BOOL TlsFree(DWORD dwTlsIndex);
+WIN32API LPVOID TlsGetValue(DWORD dwTlsIndex);
+WIN32API BOOL TlsSetValue(DWORD dwTlsIndex, LPVOID lpTlsValue);
+WIN32API HANDLE CreateThread(LPSECURITY_ATTRIBUTES lpThreadAttributes,
+                             SIZE_T dwStackSize,
+                             LPTHREAD_START_ROUTINE lpStartAddress,
+                             LPVOID lpParameter, DWORD dwCreationFlags,
+                             LPDWORD lpThreadId);
+WIN32API void ExitThread(DWORD dwExitCode);
+WIN32API DWORD GetCurrentThreadId(void);
+WIN32API DWORD WaitForSingleObject(HANDLE hHandle, DWORD dwMilliseconds);
+WIN32API BOOL GetExitCodeThread(HANDLE hThread, LPDWORD lpExitCode);
+WIN32API void Sleep(DWORD dwMilliseconds);
+
 #endif /* TUSHI_COMPAT_WINDOWS_WIN32_H */

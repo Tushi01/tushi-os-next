@@ -19,9 +19,11 @@ e ripresa trasparente via `iretq`.
 
 ## Sincronizzazione
 
-- Spinlock con `cli`/irqsave: sicuri contro IRQ e preemption su
-  single CPU. Heap, PMM e VMM kernel sono protetti così (in M2 non
-  erano IRQ-safe; ora lo sono).
+- Spinlock con `cli`/irqsave: atomici, sicuri contro IRQ,
+  preemption e contesa tra CPU (audit M11 fase 4). Heap, PMM e
+  VMM kernel sono protetti così. Scheduler e processi girano
+  ancora solo sul BSP: gli AP eseguono idle/timer/IPI/work/TLB
+  shootdown, niente runqueue per-CPU ancora (ADR-012).
 - Mutex bloccante con wait queue (owner verificato: unlock di
   non-owner e lock ricorsivo sono panic kernel; niente priority
   inheritance), semaforo contatore. Mai da IRQ.
@@ -58,10 +60,9 @@ processo sopravvive: testato da ring 3.
 
 ## Limiti dichiarati
 
-Un thread per processo, niente segnali/mmap utente/clone, niente
-SMP/APIC (NOT TESTED), programmi utente embedded nel kernel
-(loader da filesystem e SDK in M5), heap arena fissa 1 MiB,
-priorità senza aging (starvation possibile per design a priorità
-fisse), zombie senza waiter non auto-reapati (slot occupato finché
-qualcuno fa wait), wakeup senza reschedule immediato (latenza max
-un quanto).
+Stato attuale (M10): un thread per processo, niente
+segnali/clone/fork, niente SMP/APIC (NOT TESTED); mmap/munmap utente,
+exec da TushiFS e SDK esistono da M5. Restano: heap arena fissa
+1 MiB, priorita' senza aging (starvation possibile per design),
+TASK_MAX 32, wakeup senza reschedule immediato (latenza max un
+quanto). I programmi embedded restano solo come fixture self-test.

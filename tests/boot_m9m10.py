@@ -61,6 +61,8 @@ class Qemu:
         self.mon = None
         self.ser = None
         self.transcript = b""
+        self._ser_lock = threading.Lock()
+        self._ser_thread = None
         for _ in range(50):
             try:
                 self.mon = socket.socket(socket.AF_UNIX)
@@ -74,12 +76,22 @@ class Qemu:
             for _ in range(50):
                 try:
                     self.ser = socket.socket(socket.AF_UNIX)
-                    self.ser.settimeout(0.3)
+                    self.ser.setsockopt(socket.SOL_SOCKET,
+                                        socket.SO_RCVBUF, 1 << 20)
                     self.ser.connect(self.ser_path)
                     break
                 except OSError:
                     self.ser = None
                     time.sleep(0.2)
+        if self.ser:
+            # Drain continuously: polling serial() every 0.25 s let
+            # the QEMU chardev/UART FIFO back up during bursts and
+            # the guest bounded-wait serial_putc dropped bytes,
+            # losing transcript chunks (M11 status lines).
+            self.ser.settimeout(0.5)
+            self._ser_thread = threading.Thread(
+                target=self._drain_serial, daemon=True)
+            self._ser_thread.start()
 
     def mon_cmd(self, c):
         if not self.mon:
@@ -95,17 +107,23 @@ class Qemu:
         except OSError:
             pass
 
+    def _drain_serial(self):
+        while True:
+            try:
+                data = self.ser.recv(65536)
+            except (socket.timeout, OSError):
+                if self.proc.poll() is not None:
+                    return
+                continue
+            if not data:
+                return
+            with self._ser_lock:
+                self.transcript += data
+
     def serial(self):
         if self.ser:
-            try:
-                while True:
-                    data = self.ser.recv(65536)
-                    if not data:
-                        break
-                    self.transcript += data
-            except (socket.timeout, OSError):
-                pass
-            return self.transcript.decode("utf-8", "replace")
+            with self._ser_lock:
+                return self.transcript.decode("utf-8", "replace")
         try:
             with open(self.serial_log, "rb") as f:
                 return f.read().decode("utf-8", "replace")
@@ -447,7 +465,7 @@ def analyse_wav(path):
 
 
 def m9_boot(check, build, find_ovmf, esp, disk, ahci_img, wav_path,
-            name, expect_persist):
+            name, expect_persist, nvme_img=None):
     peer = NetPeer(12345)
     peer.start()
     peer.ready.wait(5)
@@ -466,6 +484,9 @@ def m9_boot(check, build, find_ovmf, esp, disk, ahci_img, wav_path,
         "-netdev", "socket,id=net0,connect=127.0.0.1:12345",
         "-device", "virtio-net-pci,netdev=net0,disable-modern=on",
     ]
+    if nvme_img:
+        args += ["-drive", f"if=none,format=raw,file={nvme_img},id=nv0",
+                 "-device", "nvme,drive=nv0,serial=tushi-nvme0"]
     q = Qemu(build, find_ovmf, name, args)
     try:
         usb_ready = q.wait("USB-READY", 60)
@@ -481,6 +502,7 @@ def m9_boot(check, build, find_ovmf, esp, disk, ahci_img, wav_path,
         serial = q.serial()
         check(f"{name}: M9-OK all devices", ok, serial[-800:])
         for marker in ["ACPI-OK", "AHCI-OK", "AHCI-TUSHIFS-OK",
+                       "NVME-OK", "NVME-TUSHIFS-OK",
                        "USB-HID-OK", "AUDIO-OK", "DHCP-OK", "PING-OK",
                        "DNS-OK", "TCP-OK", "NET-OK",
                        "TUSHI-NEXT-BOOT-OK"]:
@@ -490,6 +512,8 @@ def m9_boot(check, build, find_ovmf, esp, disk, ahci_img, wav_path,
         if expect_persist:
             check(f"{name}: ahci pattern persisted",
                   "AHCI-PERSIST-OK" in serial)
+            check(f"{name}: nvme pattern persisted",
+                  "NVME-PERSIST-OK" in serial)
         check(f"{name}: no panic", "TUSHI-NEXT-PANIC" not in serial)
         shot = q.screendump(name)
         check(f"{name}: screendump", shot is not None)
@@ -507,8 +531,11 @@ def run_m9_m10(check, build, find_ovmf, read_ppm, esp, disk):
     wav_path = os.path.join(build, "m9-audio.wav")
     if os.path.exists(wav_path):
         os.unlink(wav_path)
+    nvme_img = os.path.join(build, "nvme-disk.img")
+    with open(nvme_img, "wb") as f:
+        f.truncate(64 * 1024 * 1024)
     m9_boot(check, build, find_ovmf, esp, disk, ahci_img, wav_path,
-            "m9", expect_persist=False)
+            "m9", expect_persist=False, nvme_img=nvme_img)
     if os.path.exists(wav_path) and os.path.getsize(wav_path) > 1000:
         rms, freq = analyse_wav(wav_path)
         check("m9: audio wav non-silent ~440Hz",
@@ -517,7 +544,7 @@ def run_m9_m10(check, build, find_ovmf, read_ppm, esp, disk):
     else:
         check("m9: audio wav exists", False, wav_path)
     m9_boot(check, build, find_ovmf, esp, disk, ahci_img, wav_path,
-            "m9b", expect_persist=True)
+            "m9b", expect_persist=True, nvme_img=nvme_img)
 
     # ---------- M10: GPT image boot ----------
     gpt_img = os.path.join(build, "tushi-gpt.img")
@@ -551,7 +578,7 @@ def run_m9_m10(check, build, find_ovmf, read_ppm, esp, disk):
         "-device", "virtio-blk-pci,drive=vd1",
     ], serial_socket=True)
     try:
-        q.shell_commands(["run /bin/installer 1 --yes tushi --with-test-update-fixtures"], 120)
+        q.shell_commands(["admin installer 1 --yes tushi --with-test-update-fixtures"], 120)
         ok = q.wait("INSTALL-OK", 60)
         check("m10: installer completes", ok, q.serial()[-800:])
     finally:
@@ -565,9 +592,9 @@ def run_m9_m10(check, build, find_ovmf, read_ppm, esp, disk):
         ], serial_socket=commands is not None)
         try:
             if commands:
-                q.shell_commands(commands, 150)
+                q.shell_commands(commands, 300)
             if wait_marker:
-                q.wait(wait_marker, 60)
+                q.wait(wait_marker, 120)
             else:
                 q.wait("TUSHI-NEXT-BOOT-OK", 60)
                 time.sleep(2)
@@ -582,6 +609,40 @@ def run_m9_m10(check, build, find_ovmf, read_ppm, esp, disk):
           "INSTALLED-USER-OK" in serial and
           "[boot] kernel slot A loaded" in serial,
           serial[-800:])
+    # M11: installed system runs no destructive self-tests, desktop
+    # and shell are uid 1000, serviced is the declared root broker,
+    # kernel signature verified by the bootloader.
+    check("m11: installed no self-test, uid1000 session",
+          "SELFTEST-SKIP" in serial and
+          "DESKTOP-UID1000" in serial and
+          "SHELL-UID1000" in serial and
+          "SERVICED-READY uid=0" in serial and
+          "KERNEL-SIG-OK slot=a" in serial and
+          all(m not in serial for m in [
+              "TUSHI-NEXT-M3-OK", "TUSHI-NEXT-M4-OK",
+              "TUSHI-NEXT-M5-OK", "TUSHI-NEXT-M6-OK",
+              "PERSIST-WROTE", "SELFTEST-GATE-OK"]),
+          serial[-800:])
+
+    # M11: uid 1000 shell cannot write /etc, cannot run installer
+    # directly, cannot claim the framebuffer by running a binary
+    # named desktop; home write works.
+    serial, _ = installed_boot("m11security", commands=[
+        "id",
+        "touch /etc/evil",
+        "touch /home/security-ok",
+        "run /bin/installer 1 --yes tushi",
+        "run /bin/desktop",
+        "ls /bin",
+    ], wait_marker="serviced")
+    check("m11: uid1000 denied etc/installer/fb, home ok",
+          "uid=1000 gid=1000 caps=0" in serial and
+          "touch /etc/evil" in serial and
+          "must run as root" in serial and
+          "DESKTOP-FAIL fb claim" in serial and
+          "bad-elf" not in serial and
+          "win-bad" not in serial,
+          serial[-1200:])
     check("m10: installed screendump", shot is not None)
     if shot:
         w, h, px = read_ppm(shot)
@@ -590,31 +651,121 @@ def run_m9_m10(check, build, find_ovmf, read_ppm, esp, disk):
         check("m10: installed desktop non-blank",
               nonblack > (len(px) // 300) * 0.5)
 
-    # Corrupt update rejected, good update applied.
+    # Corrupt/wrong-key/legacy updates rejected, good update armed
+    # as trial; version NOT committed before the trial boot.
     serial, _ = installed_boot("m10update", commands=[
-        "run /bin/updater apply /update/corrupt.tupd",
-        "run /bin/updater apply /update/pkg.tupd",
-        "run /bin/updater status",
+        "admin updater apply /update/corrupt.tupd",
+        "admin updater apply /update/wrongkey.tupd",
+        "admin updater apply /update/legacy.tupd",
+        "admin updater apply /update/pkg.tupd",
+        "admin updater status",
     ], wait_marker="UPDATER-STATUS-OK")
-    check("m10: corrupt update rejected",
-          "UPDATE-REJECTED" in serial, serial[-800:])
-    check("m10: good update applied slot B",
-          "UPDATE-OK version=2 slot=b" in serial, serial[-800:])
+    check("m11: corrupt+wrongkey+legacy updates rejected",
+          serial.count("UPDATE-REJECTED") >= 3 and
+          "UPDATE-REJECTED legacy-hmac" in serial, serial[-1200:])
+    check("m11: good update armed as trial, version uncommitted",
+          "UPDATE-OK version=2 slot=b trial" in serial and
+          "trial pending slot=b tries=0 version=2" in serial and
+          "installed package version 1" in serial, serial[-1200:])
 
-    serial, _ = installed_boot("m10slotb")
-    check("m10: reboot on updated slot B",
+    serial, _ = installed_boot("m10slotb", wait_marker="BOOT-CONFIRMED")
+    check("m11: trial slot B confirmed after desktop",
+          "TRIAL-BOOT slot=b tries=1" in serial and
+          "KERNEL-SIG-OK slot=b" in serial and
           "[boot] kernel slot B loaded" in serial and
-          "INSTALLED-USER-OK" in serial, serial[-500:])
+          "BOOT-CONFIRMED slot=b version=2" in serial and
+          "INSTALLED-USER-OK" in serial, serial[-800:])
+
+    serial, _ = installed_boot("m11confirmed", commands=[
+        "admin updater status",
+    ], wait_marker="UPDATER-STATUS-OK")
+    check("m11: confirmed slot B, version committed, no trial",
+          "[boot] kernel slot B loaded" in serial and
+          "trial: none" in serial and
+          "installed package version 2" in serial, serial[-800:])
+
+    # Review regression: second update with B committed must
+    # write slot A (not overwrite committed B), confirm on A,
+    # then rollback must return to B (not hardcoded A).
+    serial, _ = installed_boot("m11update3", commands=[
+        "admin updater apply /update/pkg3.tupd",
+        "admin updater status",
+    ], wait_marker="UPDATER-STATUS-OK")
+    check("review: second update targets non-committed slot A",
+          "UPDATE-OK version=3 slot=a trial" in serial and
+          "trial pending slot=a tries=0 version=3" in serial and
+          "installed package version 2" in serial, serial[-1200:])
+
+    serial, _ = installed_boot("m11slota3", wait_marker="BOOT-CONFIRMED")
+    check("review: trial slot A confirmed, version 3",
+          "TRIAL-BOOT slot=a tries=1" in serial and
+          "BOOT-CONFIRMED slot=a version=3" in serial,
+          serial[-800:])
 
     serial, _ = installed_boot("m10rollback", commands=[
-        "run /bin/updater rollback",
+        "admin updater rollback",
     ], wait_marker="ROLLBACK-OK")
-    check("m10: rollback to slot A", "ROLLBACK-OK" in serial,
+    check("m10: rollback to slot B", "ROLLBACK-OK slot=b" in serial,
           serial[-500:])
 
     serial, _ = installed_boot("m10slota")
-    check("m10: reboot back on slot A",
-          "[boot] kernel slot A loaded" in serial, serial[-500:])
+    check("m10: reboot back on slot B",
+          "[boot] kernel slot B loaded" in serial, serial[-500:])
+
+    # M11 trial rollback: signed fault kernel in slot B + armed
+    # trial; 3 panicking boots consume the attempts, the 4th rolls
+    # back automatically to committed slot A.
+    trial_target = os.path.join(build, "trial-disk.img")
+    shutil.copy(target, trial_target)
+    fault_elf = os.path.join(build, "kernel-fault-div0.elf")
+    fault_sig = os.path.join(build, "kernel-fault-div0.sig")
+    root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    subprocess.run(["python3",
+                    os.path.join(root_dir, "tools", "update_pkg.py"),
+                    "sign-file", "--signing-key-file",
+                    os.path.join(build, "update-test-seed.hex"),
+                    "--in", fault_elf, "--out", fault_sig, "--force"],
+                   check=True, capture_output=True)
+    trial_cfg = os.path.join(build, "trial.cfg")
+    with open(trial_cfg, "w") as f:
+        f.write("trial=b\ntries=0\nversion=3\n")
+    slot_cfg = os.path.join(build, "slot-a.cfg")
+    with open(slot_cfg, "w") as f:
+        f.write("slot=a\n")
+    offset = 2048 * 512
+    for src, dst in [(fault_elf, "::/KERNELB.ELF"),
+                     (fault_sig, "::/KERNELB.SIG"),
+                     (trial_cfg, "::/TRIAL.CFG"),
+                     (slot_cfg, "::/TUSHI.CFG")]:
+        subprocess.run(["mcopy", "-o", "-i",
+                        f"{trial_target}@@{offset}", src, dst],
+                       check=True, capture_output=True)
+
+    def trial_boot(name, marker):
+        q = Qemu(build, find_ovmf, name, [
+            "-drive", f"if=none,format=raw,file={trial_target},id=vd0",
+            "-device", "virtio-blk-pci,drive=vd0",
+        ])
+        try:
+            q.wait(marker, 60)
+            return q.serial()
+        finally:
+            q.close()
+
+    for attempt in (1, 2, 3):
+        serial = trial_boot(f"m11trial{attempt}", "TUSHI-NEXT-PANIC")
+        check(f"m11: trial attempt {attempt} panics unconfirmed",
+              f"TRIAL-BOOT slot=b tries={attempt}" in serial and
+              "TUSHI-NEXT-PANIC" in serial and
+              "BOOT-CONFIRMED" not in serial,
+              serial[-500:])
+    serial = trial_boot("m11trialrollback", "DESKTOP-UID1000")
+    check("m11: automatic rollback to slot A after 3 failures",
+          "TRIAL-ROLLBACK" in serial and
+          "[boot] kernel slot A loaded" in serial and
+          "TUSHI-NEXT-BOOT-OK" in serial and
+          "DESKTOP-UID1000" in serial,
+          serial[-800:])
 
     # Recovery: corrupt slot A on the ESP host-side (ESP at LBA 2048,
     # mtools offset syntax), cfg still says slot=a, bootloader must
@@ -623,6 +774,9 @@ def run_m9_m10(check, build, find_ovmf, read_ppm, esp, disk):
     with open(garbage, "wb") as f:
         f.write(b"NOT-A-KERNEL" * 100)
     offset = 2048 * 512
+    subprocess.run(["mcopy", "-o", "-i", f"{target}@@{offset}",
+                    slot_cfg, "::/TUSHI.CFG"],
+                   check=True, capture_output=True)
     subprocess.run(["mcopy", "-o", "-i", f"{target}@@{offset}",
                     garbage, "::/KERNEL.ELF"],
                    check=True, capture_output=True)

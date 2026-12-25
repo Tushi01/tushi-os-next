@@ -1,5 +1,5 @@
 /* Tushi Settings (M8): theme light/dark (persisted by the
- * desktop in /etc/desktop.conf), display info, about this system
+ * desktop in /home/desktop.conf), display info, about this system
  * with real kernel data. */
 #include "tushi.h"
 #include "gui_client.h"

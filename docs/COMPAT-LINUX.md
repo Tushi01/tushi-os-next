@@ -1,74 +1,125 @@
-# Compatibilita' Linux — copertura (M6, verificata)
+# Compatibilita' Linux — copertura (M11 fase 5, verificata)
 
-> Stati aggiornati **dopo** i test QEMU M6 (2026-12-25).
-> `SUPPORTATA+TESTATA` = esercitata dall'app testata qui sotto in
-> QEMU. `IMPLEMENTATA NON TESTATA` = codice presente, nessuna app
-> l'ha ancora esercitata. `ERRORE ONESTO` = ritorna un errore
+> Stati aggiornati **dopo** i test QEMU M11 fase 5 (2026-12-25).
+> `SUPPORTATA+TESTATA` = esercitata da un'app nominata qui sotto
+> in QEMU. `IMPLEMENTATA NON TESTATA` = codice presente, nessuna
+> app l'ha ancora esercitata. `ERRORE ONESTO` = ritorna un errore
 > documentato, mai successo finto. `NON IMPLEMENTATA` = `-ENOSYS`.
+> Nessuna claim generica: solo le app e le syscall nominate.
 
-## App testate (una per una, nessuna claim generica)
+## App testate (una per una)
 
 | App | Tipo | Prova |
 |-----|------|-------|
-| `linux_hello` (`tests/compat/linux/linux_hello.c`, `/bin/linux-hello`) | ELF64 statico, nostdlib, `_start` proprio, syscall Linux grezze, compilato clang target `x86_64-unknown-linux-gnu` | Marker `LINUX-HELLO/AUXV-OK/FILE-OK/BRK-OK/MMAPP-OK/ENOSYS-OK/APP-OK`, exit code 7, in boot disco QEMU (due boot, persistenza) |
+| `linux-hello` (`/bin/linux-hello`) | ELF64 statico nostdlib, syscall grezze | Marker `LINUX-HELLO/AUXV-OK/FILE-OK/BRK-OK/MMAPP-OK/ENOSYS-OK/APP-OK`, exit 7 |
+| `linux-posix` (`/bin/linux-posix`) | ELF64 statico nostdlib, syscall grezze | Marker `LINUX-SIGNAL/PIPE/SIGPIPE/FORK/SIGSEGV/EINTR/CLONE-FUTEX/DIRENT-MPROTECT/POSIX-APP-OK`, exit 11; 67 check interni, `POSIX-FAIL n` se uno cade |
+| `linux-dynamic` (`/bin/linux-dynamic`) | ET_DYN, `PT_INTERP=/lib/ld-tushi.so.1`, linkata a `libtushilinux.so.1` (nostra) | `LD-TUSHI-OK`, `LINUX-DYNAMIC-OK`, exit 12 |
 
-Nessun binario con libc vera (glibc/musl) e' stato eseguito: le
-loro startup chiamano syscall non gestite. Dynamic linking
-(`PT_INTERP`) rifiutato con `ENOEXEC`: **NOT TESTED**.
+Nessun binario con libc vera (glibc/musl) e' stato eseguito:
+**musl/glibc NOT TESTED**. L'interp accettato e' solo il nostro
+`/lib/ld-tushi.so.1`; un `PT_INTERP` straniero e' rifiutato con
+`ENOEXEC` onesto. Static-PIE (`PT_DYNAMIC` senza interp) rifiutato
+`ENOEXEC`.
 
-## Riconoscimento
+## Riconoscimento e stack
 
-ELF64 x86-64 ET_EXEC/ET_DYN senza nota nativa Tushi (PT_NOTE nome
-`Tushi`, tipo 1) = personality Linux; syscall tradotte secondo
-ABI Linux x86-64 (errori = errno negativo). Stack iniziale SysV
-con auxv (`AT_PHDR/PAGESZ=4096/ENTRY/UID/.../RANDOM`).
+ELF64 x86-64 ET_EXEC/ET_DYN senza nota nativa Tushi = personality
+Linux; errori = errno negativo. Stack iniziale SysV con auxv
+(`AT_PHDR/PHENT/PHNUM/PAGESZ=4096/ENTRY/UID/EUID/GID/EGID/RANDOM/
+BASE/EXECFN`). Per le app dinamiche `AT_BASE` = base di ld-tushi,
+`AT_PHDR/AT_ENTRY` quelli del programma principale.
 
-## Tabella syscall
+## Dynamic linking (ld-tushi, nostro)
+
+`compat/linux/ld_tushi.c`: si auto-rilocata (RELATIVE), carica le
+`DT_NEEDED` da `/lib/<nome>` (niente path con `/`), applica
+relocazioni `RELATIVE/GLOB_DAT/JUMP_SLOT` (eager, dichiarato:
+niente lazy PLT) / `R_X86_64_64` / `COPY`, lookup simboli lineare
+su dynsym (hash SysV), protezioni segmento W^X via mprotect dopo
+le relocazioni, salto all'entry con stack originale. Niente TLS
+dinamico, IFUNC (`IRELATIVE` = `LD-FAIL` + exit 127), dlopen.
+Provato da `linux-dynamic` + `libtushilinux.so.1` (funzione via
+PLT, dato esportato via GLOB_DAT, contatore mutato dalla lib).
+
+## Processi, thread, segnali, pipe (fase 5)
+
+- **fork eager-copy dichiarato** (niente COW): copia ricorsiva
+  delle page table utente, fd ereditati con offset condiviso
+  (open-file refcounted), disposizioni segnali e maschera
+  ereditate, pending non ereditati. Fork con framebuffer/shm
+  mappati = `ENOSYS` dichiarato.
+- **clone thread**: `CLONE_VM|FS|SIGHAND|THREAD|SETTLS|
+  PARENT_SETTID|CHILD_SETTID|CHILD_CLEARTID`; stesso address
+  space, FS TLS per-thread, clear_tid azzerato + wake futex
+  all'uscita (join stile pthread). `CLONE_FILES` = `ENOSYS`
+  (fd table copiata, non condivisa). Flag sconosciuti = `ENOSYS`.
+- **futex** wait/wake (anche bitset), timeout, `EINTR`; chiave
+  (processo, indirizzo): semantica privata dichiarata, wake con
+  granularita' 1 tick (10 ms).
+- **segnali**: `rt_sigaction/rt_sigprocmask/rt_sigreturn/
+  rt_sigpending/rt_sigsuspend`, `kill/tkill/tgkill`, handler con
+  siginfo+ucontext (gregset x86-64, RIP modificabile: recovery
+  da SIGSEGV provata), restorer di default mappato dal kernel,
+  maschera block/pending/unblock, default terminate con stato
+  wait `WIFSIGNALED`, fault ring-3 -> SIGSEGV/SIGFPE/SIGILL/
+  SIGTRAP. Limiti dichiarati: niente `SA_RESTART` reale (le
+  syscall bloccanti ritornano `EINTR`), niente job control
+  (stop signal senza handler = `ENOSYS`), SIGKILL/SIGSTOP non
+  bloccabili, delivery a ritorno syscall / eccezione / tick IRQ.
+- **pipe/pipe2 reali**: ring buffer 8 KiB, read/write bloccanti
+  e nonbloccanti, EOF a writers=0, `EPIPE`+SIGPIPE a readers=0,
+  write <=4096 atomica, `poll/ppoll` con POLLIN/POLLOUT/HUP/ERR.
+- **fd**: slot 0-31 unificati (console/pipe/file), `dup/dup2/
+  dup3`, `fcntl` F_DUPFD(_CLOEXEC)/F_GETFD/F_SETFD/F_GETFL/
+  F_SETFL (solo O_NONBLOCK cambiabile), `O_APPEND/O_CLOEXEC/
+  O_NONBLOCK/O_DIRECTORY/O_EXCL|O_CREAT`; `O_PATH/O_TMPFILE` =
+  `ENOSYS`. `fstat` reale per file, FIFO per pipe, char device
+  per console. `getdents64` (max 64 entry per listing, dichiarato).
+- **mmap** anonima e file-backed privata (copia, niente
+  write-back; `MAP_SHARED` = `ENOSYS`), **mprotect** reale
+  incl. `PROT_NONE` e ritorno a RW (W+X rifiutata).
+
+## Tabella syscall (estratto; default = `-ENOSYS`)
 
 | N. | Syscall | Stato | Note |
-|----|---------|-------|------|
-| 0 | read | SUPPORTATA+TESTATA | stdin seriale bloccante + file VFS |
-| 1 | write | SUPPORTATA+TESTATA | stdout/stderr seriale + file |
-| 2 | open | IMPLEMENTATA NON TESTATA | flag O_CREAT/O_TRUNC/O_APPEND/access mode tradotti |
-| 3 | close | SUPPORTATA+TESTATA | std fd = no-op |
-| 4 | stat | IMPLEMENTATA NON TESTATA | layout struct stat x86-64 (144 B) |
-| 5 | fstat | IMPLEMENTATA NON TESTATA | solo fd 0/1/2; fd file = ENOSYS onesto |
-| 8 | lseek | IMPLEMENTATA NON TESTATA | fd file; std = EINVAL |
-| 9 | mmap | SUPPORTATA+TESTATA | solo anonima privata; file-backed = ENOSYS; W+X rifiutata |
-| 10 | mprotect | ERRORE ONESTO ENOSYS | |
-| 11 | munmap | SUPPORTATA+TESTATA | solo regione mmap |
-| 12 | brk | SUPPORTATA+TESTATA | grow/shrink a pagine, cap +16 MiB, fallimento = vecchio break |
-| 13 | rt_sigaction | NON IMPLEMENTATA | niente segnali |
-| 14 | rt_sigprocmask | NON IMPLEMENTATA | |
-| 16 | ioctl | ERRORE ONESTO ENOTTY | nessun terminale POSIX |
-| 20 | writev | IMPLEMENTATA NON TESTATA | iovec validati, max 64 |
-| 21 | access | IMPLEMENTATA NON TESTATA | permessi other-bit |
-| 22 | pipe | NON IMPLEMENTATA | |
+|----|---------|-------|-------|
+| 0/1/3 | read/write/close | SUPPORTATA+TESTATA | console, file, pipe |
+| 2/257 | open/openat | SUPPORTATA+TESTATA | solo AT_FDCWD per openat |
+| 4/5/6/262 | stat/fstat/lstat/newfstatat | SUPPORTATA+TESTATA (fstat) | struct stat 144 B |
+| 7/271 | poll/ppoll | SUPPORTATA+TESTATA (poll) | ppoll con sigmask |
+| 8 | lseek | SUPPORTATA+TESTATA | pipe = ESPIPE |
+| 9/10/11/12 | mmap/mprotect/munmap/brk | SUPPORTATA+TESTATA | vedi sopra |
+| 13/14/15/127/130 | rt_sig* | SUPPORTATA+TESTATA | sigsuspend implementata non testata |
+| 16 | ioctl | SUPPORTATA+TESTATA | TIOCGWINSZ 80x24 su console, FIONREAD; resto ENOTTY |
+| 17/18/19/20 | pread/pwrite/readv/writev | IMPLEMENTATA NON TESTATA | iovec validati |
+| 21/269 | access/faccessat | IMPLEMENTATA NON TESTATA | |
+| 22/293 | pipe/pipe2 | SUPPORTATA+TESTATA | |
 | 24 | sched_yield | IMPLEMENTATA NON TESTATA | |
-| 32/33 | dup/dup2 | NON IMPLEMENTATA | |
-| 35 | nanosleep | IMPLEMENTATA NON TESTATA | risoluzione tick 10 ms |
-| 39 | getpid | SUPPORTATA+TESTATA | |
-| 56/57/59 | clone/fork/execve | NON IMPLEMENTATA | un thread/processo, niente fork |
-| 60 | exit | IMPLEMENTATA NON TESTATA | stesso path di exit_group |
-| 63 | uname | SUPPORTATA+TESTATA | sysname `TushiOS`, machine `x86_64` |
-| 79 | getcwd | IMPLEMENTATA NON TESTATA | sempre `/` |
-| 80 | chdir | ERRORE ONESTO ENOSYS | cwd unica `/` |
-| 83 | mkdir | IMPLEMENTATA NON TESTATA | permessi parent w+x |
-| 87 | unlink | IMPLEMENTATA NON TESTATA | |
-| 102/104/107/108 | getgid/getuid/geteuid/getegid | IMPLEMENTATA NON TESTATA | uid del processo |
-| 158 | arch_prctl | IMPLEMENTATA NON TESTATA | ARCH_SET_FS/GET_FS reali (MSR FS base per-task) |
-| 202 | futex | IMPLEMENTATA NON TESTATA | minimo single-thread: mismatch=EAGAIN, wait=ETIMEDOUT, wake=0 |
-| 218 | set_tid_address | IMPLEMENTATA NON TESTATA | ritorna pid |
-| 228 | clock_gettime | SUPPORTATA+TESTATA | monotono dai tick PIT 100 Hz |
-| 231 | exit_group | SUPPORTATA+TESTATA | exit code propagato a wait |
-| 257 | openat | SUPPORTATA+TESTATA | solo AT_FDCWD; altri dirfd = ENOSYS |
-| 262 | newfstatat | IMPLEMENTATA NON TESTATA | solo AT_FDCWD |
+| 32/33/292 | dup/dup2/dup3 | SUPPORTATA+TESTATA | |
+| 34 | pause | SUPPORTATA+TESTATA | interrotto da segnale |
+| 35/230 | nanosleep/clock_nanosleep | SUPPORTATA+TESTATA | EINTR provato; solo relativo |
+| 39/110/186 | getpid/getppid/gettid | SUPPORTATA+TESTATA | getpid = tgid |
+| 41 | socket | NON IMPLEMENTATA | ENOSYS provato da linux-posix |
+| 56 | clone | SUPPORTATA+TESTATA | thread; senza VM+stack = fork |
+| 57/58 | fork/vfork | SUPPORTATA+TESTATA | vfork = fork, padre non sospeso |
+| 59 | execve | NON IMPLEMENTATA | ENOSYS provato |
+| 60/231 | exit/exit_group | SUPPORTATA+TESTATA | exit = solo thread |
+| 61 | wait4 | SUPPORTATA+TESTATA | stato exit e segnale |
+| 62/200/234 | kill/tkill/tgkill | SUPPORTATA+TESTATA (kill) | niente process group (pid<=0 ENOSYS) |
+| 63 | uname | SUPPORTATA+TESTATA | `TushiOS`/`x86_64` |
+| 72 | fcntl | SUPPORTATA+TESTATA | vedi fd |
+| 79/80 | getcwd/chdir | IMPLEMENTATA NON TESTATA | cwd solo `/`, altre dir ENOSYS |
+| 83/84/87/258/263 | mkdir/rmdir/unlink(+at) | IMPLEMENTATA NON TESTATA | solo AT_FDCWD |
+| 102/104/105/106/107/108 | get/set uid/gid | IMPLEMENTATA NON TESTATA | setuid root-only |
+| 158 | arch_prctl | SUPPORTATA+TESTATA | SET_FS/GET_FS (TLS clone) |
+| 202 | futex | SUPPORTATA+TESTATA | wait/wake privati |
+| 217 | getdents64 | SUPPORTATA+TESTATA | /bin elencato |
+| 218 | set_tid_address | IMPLEMENTATA NON TESTATA | |
+| 228 | clock_gettime | SUPPORTATA+TESTATA | realtime da RTC, monotonic da tick |
 | 273 | set_robust_list | IMPLEMENTATA NON TESTATA | no-op dichiarato |
 | 302 | prlimit64 | ERRORE ONESTO ENOSYS | |
-| 318 | getrandom | SUPPORTATA+TESTATA | xorshift da tick/pid: **non crittografico**, dichiarato |
-| altro | — | NON IMPLEMENTATA | `-ENOSYS` controllato (provato con 999) |
+| 318 | getrandom | SUPPORTATA+TESTATA | **non crittografico**, dichiarato |
+| altro | — | NON IMPLEMENTATA | `-ENOSYS` (provato con 999) |
 
-Path: assoluti TushiFS (`/etc/motd`); niente cwd relativa oltre
-AT_FDCWD, niente `/proc`, `/dev`, symlink. ET_DYN con PT_DYNAMIC
-(static-PIE) rifiutato ENOEXEC: relocation dinamiche NOT TESTED.
-Cap memoria per processo ~8 MiB di frame (2048 pagine).
+Path assoluti TushiFS; niente `/proc`, `/dev`, symlink. Socket
+Linux: **non implementati** (lo stack di rete M9 resta nativo).

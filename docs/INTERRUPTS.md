@@ -76,3 +76,45 @@ eccezioni gestite e il primo tick.
   esistono ancora.
 - Precisione del PIT: 100 Hz nominali in QEMU; deriva e calibrazione
   su hardware reale NOT TESTED.
+
+## APIC, SMP e fallback (M11 fase 4)
+
+Stato: **IMPLEMENTATO + TESTATO in QEMU** (`-smp 1` e `-smp 4`,
+boot test permanenti). Hardware reale **NOT TESTED**. Design in
+ADR-012.
+
+- Boot iniziale sempre PIC+PIT: serve ai self-test M2 e come base
+  di calibrazione. Dopo il parse ACPI, `apic_init_bsp()` legge il
+  MADT (CPU/APIC ID, IOAPIC, override IRQ con polarita'/trigger),
+  mappa LAPIC+IOAPIC, programma le redirection entry legacy
+  IRQ0-15 sugli stessi vettori 32-47, calibra il timer LAPIC
+  contro il PIT (20 tick) e commuta in modo atomico (`cli`):
+  PIC mascherati, LINT0 mascherato (fino allo switch resta ExtINT
+  cosi' il PIT continua a tickare durante la calibrazione),
+  timer LAPIC periodico a 100 Hz sul vettore 64.
+- In modo APIC il tick e' il timer LAPIC del BSP; l'IRQ0 PIT resta
+  programmato nell'IOAPIC ma mascherato. Tastiera/mouse PS/2 e
+  seriale passano dall'IOAPIC tramite `irq_unmask()/irq_mask()`,
+  l'astrazione unica usata dai driver. I dischi (virtio/AHCI/NVMe)
+  restano polling: nessun IRQ disco da instradare, dichiarato.
+- Fallback dichiarato `APIC-FALLBACK reason=... pic-pit` se: MADT
+  o IOAPIC assenti, BSP non nel MADT, CPUID senza APIC, modo
+  x2APIC (non supportato), timer LAPIC che non ticka dopo lo
+  switch (revert reale a PIC+PIT), o file `\NOAPIC` sulla ESP
+  (forzatura per test/recovery). Il desktop deve salire in
+  entrambi i modi: entrambi sono test permanenti.
+- SMP: AP portati su via INIT/SIPI con trampolino real-mode a
+  0x8000 (pagina riservata, identity-map temporanea supervisor RX
+  rimossa dopo il bring-up). Ogni AP ha GDT/TSS/stack propri,
+  timer LAPIC per-CPU (vettore 64, solo contatore), risponde a
+  IPI ping (vettore 65), esegue job da work-queue e ack di TLB
+  shootdown (vettore 66, `invlpg` + ack atomico; `kernel_unmap()`
+  lo invoca). Prova in boot: `SMP-OK cpus=N ap_timer_ticks=...
+  ipi=ok jobs=...`.
+- Limite dichiarato: scheduler e processi (anche ring 3) girano
+  solo sul BSP. Gli AP eseguono codice kernel reale
+  (idle/timer/IPI/work/shootdown) ma non task utente: mancano
+  runqueue per-CPU, stack syscall per-CPU e shootdown a ogni
+  cambio di mapping utente. E' il prossimo passo SMP, non un
+  claim attuale.
+- Vettore 255: spurious APIC, nessun EOI.

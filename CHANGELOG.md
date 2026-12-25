@@ -1,5 +1,97 @@
 # Changelog — Tushi OS NEXT
 
+## M11 fase 5 compat + chiusura fase 6 (2026-12-25)
+- Linux: pipe/pipe2 reali (EOF, EPIPE+SIGPIPE, poll/ppoll),
+  segnali veri (rt_sigaction/procmask/return/pending, kill/tgkill,
+  handler con ucontext e recovery SIGSEGV, EINTR), fork eager-copy
+  dichiarato con fd ereditati e wait4 con stato segnale, clone
+  thread con TLS FS + futex wait/wake + clear_tid join,
+  getdents64, fstat file/FIFO/console, mprotect incl. PROT_NONE,
+  mmap file-backed privata, dup/dup2/dup3/fcntl. App nominata
+  linux-posix (67 check, exit 11) in boot test permanente.
+- Dynamic ELF: PT_INTERP=/lib/ld-tushi.so.1 (linker nostro:
+  DT_NEEDED da /lib, RELATIVE/GLOB_DAT/JUMP_SLOT eager/64/COPY,
+  W^X via mprotect) + libtushilinux.so.1 + linux-dynamic
+  (exit 12). Interp straniero ENOEXEC; musl/glibc NOT TESTED.
+  Socket Linux ed execve: ENOSYS onesto provato.
+- Windows: registry moduli per-processo, import DLL ricorsivi da
+  /lib, DllMain chiamato (attach/detach), TLS directory PE con
+  template+callback per-thread, LoadLibrary/FreeLibrary refcount
+  con unmap, GetModuleHandle/GetProcAddress, TlsAlloc API,
+  CreateThread/WaitForSingleObject/GetExitCodeThread. App
+  win-posix (exit 21) con testdll.dll runtime. SEH non
+  implementato, dichiarato.
+- user32.dll nostra: RegisterClass/CreateWindowEx/ShowWindow/
+  GetMessage/DispatchMessage/DefWindowProc, WM_CREATE/PAINT/
+  CLOSE/DESTROY/QUIT, BeginPaint/FillRect/TextOutA; finestra vera
+  nel compositor Tushi (una per processo). App win-gui (exit 22)
+  lanciata da shell nel boot test: WINDOW-OPEN -> WINDOW-CLOSED.
+- Fase 6: docs/SDK.md (build app console/GUI, gfx, gui_client,
+  esempi veri, limiti, performance compositor misurata QEMU/TCG),
+  desktop reliability riverificata (crash client WINDOW-DEAD +
+  BYE pulito WINDOW-CLOSED, drain mailbox prima del reap).
+- ADR-013. Baseline: host 841 PASS, boot 156/0/0 (vedi TESTING.md).
+
+## M11 fase 4 hardware + parte fase 6 (2026-12-25)
+- APIC reale da MADT (ADR-012): LAPIC+IOAPIC, override IRQ,
+  timer LAPIC calibrato contro PIT, IRQ legacy su vettori 32-47
+  via IOAPIC, fallback PIC+PIT dichiarato e forzabile (\NOAPIC),
+  x2APIC in fallback. Marker APIC-OK / APIC-FALLBACK.
+- SMP: AP via INIT/SIPI (trampolino real-mode temporaneo),
+  GDT/TSS/timer per-CPU, IPI ping, work-queue, TLB shootdown su
+  kernel_unmap. SMP-OK cpus=4 in QEMU -smp 4 (contatori che
+  avanzano, IPI risposte, job completati); scheduler/processi
+  restano sul BSP, limite dichiarato. -smp 1 resta verde.
+- GOP multi-risoluzione: \video.cfg (SetMode esatto o
+  GOP-MODE-UNAVAILABLE senza schermo nero), desktop provato a
+  1024x768, 1280x800, 1920x1080 con screendump dimensioni+pixel e
+  click dock a coordinate scalate; frame cost compositor misurato
+  in QEMU/TCG (GFX-OK frame_ticks_x10, vedi TESTING.md).
+- Hardware report: syscall hwinfo + comando shell `hwinfo`
+  (CPU vendor/model/core, RAM, ACPI, PCI con driver associato),
+  marker HWREPORT-OK al boot e da shell.
+- NVMe polling completo: admin+IO queue, identify controller/
+  namespace, read/write/flush chunk 8 KiB PRP1+PRP2, TushiFS su
+  finestra sicura, persistenza due-boot (NVME-OK,
+  NVME-TUSHIFS-OK, NVME-PERSIST-OK), registry VFS, mai
+  auto-format. Namespace 1 e LBA 512 soltanto. xHCI resta
+  PIANIFICATO (una sola aggiunta storage per fase).
+- Desktop reliability: /bin/crashclient crasha in finestra; il
+  desktop lo reapa (WINDOW-DEAD) e resta vivo (F2 tema dopo il
+  crash), test permanente.
+- docs/REAL-HARDWARE-PLAN.md: primo boot live USB su ASUS/Acer,
+  Secure Boot off poi on/MOK, foto/log, recovery, criteri
+  pass/fail, HCL. Hardware reale NOT TESTED.
+
+## M11 fase 3 — Sicurezza (2026-12-25)
+- Multiuser vero (ADR-010): uid/gid per processo, sessione
+  desktop/shell/app uid/gid 1000, desktop sola CAP_DISPLAY, root
+  solo `serviced` dichiarato (broker installer/updater via
+  `admin ...`). Spawn eredita senza capability, SPAWN_EX solo da
+  root, setuid/setgid root-only con drop irreversibile, syscall
+  privilegiate (raw disk/FB/input/ping) per uid 0 o capability:
+  FB claim non piu' per nome processo. Permessi owner/group/other
+  enforced (owner_gid inode), /home di uid 1000, desktop.conf in
+  /home. Regressione permtest SECURITY-USER-OK.
+- Self-test gating (F4): M3-M6/M9 distruttivi solo dietro gate
+  live/test (`\SELFTEST` ESP o `/etc/selftest`); installato
+  SELFTEST-SKIP; installer non copia bad-elf/win-bad/shell-script.
+- Ed25519 update/kernel (ADR-011): SHA-512 + verifica Ed25519
+  RFC 8032 scritti da noi, pacchetto v2 firmato (chiave TEST
+  dichiarata tushi-test-key-1), HMAC v1 rifiutato, nessuna chiave
+  privata/simmetrica sul device; bootloader verifica firma
+  detached di ogni slot kernel.
+- Trial boot: TRIAL.CFG su ESP, contatore persistito prima del
+  jump, conferma solo a desktop su (BOOT-CONFIRMED, slot+versione
+  committati solo allora), rollback automatico dopo 3 tentativi.
+- Secure Boot provato in OVMF con chiavi TEST snakeoil
+  (scripts/secure-boot-test.sh): firmato boota, non firmato
+  Access Denied. Produzione/hardware reale NOT TESTED.
+- Host test security (cred/SHA-512/RFC 8032/pacchetto) e boot
+  test sicurezza/trial/Secure Boot permanenti; conteggi in
+  TESTING.md. Limiti residui in SECURITY.md (login, SMAP/SMEP,
+  KASLR/ASLR, provisioning chiavi produzione).
+
 ## M10 — Release engineering (2026-12-25)
 - Immagine GPT con ESP FAT32 (scripts/make-gpt.py), boot verificato
   dall'immagine prodotta; VFS multi-disco con root TushiFS in
@@ -49,7 +141,7 @@
 - Tushi Desktop: wallpaper firma, top bar con orologio RTC, dock
   flottante glass, toast, light/dark persistito. Frame full-screen
   misurato ~1 tick (10 ms) in QEMU, nessun claim 60 fps.
-- Host test grafica/scancode 50; screenshot docs/m7-desktop.png.
+- Host test grafica/scancode 52; screenshot docs/m7-desktop.png.
 
 ## M6 — Prime app Linux e Windows (2026-12-25)
 - Layer syscall Linux x86-64 nel dispatcher: linux_hello statico

@@ -21,6 +21,7 @@ int64_t sys_shm_map_for(uint64_t id, uint64_t expected_owner,
 int64_t sys_shm_unmap(uint64_t addr);
 int64_t sys_proc_list(uint64_t user_buf, uint64_t max);
 int64_t sys_time(uint64_t user_out);
+void sys_time_kernel(tushi_time_t *out); /* RTC into kernel buffer */
 int64_t sys_sysinfo(uint64_t user_out);
 
 /* Called from process_reap: release FB claim + shm references. */

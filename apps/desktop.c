@@ -661,7 +661,7 @@ static void apply_theme(int dark, int persist)
         if (g_wins[i].used)
             send_simple(&g_wins[i], GUI_THEME, dark);
     if (persist) {
-        int64_t fd = open("/etc/desktop.conf",
+        int64_t fd = open("/home/desktop.conf",
                           TUSHI_OPEN_CREATE | TUSHI_OPEN_TRUNC |
                               TUSHI_OPEN_WRITE_ONLY);
         if (fd >= 0) {
@@ -677,7 +677,7 @@ static void apply_theme(int dark, int persist)
 
 static void load_config(void)
 {
-    int64_t fd = open("/etc/desktop.conf", TUSHI_OPEN_READ_ONLY);
+    int64_t fd = open("/home/desktop.conf", TUSHI_OPEN_READ_ONLY);
     if (fd < 0)
         return;
     char buf[64];
@@ -1286,6 +1286,18 @@ int main(int argc, char **argv)
         }
         if (now - g_last_reap_check >= 20) {
             g_last_reap_check = now;
+            /* Drain BYE messages that arrived during the input
+             * phase first, so a clean exit is WINDOW-CLOSED,
+             * not a spurious WINDOW-DEAD (M11 fase 6). */
+            for (int i = 0; i < 16; i++) {
+                tushi_ipc_msg_t im;
+                int64_t sender = ipc_recv_timeout(&im, 0);
+                if (sender <= 0)
+                    break;
+                if (im.len >= sizeof(tushi_gui_msg_t))
+                    on_client_msg(sender,
+                                  (const tushi_gui_msg_t *)im.data);
+            }
             reap_check();
         }
         if (g_dirty.w > 0 && g_dirty.h > 0) {

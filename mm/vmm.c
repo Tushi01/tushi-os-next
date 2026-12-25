@@ -174,6 +174,32 @@ int vmm_walk(const vmm_t *v, uint64_t va, uint64_t *pte_out,
     return -1; /* unreachable */
 }
 
+/* Leaf entry even when not PRESENT (mprotect PROT_NONE keeps
+ * USER set with PRESENT clear). -1 when truly unmapped. */
+int vmm_walk_leaf(const vmm_t *v, uint64_t va, uint64_t *pte_out)
+{
+    if (v == NULL || v->phys_to_virt == NULL || !vmm_is_canonical(va))
+        return -1;
+    uint64_t table_phys = v->pml4_phys;
+    for (int level = 4; level >= 1; level--) {
+        uint64_t *table = table_ptr(v, table_phys);
+        if (table == NULL)
+            return -1;
+        uint64_t entry = table[vmm_index(va, level)];
+        if (level == 1) {
+            if (entry == 0)
+                return -1;
+            if (pte_out != NULL)
+                *pte_out = entry;
+            return 0;
+        }
+        if ((entry & VMM_PRESENT) == 0 || (entry & VMM_HUGE) != 0)
+            return -1;
+        table_phys = entry & VMM_ADDR_MASK;
+    }
+    return -1;
+}
+
 int vmm_unmap(vmm_t *v, uint64_t va, uint64_t *old_pa_out)
 {
     if (!valid_vmm(v) || !vmm_is_canonical(va))
@@ -213,4 +239,31 @@ int vmm_translate(const vmm_t *v, uint64_t va, uint64_t *pa_out)
     uint64_t page = 1ULL << (12 + 9 * (level - 1));
     *pa_out = (entry & VMM_ADDR_MASK & ~(page - 1)) | (va & (page - 1));
     return 0;
+}
+
+int vmm_protect(vmm_t *v, uint64_t va, uint64_t flags)
+{
+    if (!valid_vmm(v) || !vmm_is_canonical(va))
+        return -1;
+    uint64_t table_phys = v->pml4_phys;
+    for (int level = 4; level >= 1; level--) {
+        uint64_t *table = table_ptr(v, table_phys);
+        if (table == NULL)
+            return -1;
+        uint64_t *entry = &table[vmm_index(va, level)];
+        if ((*entry & VMM_PRESENT) == 0 &&
+            !(level == 1 && (*entry & VMM_USER) != 0))
+            return -1; /* PROT_NONE leaf: USER set, PRESENT clear */
+        if (level == 1) {
+            uint64_t keep = *entry & (VMM_ADDR_MASK | VMM_PAT_PTE |
+                                      VMM_WT | VMM_CD);
+            *entry = keep | (flags & (VMM_PRESENT | VMM_WRITE |
+                                      VMM_USER | VMM_NX));
+            return 0;
+        }
+        if (level < 4 && (*entry & VMM_HUGE) != 0)
+            return -3; /* huge leaf: not split by protect */
+        table_phys = *entry & VMM_ADDR_MASK;
+    }
+    return -1;
 }

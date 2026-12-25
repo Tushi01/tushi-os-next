@@ -1,8 +1,8 @@
 /* VFS layer (M4/M5): path resolution + per-process fd table over
  * TushiFS. Syscall-facing functions take user pointers and return
- * negative TUSHI_E* errors. Permission bits enforced: owner uid
- * in the inode, uid 0 bypasses, owner/other bits, execute on
- * every ancestor directory. */
+ * negative TUSHI_E* errors. Permission bits enforced: owner
+ * uid/gid in the inode, uid 0 bypasses, owner/group/other bits,
+ * execute on every ancestor directory (M11). */
 #ifndef TUSHI_FS_VFS_H
 #define TUSHI_FS_VFS_H
 
@@ -29,10 +29,11 @@ int vfs_stat_kernel(const char *path, tushi_stat_t *out);
  * negative TUSHI_E*; -TUSHI_ENOMEM when the file exceeds cap. */
 int64_t vfs_read_file_kernel(const char *path, void *buf, uint64_t cap);
 int vfs_chmod_kernel(const char *path, uint32_t perms);
-/* Permission check for exec: 0 when uid may execute perms. */
-int vfs_exec_allowed(int uid, uint32_t perms, uint32_t owner_uid);
+/* Permission check for exec: 1 when uid/gid may execute. */
+int vfs_exec_allowed(int uid, int gid, uint32_t perms,
+                     uint32_t owner_uid, uint32_t owner_gid);
 /* Execute permission on every ancestor directory of path. */
-int vfs_ancestors_ok_kernel(const char *path, int uid);
+int vfs_ancestors_ok_kernel(const char *path, int uid, int gid);
 
 /* Mount the root filesystem from the boot disk (M4). Returns 0 when
  * a filesystem is mounted (formatted first if the disk was blank),
@@ -50,6 +51,26 @@ uint64_t vfs_root_esp_sectors(void);
 uint64_t vfs_root_part_lba(void); /* 0 = whole-disk root */
 int vfs_read_only(void);
 void vfs_close_all(task_t *t);
+/* M11 fase 5 fd-object helpers: open files are refcounted so
+ * dup/fork share one offset. vfs_fd_ref/unref take the encoded
+ * slot value (>= 0). */
+void vfs_fd_ref(int idx);
+void vfs_fd_unref(int idx);
+/* fstat by fd; 0 ok, negative TUSHI_E*. */
+int vfs_fstat_fd(task_t *t, int fd, tushi_stat_t *out);
+/* Access mode / kind of an open fd: bit0 can_read, bit1
+ * can_write, bit2 is_dir, bit3 append. -1 when not a file fd. */
+int vfs_fd_info(task_t *t, int fd);
+/* pread into a kernel buffer (mmap file-backed, getdents):
+ * does not move the fd offset. Returns bytes or negative. */
+int64_t vfs_pread_kernel(task_t *t, int fd, void *buf, uint64_t len,
+                         uint64_t offset);
+/* Linux getdents64 records for a directory fd, using the fd
+ * offset as the entry cookie. Writes linux_dirent64 records
+ * {u64 ino, i64 off, u16 reclen, u8 type, char name[]} to user
+ * memory. Returns bytes written (0 = end) or negative. */
+int64_t vfs_getdents64(task_t *t, int fd, uint64_t user_buf,
+                       uint64_t len);
 struct tushifs;
 struct tushifs *vfs_root_fs(void);
 void vfs_lock(void);
