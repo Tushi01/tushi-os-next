@@ -1411,6 +1411,11 @@ static process_t *proc_begin_stack(const char *name, int uid, int gid,
     t->gid = gid;
     t->caps = caps;
     t->parent_pid = parent_pid;
+    /* Only init (kernel, pid 1) spawns with parent_pid==1; the
+     * spawn syscall always passes the caller's own pid and fork/
+     * clone pass the parent's, so this cannot be forged. Orphans
+     * reparented to pid 1 later keep session_leader==0. */
+    t->session_leader = parent_pid == 1;
     p->mmap_next = MMAP_BASE;
 
     uint64_t pml4 = frame_alloc_zero();

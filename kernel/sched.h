@@ -81,7 +81,10 @@ typedef struct task {
     int gid;
     uint32_t caps;     /* TUSHI_CAP_* granted at spawn (M11) */
     int parent_pid;
-    int orphaned;      /* parent died: idle reaps when zombie */    /* spawner pid, 0 for kernel-created (M5) */
+    int orphaned;      /* parent died: reparented to init, idle reaps */
+    int session_leader; /* spawned directly by init (parent_pid==1 at
+                           creation, never set by reparenting): the
+                           only identity serviced trusts (review) */
     uint64_t fs_base;  /* MSR_FS_BASE, Linux TLS (M6) */
     uint64_t gs_base;  /* MSR_GS_BASE, Windows TEB (M5/M6) */
     uint64_t pml4_phys;

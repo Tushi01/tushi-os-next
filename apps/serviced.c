@@ -4,9 +4,11 @@
  * path by which a user session runs the installer/updater: the
  * shell/desktop (uid 1000, spawned directly by init) send an IPC
  * request naming an allowlisted service; serviced validates the
- * sender (must be an init-spawned session leader, parent_pid 1,
- * uid 1000 — an arbitrary app spawned by the desktop/shell has a
- * different parent and is refused), validates the arguments, then
+ * sender (must be an init-spawned session leader: the kernel
+ * SESSION_LEADER flag, set only for processes init spawned
+ * directly, plus uid 1000 — parent_pid alone is NOT proof, since
+ * orphans are reparented to pid 1 and any app could fork, let the
+ * parent die and impersonate the shell), validates arguments, then
  * spawns the service as root with CAP_DISK and replies with its
  * exit code. No other program can be requested, and arguments are
  * checked token by token: this is a fixed menu, not a root shell.
@@ -77,7 +79,9 @@ static int sender_is_session_leader(int64_t pid)
     int64_t n = proc_list(procs, 32);
     for (int64_t i = 0; i < n; i++) {
         if (procs[i].pid == pid)
-            return procs[i].parent_pid == 1 && procs[i].uid == 1000;
+            return procs[i].parent_pid == 1 && procs[i].uid == 1000 &&
+                   (procs[i].flags &
+                    TUSHI_PROC_FLAG_SESSION_LEADER) != 0;
     }
     return 0;
 }

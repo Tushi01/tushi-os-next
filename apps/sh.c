@@ -210,7 +210,8 @@ static int cmd_admin(int argc, char **argv)
     int64_t svc = -1;
     for (int64_t i = 0; i < n; i++)
         if (strcmp(procs[i].name, "serviced") == 0 &&
-            procs[i].uid == 0 && procs[i].parent_pid == 1)
+            procs[i].uid == 0 && procs[i].parent_pid == 1 &&
+            (procs[i].flags & TUSHI_PROC_FLAG_SESSION_LEADER))
             svc = procs[i].pid;
     if (svc < 0) {
         printf("sh: serviced non attivo\n");

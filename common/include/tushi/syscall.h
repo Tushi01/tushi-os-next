@@ -223,10 +223,13 @@ typedef struct {
     int64_t id;    /* shared-memory object id */
 } tushi_shm_info_t;
 
+#define TUSHI_PROC_FLAG_SESSION_LEADER 1u /* spawned directly by init */
+#define TUSHI_PROC_FLAG_ORPHANED 2u /* reparented to init after parent death */
 typedef struct {
     int32_t pid, parent_pid;
     uint32_t state; /* 1 runnable 2 running 3 sleeping 4 blocked 5 zombie */
     uint32_t is_user, personality, uid, gid, caps;
+    uint32_t flags; /* TUSHI_PROC_FLAG_* */
     uint64_t cpu_ticks, syscall_count;
     char name[16];
 } tushi_proc_info_t;

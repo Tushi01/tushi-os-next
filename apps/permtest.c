@@ -13,6 +13,9 @@
  *   - net_ping                             -> EPERM (no CAP_NET_RAW)
  *   - setuid(0) / setgid(0)                -> EPERM
  *   - spawn_ex as uid 0 / with CAP_DISK    -> EPERM
+ *   - orphan reparented to pid 1           -> NOT a session
+ *     leader (serviced must refuse it; regression for the
+ *     fork+parent-death impersonation of the shell)
  * Prints PERM-DENIED-OK (M5 marker) and SECURITY-USER-OK (M11)
  * and exits 0 only if every check holds. */
 #include "tushi.h"
@@ -27,11 +30,63 @@ static void expect(const char *name, int cond)
     }
 }
 
+
+/* Orphan probe (review regression): permtest -> orphan-parent
+ * (exits without waiting) -> orphan-child, which is reparented
+ * to pid 1. The child must NOT carry SESSION_LEADER and, when
+ * serviced is running, its "updater status" request must be
+ * refused (reply 1), never executed as root. Result via file. */
+static int orphan_child(void)
+{
+    sleep_ticks(30); /* parent exits, we are reparented */
+    static tushi_proc_info_t procs[32];
+    int64_t n = proc_list(procs, 32);
+    int ok = 0, svc = -1;
+    for (int64_t i = 0; i < n; i++) {
+        if (procs[i].pid == getpid())
+            ok = procs[i].parent_pid == 1 &&
+                 (procs[i].flags &
+                  TUSHI_PROC_FLAG_SESSION_LEADER) == 0;
+        if (strcmp(procs[i].name, "serviced") == 0 &&
+            procs[i].uid == 0)
+            svc = (int)procs[i].pid;
+    }
+    if (ok && svc > 0) {
+        const char *req = "updater status";
+        if (ipc_trysend(svc, req, strlen(req) + 1) >= 0) {
+            tushi_ipc_msg_t msg;
+            int64_t sender = ipc_recv_timeout(&msg, 200);
+            int32_t reply = 0;
+            if (sender == svc && msg.len >= 4)
+                memcpy(&reply, msg.data, 4);
+            ok = sender == svc && reply == 1; /* refused */
+        }
+    }
+    int64_t fd = open("/home/orphan-probe.result",
+                      TUSHI_OPEN_CREATE | TUSHI_OPEN_TRUNC |
+                          TUSHI_OPEN_WRITE_ONLY);
+    if (fd >= 0) {
+        write(fd, ok ? "ok\n" : "bad\n", ok ? 3 : 4);
+        close(fd);
+    }
+    return ok ? 0 : 1;
+}
+
+static int orphan_parent(void)
+{
+    char *argv[3] = {(char *)"permtest", (char *)"orphan-child",
+                     NULL};
+    return spawn("/bin/permtest", argv) < 0 ? 1 : 0;
+    /* exit without wait: the child becomes an orphan */
+}
+
 int main(int argc, char **argv, char **envp)
 {
-    (void)argc;
-    (void)argv;
     (void)envp;
+    if (argc > 1 && strcmp(argv[1], "orphan-parent") == 0)
+        return orphan_parent();
+    if (argc > 1 && strcmp(argv[1], "orphan-child") == 0)
+        return orphan_child();
     expect("uid1000", getuid() == 1000);
     expect("gid1000", getgid() == 1000);
     expect("caps0", getcaps() == 0);
@@ -85,6 +140,33 @@ int main(int argc, char **argv, char **envp)
     expect("spawn-display-cap-denied",
            spawn_ex("/bin/desktop", child_argv, 1000, 1000,
                     TUSHI_CAP_DISPLAY) == -TUSHI_EPERM);
+
+    /* Orphan impersonation probe (see orphan_child). */
+    unlink("/home/orphan-probe.result");
+    {
+        char *pargv[3] = {(char *)"permtest",
+                          (char *)"orphan-parent", NULL};
+        int64_t pid = spawn("/bin/permtest", pargv);
+        int32_t st = 1;
+        expect("orphan-parent-spawn", pid > 0 &&
+               wait(pid, &st) == 0 && st == 0);
+        int got = 0;
+        for (int i = 0; i < 50 && !got; i++) {
+            int64_t rfd = open("/home/orphan-probe.result",
+                               TUSHI_OPEN_READ_ONLY);
+            if (rfd >= 0) {
+                char buf[8] = {0};
+                int64_t r = read(rfd, buf, sizeof(buf) - 1);
+                close(rfd);
+                got = r == 3 && strcmp(buf, "ok\n") == 0;
+                if (r > 0 && !got)
+                    break;
+            }
+            sleep_ticks(10);
+        }
+        expect("orphan-not-session-leader", got);
+        unlink("/home/orphan-probe.result");
+    }
 
     if (g_fail)
         return 1;
