@@ -3,3 +3,4 @@ build/
 *.ppm
 *.png
 __pycache__/
+!docs/first-boot.png

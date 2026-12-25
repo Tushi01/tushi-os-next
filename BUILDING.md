@@ -31,7 +31,7 @@ make run        # QEMU interattivo, seriale su stdio, Ctrl-A X per uscire
 make clean
 ```
 
-Build riproducibile da un comando, warning aggressivi
+Build da un comando (non bit-riproducibile: PE e FAT portano timestamp), warning aggressivi
 (`-Wall -Wextra -Werror`). Nessuna dipendenza terza nel codice M0/M1:
 header UEFI e font scritti da noi.
 

@@ -14,7 +14,7 @@ Windows e non e' una simulazione web.
 | Milestone | Stato |
 |---|---|
 | M0 — Fondazione (repo, docs, build, CI) | IMPLEMENTATO |
-| M1 — Primo boot UEFI in QEMU | IMPLEMENTATO, vedi TESTING.md per le prove |
+| M1 — Primo boot UEFI in QEMU | IMPLEMENTATO + TESTATO (prove in TESTING.md, screenshot docs/first-boot.png) |
 | M2 — Kernel foundation (GDT/IDT/PMM/VMM/heap/timer) | PIANIFICATO |
 | M3 — Multitasking | PIANIFICATO |
 | M4 — Storage + TushiFS | PIANIFICATO |

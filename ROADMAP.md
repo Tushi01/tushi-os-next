@@ -5,11 +5,11 @@ TESTATO / IMPLEMENTATO NON TESTATO / PIANIFICATO / NOT TESTED.
 SKIP non conta mai come PASS.
 
 ## M0 — Fondazione — IMPLEMENTATO
-Struttura repo, coding standard, build clang/lld riproducibile con un
+Struttura repo, coding standard, build clang/lld con un
 comando, script QEMU, CI (build + host test; boot QEMU in CI NOT TESTED),
 documentazione e ADR-001..005.
 
-## M1 — Primo boot — IMPLEMENTATO (prove in TESTING.md)
+## M1 — Primo boot — IMPLEMENTATO + TESTATO (prove in TESTING.md)
 Bootloader UEFI proprio: carica `kernel.elf` dall'ESP, mappa i PT_LOAD,
 GOP framebuffer, RSDP ACPI, memory map, ExitBootServices con retry,
 boot-info versionata, salto al kernel. Kernel: COM1, validazione
