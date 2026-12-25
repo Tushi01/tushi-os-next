@@ -221,6 +221,15 @@ static long alive_fn(void *arg)
     return 0;
 }
 
+long m12_chdir_thread(void *arg)
+{
+    (void)arg;
+    if (S(LX_SYS_CHDIR, (long)"/home/m12dir", 0, 0) != 0)
+        return 1;
+    S(LX_SYS_UMASK, 027, 0, 0);
+    return 0;
+}
+
 static int exec_target(int argc, char **argv, char **envp)
 {
     /* argv: prog exec-target <keepfd> <cloexecfd> */
@@ -672,6 +681,86 @@ int m12_main(long *sp)
           167);
     CHECK(S(LX_SYS_CHDIR, (long)"..", 0, 0) == 0, 168);
     CHECK(S(84, (long)"sub3", 0, 0) == 0, 169);
+    /* cwd identity (review M2): replaced cwd dir */
+    CHECK(S(LX_SYS_MKDIR, (long)"cwdA", 0755, 0) == 0, 390);
+    CHECK(S(LX_SYS_MKDIR, (long)"cwdB", 0755, 0) == 0, 391);
+    CHECK(S(LX_SYS_CHDIR, (long)"cwdA", 0, 0) == 0, 392);
+    CHECK(S(LX_SYS_RENAME, (long)"/home/m12dir/cwdB",
+            (long)"/home/m12dir/cwdA", 0) == 0,
+          393);
+    CHECK(S(LX_SYS_GETCWD, (long)cwd, sizeof(cwd), 0) ==
+              -LX_ENOENT,
+          394); /* path now names another inode: honest ENOENT */
+    CHECK(S(LX_SYS_STAT, (long)"../f2", (long)&st, 0) ==
+              -LX_ENOENT,
+          395); /* relative resolve does not redirect */
+    CHECK(lx_openat(LX_AT_FDCWD, "../f2", LX_O_RDONLY, 0) ==
+              -LX_ENOENT,
+          396);
+    CHECK(S(LX_SYS_CHDIR, (long)"/home/m12dir", 0, 0) == 0, 397);
+    CHECK(S(84, (long)"cwdA", 0, 0) == 0, 398);
+    /* removed + recreated cwd */
+    CHECK(S(LX_SYS_MKDIR, (long)"cwdC", 0755, 0) == 0, 399);
+    CHECK(S(LX_SYS_CHDIR, (long)"cwdC", 0, 0) == 0, 400);
+    CHECK(S(84, (long)"/home/m12dir/cwdC", 0, 0) == 0, 401);
+    CHECK(S(LX_SYS_MKDIR, (long)"/home/m12dir/cwdC", 0755, 0) ==
+              0,
+          402);
+    CHECK(S(LX_SYS_GETCWD, (long)cwd, sizeof(cwd), 0) ==
+              -LX_ENOENT,
+          403);
+    CHECK(S(LX_SYS_CHDIR, (long)"/home/m12dir", 0, 0) == 0, 404);
+    CHECK(S(84, (long)"cwdC", 0, 0) == 0, 405);
+    /* rename above cwd that overflows 128: explicit invalidate */
+    {
+        char na[49], nb[49], nc[31], oldp[80], newp[80];
+        for (int i = 0; i < 40; i++) na[i] = 'a';
+        na[40] = 0;
+        for (int i = 0; i < 40; i++) nb[i] = 'b';
+        nb[40] = 0;
+        for (int i = 0; i < 30; i++) nc[i] = 'c';
+        nc[30] = 0;
+        CHECK(S(LX_SYS_MKDIR, (long)na, 0755, 0) == 0, 406);
+        CHECK(S(LX_SYS_CHDIR, (long)na, 0, 0) == 0, 407);
+        CHECK(S(LX_SYS_MKDIR, (long)nb, 0755, 0) == 0, 408);
+        CHECK(S(LX_SYS_CHDIR, (long)nb, 0, 0) == 0, 409);
+        CHECK(S(LX_SYS_MKDIR, (long)nc, 0755, 0) == 0, 410);
+        CHECK(S(LX_SYS_CHDIR, (long)nc, 0, 0) == 0, 411);
+        /* cwd is 125 bytes; renaming a*40 -> a*48 makes it 133 */
+        const char *pre = "/home/m12dir/";
+        int j = 0;
+        for (int i = 0; pre[i]; i++) oldp[j++] = pre[i];
+        for (int i = 0; i < 40; i++) oldp[j++] = 'a';
+        oldp[j] = 0;
+        j = 0;
+        for (int i = 0; pre[i]; i++) newp[j++] = pre[i];
+        for (int i = 0; i < 48; i++) newp[j++] = 'a';
+        newp[j] = 0;
+        CHECK(S(LX_SYS_RENAME, (long)oldp, (long)newp, 0) == 0,
+              412);
+        CHECK(S(LX_SYS_GETCWD, (long)cwd, sizeof(cwd), 0) ==
+                  -LX_ENOENT,
+              413); /* invalidated, not stale */
+        CHECK(S(LX_SYS_STAT, (long)"x", (long)&st, 0) ==
+                  -LX_ENOENT,
+              414);
+        CHECK(S(LX_SYS_RENAME, (long)newp, (long)oldp, 0) == 0,
+              415);
+        CHECK(S(LX_SYS_CHDIR, (long)"/home/m12dir", 0, 0) == 0,
+              416);
+        char deep[128];
+        j = 0;
+        for (int i = 0; i < 40; i++) deep[j++] = 'a';
+        deep[j++] = '/';
+        for (int i = 0; i < 40; i++) deep[j++] = 'b';
+        deep[j++] = '/';
+        for (int i = 0; i < 30; i++) deep[j++] = 'c';
+        deep[j] = 0;
+        CHECK(S(84, (long)deep, 0, 0) == 0, 417);
+        deep[81] = 0; /* a*40/b*40 */
+        CHECK(S(84, (long)deep, 0, 0) == 0, 418);
+        CHECK(S(84, (long)na, 0, 0) == 0, 419);
+    }
     CHECK(S(LX_SYS_CHDIR, (long)"/", 0, 0) == 0, 73);
     put("M12-FS-OK\n");
 
@@ -834,6 +923,38 @@ int m12_main(long *sp)
             lx_exit_group(7);
         CHECK(wait_code(child) == 7, 354);
         put("M12-HOSTILE-FD-OK\n");
+    }
+
+    /* cwd/umask shared across threads (review M2): a chdir and
+     * umask from a sibling thread move the whole process. */
+    {
+        extern long m12_chdir_thread(void *);
+        void *stack = (void *)lx_mmap(0, 65536,
+                                      LX_PROT_READ | LX_PROT_WRITE,
+                                      LX_MAP_PRIVATE |
+                                          LX_MAP_ANONYMOUS,
+                                      -1, 0);
+        CHECK((long)stack > 0, 420);
+        int ptid = 0, ctid = 0;
+        long tid = m12_clone_thread((void *)m12_chdir_thread, 0,
+                                    (char *)stack + 65536,
+                                    THREAD_FLAGS, &ptid, &ctid, 0);
+        CHECK(tid > 0, 421);
+        int spins = 0;
+        while (ctid != 0 && spins < 500) {
+            struct lx_timespec to = {0, 10 * 1000 * 1000};
+            S6(LX_SYS_FUTEX, (long)&ctid,
+               LX_FUTEX_WAIT | LX_FUTEX_PRIVATE, ctid, (long)&to,
+               0, 0);
+            spins++;
+        }
+        CHECK(ctid == 0, 422);
+        CHECK(S(LX_SYS_GETCWD, (long)cwd, sizeof(cwd), 0) > 0 &&
+                  seq(cwd, "/home/m12dir"),
+              423); /* leader sees the thread's chdir */
+        CHECK(S(LX_SYS_UMASK, 022, 0, 0) == 027, 424);
+        CHECK(S(LX_SYS_CHDIR, (long)"/", 0, 0) == 0, 425);
+        put("M12-CWD-OK\n");
     }
 
     /* ---------- memory ---------------------------------------- */

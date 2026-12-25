@@ -436,8 +436,18 @@ static int linux_resolve(task_t *t, int64_t dirfd, uint64_t user_path,
     int rc = linux_copy_path(raw, user_path);
     if (rc != 0)
         return rc;
-    const char *base = t->cwd[0] ? t->cwd : "/";
+    char cwdbase[128];
+    const char *base = "/";
     char dirbase[128];
+    if (raw[0] != '/' && dirfd == -100) {
+        /* Relative to cwd: validate cwd identity (inode +
+         * generation) so a replaced/removed cwd is ENOENT,
+         * never a silent redirect (review M2). */
+        int crc = vfs_cwd_base(t, cwdbase, sizeof(cwdbase));
+        if (crc != 0)
+            return (int)linux_err(crc);
+        base = cwdbase;
+    }
     if (raw[0] != '/' && dirfd != -100) {
         int dfd = linux_fd_arg(t, (uint64_t)dirfd);
         if (dfd < 0)
@@ -1469,8 +1479,12 @@ static int64_t linux_dispatch(syscall_frame_t *f)
             return -L_ENOSYS;
         }
     }
-    case 79: { /* getcwd (M12: real per-process cwd) */
-        const char *cwd = t->cwd[0] ? t->cwd : "/";
+    case 79: { /* getcwd: identity-validated cwd (review M2);
+                  a deleted/replaced cwd is ENOENT like Linux */
+        char cwd[128];
+        int rc = vfs_cwd_base(t, cwd, sizeof(cwd));
+        if (rc != 0)
+            return linux_err(rc);
         uint64_t n = kstrlen(cwd) + 1;
         if (a2 < n)
             return -34; /* ERANGE */
@@ -1478,23 +1492,15 @@ static int64_t linux_dispatch(syscall_frame_t *f)
             return -L_EFAULT;
         return (int64_t)n;
     }
-    case 80: { /* chdir */
+    case 80: { /* chdir: captures cwd identity, shared by all
+                  threads of the process (review M2) */
         char path[128];
         int rc = linux_resolve(t, -100, a1, path);
         if (rc == -2)
             return -L_ENOENT;
         if (rc != 0)
             return rc;
-        tushi_stat_t st;
-        rc = vfs_stat_path(t, path, &st);
-        if (rc != 0)
-            return linux_err(rc);
-        if (!st.is_dir)
-            return -L_ENOTDIR;
-        if (vfs_access_path(t, path, 1) != 0)
-            return -L_EACCES;
-        memcpy(t->cwd, path, sizeof(t->cwd));
-        return 0;
+        return linux_err(vfs_cwd_set(t, path));
     }
     case 81: { /* fchdir */
         char path[128];
@@ -1507,10 +1513,7 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         int rc = vfs_fd_path(t, fd, path, sizeof(path));
         if (rc != 0)
             return linux_err(rc);
-        if (vfs_access_path(t, path, 1) != 0)
-            return -L_EACCES;
-        memcpy(t->cwd, path, sizeof(t->cwd));
-        return 0;
+        return linux_err(vfs_cwd_set(t, path));
     }
     case 83: { /* mkdir */
         char path[128];
@@ -1577,9 +1580,19 @@ static int64_t linux_dispatch(syscall_frame_t *f)
             return 0;
         return linux_err(vfs_fsync(t, fd));
     }
-    case 95: { /* umask */
+    case 95: { /* umask: shared by all threads (review M2) */
         int old = t->umask;
-        t->umask = (int)(a1 & 0777);
+        uint64_t fl = hal_read_rflags();
+        hal_cli();
+        for (int i = 0; i < TASK_MAX; i++) {
+            task_t *o = task_by_index(i);
+            if (o && (o == t ||
+                      (o->is_user && o->tgid == t->tgid &&
+                       o->proc == t->proc)))
+                o->umask = (int)(a1 & 0777);
+        }
+        if (fl & (1ULL << 9))
+            hal_sti();
         return old;
     }
     case 89:   /* readlink */

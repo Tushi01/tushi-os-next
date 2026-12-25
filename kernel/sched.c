@@ -201,6 +201,9 @@ static void task_clear(task_t *t)
     }
     t->cwd[0] = '/';
     t->cwd[1] = '\0';
+    t->cwd_inode = 0; /* capture on first validated use */
+    t->cwd_generation = 0;
+    t->cwd_valid = 1;
     t->umask = 022;
     t->dumpable = 1;
     ipc_ring_init(&t->mailbox);

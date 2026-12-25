@@ -107,9 +107,24 @@ typedef struct task {
     uint64_t clear_tid_addr;   /* CLONE_CHILD_CLEARTID / set_tid_address */
     int group_exit_code;       /* exit_group propagation to threads */
     int group_exit_pending;
-    char cwd[128];         /* per-process cwd, absolute normalized
-                              (M12); "" only before first init */
-    int umask;             /* file creation mask (M12) */
+    char cwd[128];         /* cwd, absolute normalized (M12).
+                              Shared by all threads of the process:
+                              chdir/umask update every task with
+                              the same tgid+proc (CLONE_FS semantics
+                              always on, declared). */
+    uint32_t cwd_inode;    /* identity of the cwd directory:
+                              inode+generation captured at chdir
+                              and revalidated on resolve/getcwd,
+                              so a replaced/removed+recreated cwd
+                              is an honest ENOENT, never a silent
+                              redirect to another directory.
+                              0 = default "/" not yet captured. */
+    uint32_t cwd_generation;
+    int cwd_valid;         /* 0 = explicitly invalidated (rename
+                              could not rewrite it within 128
+                              bytes, or identity mismatch) */
+    int umask;             /* file creation mask (M12), shared
+                              across threads like cwd */
     int dumpable;          /* prctl PR_SET_DUMPABLE (M12) */
     int no_new_privs;      /* prctl PR_SET_NO_NEW_PRIVS (M12) */
     int in_kernel;         /* inside syscall_dispatch: signal_tick

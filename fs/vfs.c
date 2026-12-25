@@ -443,14 +443,24 @@ static int copy_path(char *dst, uint64_t user_path)
 
 /* Copy a user path and resolve it against the task cwd (M12):
  * relative paths and "." / ".." become absolute normalized. */
+int vfs_cwd_base(task_t *t, char *out, int cap); /* below */
+
 static int resolve_user_path(task_t *t, uint64_t user_path, char *out)
 {
     char raw[PATH_MAX];
     int rc = copy_path(raw, user_path);
     if (rc != 0)
         return rc;
-    if (tushi_path_resolve(t->cwd[0] ? t->cwd : "/", raw, out,
-                           PATH_MAX) != 0)
+    char base[PATH_MAX];
+    if (raw[0] == '/') {
+        base[0] = '/';
+        base[1] = '\0';
+    } else {
+        rc = vfs_cwd_base(t, base, sizeof(base));
+        if (rc != 0)
+            return rc; /* cwd identity lost: honest ENOENT */
+    }
+    if (tushi_path_resolve(base, raw, out, PATH_MAX) != 0)
         return -TUSHI_EINVAL;
     return 0;
 }
@@ -1273,9 +1283,13 @@ int64_t vfs_unlink_path(task_t *t, const char *path, int want_dir)
 }
 
 /* Rewrite a stored path under a renamed prefix (open files and
- * task cwds follow the inode's new name, like Linux). */
-static void rename_rewrite(char *path, const char *old_path,
-                           const char *new_path)
+ * task cwds follow the inode's new name, like Linux). Returns
+ * 0 when the path matched the prefix but the rewritten name
+ * does not fit: callers must invalidate explicitly (cwd) or
+ * rely on the identity check (open fd -> EBADF), never leave a
+ * silently stale path in use (review M2). */
+static int rename_rewrite(char *path, const char *old_path,
+                          const char *new_path)
 {
     int olen = 0;
     while (old_path[olen])
@@ -1284,7 +1298,7 @@ static void rename_rewrite(char *path, const char *old_path,
     while (i < olen && path[i] == old_path[i])
         i++;
     if (i != olen || (path[olen] != '\0' && path[olen] != '/'))
-        return;
+        return 1; /* not under the renamed prefix */
     char tmp[PATH_MAX];
     int nlen = 0;
     while (new_path[nlen])
@@ -1293,7 +1307,7 @@ static void rename_rewrite(char *path, const char *old_path,
     while (path[olen + suffix])
         suffix++;
     if (nlen + suffix >= PATH_MAX)
-        return; /* identity check will report EBADF honestly */
+        return 0; /* overflow: caller invalidates */
     for (i = 0; i < nlen; i++)
         tmp[i] = new_path[i];
     for (i = 0; i < suffix; i++)
@@ -1301,6 +1315,7 @@ static void rename_rewrite(char *path, const char *old_path,
     tmp[nlen + suffix] = '\0';
     for (i = 0; i <= nlen + suffix; i++)
         path[i] = tmp[i];
+    return 1;
 }
 
 int64_t vfs_rename_path(task_t *t, const char *old_path,
@@ -1324,8 +1339,10 @@ int64_t vfs_rename_path(task_t *t, const char *old_path,
                 rename_rewrite(g_open[i].path, old_path, new_path);
         for (int i = 0; i < TASK_MAX; i++) {
             task_t *o = task_by_index(i);
-            if (o && o->cwd[0])
-                rename_rewrite(o->cwd, old_path, new_path);
+            if (o && o->cwd[0] &&
+                !rename_rewrite(o->cwd, old_path, new_path))
+                o->cwd_valid = 0; /* explicit, under fs mutex:
+                                     no torn/stale cwd string */ 
         }
     }
     mutex_unlock(&g_fs_mutex);
@@ -1520,4 +1537,112 @@ int vfs_fd_path(task_t *t, int fd, char *out, int cap)
 int vfs_fd_path_any(task_t *t, int fd, char *out, int cap)
 {
     return fd_path_common(t, fd, out, cap, 0);
+}
+
+/* ---------------- cwd identity (review M2) ----------------
+ * All cwd reads/writes that matter happen under g_fs_mutex, the
+ * same lock rename holds while rewriting cwds, so a cwd string
+ * is never observed torn. Identity (inode+generation) is
+ * captured at chdir and revalidated on every relative resolve
+ * and getcwd. */
+
+static int cwd_same_process(task_t *a, task_t *b)
+{
+    return a == b ||
+           (a->is_user && b->is_user && a->tgid == b->tgid &&
+            a->proc == b->proc);
+}
+
+int vfs_cwd_set(task_t *t, const char *path)
+{
+    if (!g_mounted)
+        return -TUSHI_ENOENT;
+    mutex_lock(&g_fs_mutex);
+    int rc = ancestors_ok(t, path);
+    tushifs_stat_t st;
+    if (rc == 0) {
+        int trc = tushifs_stat(&g_fs, path, &st);
+        rc = trc == 0 ? 0 : map_err(trc);
+    }
+    if (rc == 0 && !st.is_dir)
+        rc = -TUSHI_ENOTDIR;
+    if (rc == 0 && !perm_ok(t, &st, 1))
+        rc = -TUSHI_EACCES;
+    if (rc == 0) {
+        /* Share with every thread of the process (CLONE_FS
+         * semantics): a chdir from any thread moves them all. */
+        for (int i = 0; i < TASK_MAX; i++) {
+            task_t *o = task_by_index(i);
+            if (!o || !cwd_same_process(t, o))
+                continue;
+            int j = 0;
+            while (path[j] && j < PATH_MAX - 1) {
+                o->cwd[j] = path[j];
+                j++;
+            }
+            o->cwd[j] = '\0';
+            o->cwd_inode = st.inode;
+            o->cwd_generation = st.generation;
+            o->cwd_valid = 1;
+        }
+    }
+    mutex_unlock(&g_fs_mutex);
+    return rc;
+}
+
+int vfs_cwd_base(task_t *t, char *out, int cap)
+{
+    if (!g_mounted)
+        return -TUSHI_ENOENT;
+    mutex_lock(&g_fs_mutex);
+    if (!t->cwd_valid || !t->cwd[0]) {
+        mutex_unlock(&g_fs_mutex);
+        return -TUSHI_ENOENT; /* invalidated: honest, not stale */
+    }
+    char cwd[PATH_MAX];
+    int i = 0;
+    while (t->cwd[i] && i < PATH_MAX - 1) {
+        cwd[i] = t->cwd[i];
+        i++;
+    }
+    cwd[i] = '\0';
+    int rc = ancestors_ok(t, cwd);
+    tushifs_stat_t st;
+    if (rc == 0) {
+        int trc = tushifs_stat(&g_fs, cwd, &st);
+        rc = trc == 0 ? 0 : map_err(trc);
+    }
+    if (rc == 0 && !st.is_dir)
+        rc = -TUSHI_ENOENT;
+    if (rc == 0 && t->cwd_inode == 0) {
+        /* Default "/" from task_clear: capture identity now. */
+        for (int k = 0; k < TASK_MAX; k++) {
+            task_t *o = task_by_index(k);
+            if (o && cwd_same_process(t, o) && o->cwd_inode == 0) {
+                o->cwd_inode = st.inode;
+                o->cwd_generation = st.generation;
+            }
+        }
+    } else if (rc == 0 &&
+               (st.inode != t->cwd_inode ||
+                st.generation != t->cwd_generation)) {
+        /* The path now names a different directory (replaced,
+         * or removed and recreated): invalidate explicitly. */
+        for (int k = 0; k < TASK_MAX; k++) {
+            task_t *o = task_by_index(k);
+            if (o && cwd_same_process(t, o))
+                o->cwd_valid = 0;
+        }
+        rc = -TUSHI_ENOENT;
+    }
+    if (rc == 0) {
+        if (i + 1 > cap)
+            rc = -TUSHI_EINVAL;
+        else {
+            for (int j = 0; j <= i; j++)
+                out[j] = cwd[j];
+        }
+    }
+    mutex_unlock(&g_fs_mutex);
+    return rc;
 }

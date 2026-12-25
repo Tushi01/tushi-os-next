@@ -1807,6 +1807,9 @@ int process_spawn(const spawn_opts_t *opts)
                          : NULL;
     if (parent) {
         memcpy(p->task->cwd, parent->cwd, sizeof(p->task->cwd));
+        p->task->cwd_inode = parent->cwd_inode;
+        p->task->cwd_generation = parent->cwd_generation;
+        p->task->cwd_valid = parent->cwd_valid;
         p->task->umask = parent->umask;
     }
     int personality = PERSONALITY_NATIVE;
@@ -2442,6 +2445,9 @@ int process_fork(syscall_frame_t *frame)
     ct->gs_base = parent->gs_base;
     ct->blocked_signals = parent->blocked_signals;
     memcpy(ct->cwd, parent->cwd, sizeof(ct->cwd));
+    ct->cwd_inode = parent->cwd_inode;
+    ct->cwd_generation = parent->cwd_generation;
+    ct->cwd_valid = parent->cwd_valid;
     ct->umask = parent->umask;
     ct->dumpable = parent->dumpable;
     ct->no_new_privs = parent->no_new_privs;
@@ -2491,6 +2497,9 @@ static task_t *thread_task_alloc(task_t *parent, process_t *p)
     t->pml4_phys = p->pml4_phys;
     t->blocked_signals = parent->blocked_signals;
     memcpy(t->cwd, parent->cwd, sizeof(t->cwd));
+    t->cwd_inode = parent->cwd_inode;
+    t->cwd_generation = parent->cwd_generation;
+    t->cwd_valid = parent->cwd_valid;
     t->umask = parent->umask;
     t->dumpable = parent->dumpable;
     t->no_new_privs = parent->no_new_privs;

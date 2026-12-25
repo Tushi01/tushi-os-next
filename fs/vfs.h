@@ -90,6 +90,14 @@ int vfs_fd_path_any(task_t *t, int fd, char *out, int cap);
 int64_t vfs_pwrite_kernel(task_t *t, int fd, const void *buf,
                           uint64_t len, uint64_t offset);
 int64_t vfs_chmod_path(task_t *t, const char *path, uint32_t perms);
+/* cwd with identity (review M2): vfs_cwd_set validates path is
+ * a searchable directory, captures inode+generation and updates
+ * every thread of the process under the fs mutex (rename cannot
+ * tear the string). vfs_cwd_base copies the cwd out only if it
+ * still names the same directory; a replaced, removed or
+ * rename-overflowed cwd is -TUSHI_ENOENT, explicitly. */
+int vfs_cwd_set(task_t *t, const char *path);
+int vfs_cwd_base(task_t *t, char *out, int cap);
 int64_t vfs_chown_path(task_t *t, const char *path, int uid, int gid);
 struct tushifs;
 struct tushifs *vfs_root_fs(void);
