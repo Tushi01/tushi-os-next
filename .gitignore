@@ -6,3 +6,4 @@ __pycache__/
 !docs/first-boot.png
 !docs/m*-boot.png
 !docs/m*-desktop.png
+ci-logs/

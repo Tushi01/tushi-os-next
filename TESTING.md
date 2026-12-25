@@ -258,10 +258,38 @@ quota shm per processo, lock output seriale unico klog/console.
   sollecitato/coerente. Limiti residui dichiarati: root-from-AHCI
   NOT TESTED, niente trial-boot counter, processi uid 0.
 
-## CI
+## CI (M11 fase 2)
 
-`.github/workflows/ci.yml`: build + host test. Il boot test QEMU in CI
-e' **NOT TESTED** finche' una run CI reale non lo esegue verde.
+`.github/workflows/ci.yml`, tre job paralleli su ubuntu-24.04,
+trigger push/pull_request/workflow_dispatch, log come artifact
+(`upload-artifact`, `if: always()`, retention 14 giorni):
+
+1. **host** (timeout 20m): apt clang/lld/gcc/make/python3/mtools,
+   `make` completa, `make test-host` con assert conteggi: 13 suite,
+   PASS totale >= 778, FAIL = 0.
+2. **boot** (timeout job 60m, step 50m): apt come sopra +
+   qemu-system-x86/ovmf/python3-pil (PIL installata apposta: niente
+   SKIP PNG), verifica esplicita QEMU/OVMF/PIL presenti (assenza =
+   failure), `make test-boot` — QEMU UEFI M1-M10 inclusi compat
+   Linux/Windows, installer e update A/B/rollback/recovery, che
+   stanno dentro la suite boot — con assert
+   `BOOT-TESTS PASS>=129 FAIL=0 SKIP=0`. Artifact: log, seriali,
+   screendump PPM, WAV.
+3. **release** (timeout 20m): `make release`, `sha256sum -c
+   SHA256SUMS`, artifact con immagini+note+log. Artefatto CI interno,
+   non release pubblica: il system image contiene fixture di test
+   (chiave update pubblicata, pacchetti, app bad-*).
+
+SKIP mai successo silenzioso: baseline PASS dichiarate nel workflow
+e qui; abbassarle e' una regressione di copertura, alzarle quando si
+aggiungono test. Escluso da CI, con motivo: hardware reale/Secure
+Boot/SMP (niente device), rete slirp/Internet (peer locale nella
+suite), power-loss (restart pulito soltanto). Comandi CI simulati
+uno per uno in locale (M11): make, test-host+assert 778/0,
+verifica QEMU/OVMF/PIL, test-boot 129/0/0, release+sha256 OK,
+YAML valido. La prova CI vera resta **NOT TESTED** finche' il push
+del branch non produce una run GitHub Actions verde: fino ad allora
+non dichiarare "CI verde".
 
 ## NOT TESTED (dichiarati)
 
@@ -270,6 +298,7 @@ Hardware reale, Secure Boot, SMP/APIC, risoluzioni GOP diverse da
 HDA/e1000, dischi fisici, rete su slirp/Internet reale (peer locale
 soltanto, vedi sopra), durabilità
 power-loss (persistenza provata solo su restart QEMU pulito),
-boot QEMU in CI, dynamic linking ELF/PE, app Linux/Windows di
+run CI GitHub Actions reale (workflow pronto M11 fase 2, in attesa
+di push), dynamic linking ELF/PE, app Linux/Windows di
 terzi o con libc/CRT veri, DllMain/SEH/TLS, thread/fork/segnali.
 Vedi ROADMAP per quando arrivano.

@@ -1,18 +1,162 @@
 name: CI
-on: [push, pull_request]
+
+# M11 fase 2: build completa + host unit test + QEMU boot test M1-M10
+# (compat Linux/Windows, installer e update A/B sono dentro
+# `make test-boot`: tests/boot_test.py + tests/boot_m9m10.py) +
+# artefatti release. SKIP mai successo silenzioso: i conteggi sono
+# asseriti negli step (FAIL=0, SKIP=0, PASS >= baseline dichiarata);
+# se QEMU/OVMF mancano il boot test esce 1 da solo e lo step di
+# verifica dipendenze fallisce prima ancora.
+# Baseline conteggi (run locale M11, TESTING.md): host 778 PASS totali
+# nelle 13 suite, boot BOOT-TESTS PASS=129 FAIL=0 SKIP=0.
+# Alzare le baseline quando si aggiungono test, mai abbassarle in
+# silenzio: una baseline che scende e' una regressione di copertura.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  build-and-host-tests:
+  host:
+    name: Build + host unit tests
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Install toolchain
+      - name: Install toolchain (clang/lld/gcc/make/python3/mtools)
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld mtools qemu-system-x86 ovmf
-      - name: Build bootloader + kernel + ESP
-        run: make
-      - name: Host unit tests
-        run: make test-host
-      # QEMU boot test in CI: NOT TESTED finche' non gira davvero in CI.
-      # Il comando e' `make test-boot`; abilitarlo richiede una run verde
-      # verificata, non lo dichiariamo prima.
+          sudo apt-get install -y clang lld gcc make python3 mtools
+      - name: Build completa (bootloader + kernel + ESP + dischi)
+        run: |
+          mkdir -p ci-logs
+          set -o pipefail
+          make 2>&1 | tee ci-logs/build.log
+      - name: Host unit tests (ASan/UBSan, baseline 778 PASS, 0 FAIL)
+        run: |
+          set -o pipefail
+          make test-host 2>&1 | tee ci-logs/test-host.log
+          python3 - <<'EOF'
+          import re, sys
+          log = open("ci-logs/test-host.log").read()
+          # Formati summary delle 13 suite host (vedi TESTING.md):
+          # "X PASS / Y FAIL", "PASS=X FAIL=Y", "SUMMARY pass=X fail=Y",
+          # "X PASS, Y FAIL". Somma i PASS, esigi FAIL totali = 0.
+          pairs = []
+          pairs += re.findall(r"^(\d+) PASS / (\d+) FAIL", log, re.M)
+          pairs += re.findall(r"PASS=(\d+) FAIL=(\d+)", log)
+          pairs += re.findall(r"SUMMARY pass=(\d+) fail=(\d+)", log)
+          pairs += re.findall(r"(\d+) PASS, (\d+) FAIL", log)
+          passes = [int(a) for a, _ in pairs]
+          fails = [int(b) for _, b in pairs]
+          if len(pairs) != 13:
+              sys.exit(f"summary host attese 13, trovate {len(pairs)}: "
+                       "suite mancante o formato cambiato")
+          print(f"host suites summary lines: PASS total={sum(passes)} "
+                f"FAIL total={sum(fails)}")
+          if sum(fails) != 0:
+              sys.exit("host test FAIL > 0")
+          if sum(passes) < 778:
+              sys.exit(f"host PASS {sum(passes)} < baseline 778: "
+                       "copertura persa o suite non eseguita")
+          EOF
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-logs-host
+          path: ci-logs/
+          if-no-files-found: warn
+          retention-days: 14
+
+  boot:
+    name: QEMU UEFI boot tests M1-M10 (compat + installer + update)
+    runs-on: ubuntu-24.04
+    # TCG senza KVM: ~20 boot QEMU sequenziali con GUI iniettata.
+    # Timeout di job largo, timeout deterministici dentro gli script
+    # (20-120 s per attesa) restano la vera guardia anti-hang.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain + QEMU/OVMF + PIL (niente SKIP PNG)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld gcc make python3 mtools \
+            qemu-system-x86 ovmf python3-pil
+      - name: Verifica QEMU/OVMF presenti (assenza = failure, non skip)
+        run: |
+          qemu-system-x86_64 --version
+          test -f /usr/share/OVMF/OVMF_CODE_4M.fd
+          test -f /usr/share/OVMF/OVMF_VARS_4M.fd
+          python3 -c "import PIL; print('PIL', PIL.__version__)"
+      - name: QEMU boot tests M1-M10 incl. compat/installer/update (baseline PASS=129 FAIL=0 SKIP=0)
+        timeout-minutes: 50
+        run: |
+          mkdir -p ci-logs
+          set -o pipefail
+          make test-boot 2>&1 | tee ci-logs/test-boot.log
+          python3 - <<'EOF'
+          import re, sys
+          log = open("ci-logs/test-boot.log").read()
+          m = re.search(r"BOOT-TESTS PASS=(\d+) FAIL=(\d+) SKIP=(\d+)", log)
+          if not m:
+              sys.exit("summary BOOT-TESTS assente: suite non completata")
+          passed, failed, skipped = map(int, m.groups())
+          print(f"boot: PASS={passed} FAIL={failed} SKIP={skipped}")
+          if failed != 0 or skipped != 0:
+              sys.exit("boot FAIL/SKIP > 0 (SKIP non e' un PASS)")
+          if passed < 129:
+              sys.exit(f"boot PASS {passed} < baseline 129: "
+                       "copertura persa o suite parziale")
+          EOF
+      - name: Upload logs + seriali + screendump
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-logs-boot
+          path: |
+            ci-logs/
+            build/*.log
+            build/*.qemu-stderr
+            build/*.ppm
+            build/*.wav
+          if-no-files-found: warn
+          retention-days: 14
+
+  release:
+    name: Release artifacts (make release)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain (clang/lld/gcc/make/python3/mtools)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld gcc make python3 mtools
+      - name: Genera artefatti release + verifica SHA256SUMS
+        run: |
+          mkdir -p ci-logs
+          set -o pipefail
+          make release 2>&1 | tee ci-logs/release.log
+          cd build/release && sha256sum -c SHA256SUMS && ls -la
+      # Artefatto CI interno, NON una release pubblica: il system image
+      # contiene fixture di test (chiave update pubblicata, pacchetti
+      # update, app bad-*). Vedi docs/RELEASE-NOTES-0.1.0-rc1.md.
+      - name: Upload artefatti release + log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tushi-os-next-release-ci
+          path: |
+            build/release/
+            ci-logs/
+          if-no-files-found: warn
+          retention-days: 14

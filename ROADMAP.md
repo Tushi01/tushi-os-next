@@ -6,7 +6,8 @@ SKIP non conta mai come PASS.
 
 ## M0 — Fondazione — IMPLEMENTATO
 Struttura repo, coding standard, build clang/lld con un
-comando, script QEMU, CI (build + host test; boot QEMU in CI NOT TESTED),
+comando, script QEMU, CI (M11 fase 2: build + host + boot QEMU +
+release in job paralleli, run reale in attesa di push),
 documentazione e ADR-001..005.
 
 ## M1 — Primo boot — IMPLEMENTATO + TESTATO (prove in TESTING.md)
