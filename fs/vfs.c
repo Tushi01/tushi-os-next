@@ -9,7 +9,9 @@
 #include "log.h"
 #include "pci.h"
 #include "virtio_blk.h"
+#include "ahci.h"
 #include "tushifs.h"
+#include "gpt.h"
 #include "tushi/syscall.h"
 
 #define OPEN_MAX 32
@@ -26,7 +28,56 @@ typedef struct {
     uint32_t generation;
 } open_file_t;
 
-static virtio_blk_t g_blk;
+#define VFS_DISK_MAX 6
+static virtio_blk_t g_disks[VFS_DISK_MAX];
+static blockdev_t g_ahci_devs[4];
+static blockdev_t *g_disk_devs[VFS_DISK_MAX];
+static int g_disk_ro[VFS_DISK_MAX];
+static int g_disk_count;
+static int g_root_disk = -1;
+static uint64_t g_root_part_lba; /* 0 = whole-disk root (pre-M10) */
+static uint64_t g_root_esp_lba;  /* ESP partition on root disk, 0 none */
+static uint64_t g_root_esp_sectors;
+
+/* Offset blockdev for a GPT partition root. */
+typedef struct {
+    blockdev_t *inner;
+    uint64_t off;
+    uint64_t count;
+} part_ctx_t;
+static part_ctx_t g_part_ctx;
+static blockdev_t g_part_dev;
+static int part_read(void *ctx, uint64_t lba, uint32_t count, void *buf)
+{
+    part_ctx_t *p = ctx;
+    if (lba > p->count || (uint64_t)count > p->count - lba)
+        return BLOCK_ERR_RANGE;
+    return p->inner->read(p->inner->ctx, p->off + lba, count, buf);
+}
+static int part_write(void *ctx, uint64_t lba, uint32_t count,
+                      const void *buf)
+{
+    part_ctx_t *p = ctx;
+    if (lba > p->count || (uint64_t)count > p->count - lba)
+        return BLOCK_ERR_RANGE;
+    return p->inner->write(p->inner->ctx, p->off + lba, count, buf);
+}
+static int part_flush(void *ctx)
+{
+    part_ctx_t *p = ctx;
+    return p->inner->flush ? p->inner->flush(p->inner->ctx) : 0;
+}
+
+int vfs_disk_count(void) { return g_disk_count; }
+blockdev_t *vfs_disk(int idx)
+{
+    return (idx >= 0 && idx < g_disk_count) ? g_disk_devs[idx] : NULL;
+}
+int vfs_root_disk_index(void) { return g_root_disk; }
+uint64_t vfs_root_esp_lba(void) { return g_root_esp_lba; }
+uint64_t vfs_root_esp_sectors(void) { return g_root_esp_sectors; }
+uint64_t vfs_root_part_lba(void) { return g_root_part_lba; }
+
 static tushifs_t g_fs;
 static mutex_t g_fs_mutex;
 static int g_mounted;
@@ -186,45 +237,122 @@ int vfs_init(void)
              (uint64_t)devs[i].device, (uint64_t)devs[i].class_code,
              (uint64_t)devs[i].subclass, (uint64_t)devs[i].irq_line);
 
-    const pci_device_t *disk = NULL;
-    for (int i = 0; i < n && !disk; i++) {
-        if (devs[i].vendor == VIRTIO_PCI_VENDOR_ID &&
-            devs[i].device == VIRTIO_BLK_DEVICE_ID)
-            disk = &devs[i]; /* first disk wins: deterministic */
+    /* M9/M10: register every virtio-blk disk (installer target is
+     * typically the second). Root selection: first disk with a
+     * mountable TushiFS, either in a GPT TushiFS partition
+     * (installed system) or whole-disk (pre-M10 live disk). Only if
+     * nothing mounts and a whole disk is blank do we format it
+     * (legacy behaviour); a corrupt FS is refused, never formatted
+     * over. */
+    g_disk_count = 0;
+    for (int i = 0; i < n && g_disk_count < VFS_DISK_MAX; i++) {
+        if (devs[i].vendor != VIRTIO_PCI_VENDOR_ID ||
+            devs[i].device != VIRTIO_BLK_DEVICE_ID)
+            continue;
+        virtio_blk_t *vb = &g_disks[g_disk_count];
+        int rc = virtio_blk_init(vb, &devs[i], alloc_contig_cb,
+                                 p2v_cb, NULL);
+        if (rc != 0) {
+            klog(LOG_ERROR, "vfs", "virtio-blk init failed rc=%d",
+                 (int64_t)rc);
+            continue;
+        }
+        klog(LOG_INFO, "vfs",
+             "disk%u virtio-blk capacity=%u sectors flush=%u ro=%u",
+             (uint64_t)g_disk_count, vb->capacity,
+             (uint64_t)vb->has_flush, (uint64_t)vb->read_only);
+        g_disk_devs[g_disk_count] = &vb->dev;
+        g_disk_ro[g_disk_count] = vb->read_only;
+        g_disk_count++;
     }
-    if (!disk) {
-        klog(LOG_WARN, "vfs", "no virtio-blk disk found");
+    int virtio_count = g_disk_count;
+    /* AHCI disks join the same registry (review M9/M10): installer
+     * can target SATA and root can mount from an AHCI GPT disk.
+     * Blank-format below stays virtio-only: an AHCI disk is never
+     * auto-formatted. Root-from-AHCI is code-supported but NOT
+     * TESTED in the boot suite (declared in docs/HARDWARE.md). */
+    for (int nth = 0; nth < 4 && g_disk_count < VFS_DISK_MAX; nth++) {
+        if (ahci_init_candidate(nth, &g_ahci_devs[nth]) != 0)
+            break;
+        g_disk_devs[g_disk_count] = &g_ahci_devs[nth];
+        g_disk_ro[g_disk_count] = 0;
+        klog(LOG_INFO, "vfs", "disk%u ahci model=%s capacity=%u sectors",
+             (uint64_t)g_disk_count, ahci_model_nth(nth),
+             ahci_sectors_nth(nth));
+        g_disk_count++;
+    }
+    if (g_disk_count == 0) {
+        klog(LOG_WARN, "vfs", "no block disk found");
         return 1;
     }
-    int rc = virtio_blk_init(&g_blk, disk, alloc_contig_cb, p2v_cb, NULL);
-    if (rc != 0) {
-        klog(LOG_ERROR, "vfs", "virtio-blk init failed rc=%d", (int64_t)rc);
-        return -TUSHI_EIO;
-    }
-    klog(LOG_INFO, "vfs", "virtio-blk capacity=%u sectors flush=%u ro=%u",
-         g_blk.capacity, (uint64_t)g_blk.has_flush,
-         (uint64_t)g_blk.read_only);
 
-    rc = tushifs_mount(&g_fs, &g_blk.dev);
-    if (rc == TUSHIFS_ERR_BLANK) {
-        klog(LOG_INFO, "vfs", "blank disk: formatting TushiFS");
-        rc = tushifs_format(&g_blk.dev);
-        if (rc != 0) {
-            klog(LOG_ERROR, "vfs", "format failed rc=%d", (int64_t)rc);
-            return -TUSHI_EIO;
+    int saw_corrupt = 0, blank_disk = -1;
+    for (int d = 0; d < g_disk_count && !g_mounted; d++) {
+        blockdev_t *dev = g_disk_devs[d];
+        gpt_part_t parts[16];
+        int np = gpt_parse(dev, parts, 16);
+        if (np > 0) {
+            gpt_part_t root, esp;
+            if (gpt_find(parts, np, GPT_TYPE_TUSHIFS, &root) == 0) {
+                g_part_ctx.inner = dev;
+                g_part_ctx.off = root.first_lba;
+                g_part_ctx.count = root.last_lba - root.first_lba + 1;
+                g_part_dev.ctx = &g_part_ctx;
+                g_part_dev.sector_count = g_part_ctx.count;
+                g_part_dev.read = part_read;
+                g_part_dev.write = part_write;
+                g_part_dev.flush = part_flush;
+                int rc = tushifs_mount(&g_fs, &g_part_dev);
+                if (rc == 0) {
+                    g_mounted = 1;
+                    g_root_disk = d;
+                    g_root_part_lba = root.first_lba;
+                    g_read_only = g_disk_ro[d];
+                    if (gpt_find(parts, np, GPT_TYPE_ESP, &esp) == 0) {
+                        g_root_esp_lba = esp.first_lba;
+                        g_root_esp_sectors =
+                            esp.last_lba - esp.first_lba + 1;
+                    }
+                    klog(LOG_INFO, "vfs",
+                         "root TushiFS on disk%u GPT partition lba=%u",
+                         (uint64_t)d, root.first_lba);
+                } else if (rc == TUSHIFS_ERR_CORRUPT) {
+                    saw_corrupt = 1;
+                }
+                continue; /* GPT disk: never whole-disk format it */
+            }
+            continue; /* GPT without TushiFS root: not our root */
         }
-        rc = tushifs_mount(&g_fs, &g_blk.dev);
+        int rc = tushifs_mount(&g_fs, dev);
+        if (rc == 0) {
+            g_mounted = 1;
+            g_root_disk = d;
+            g_root_part_lba = 0;
+            g_read_only = g_disk_ro[d];
+        } else if (rc == TUSHIFS_ERR_BLANK) {
+            if (blank_disk < 0 && d < virtio_count)
+                blank_disk = d; /* never auto-format AHCI */
+        } else if (rc == TUSHIFS_ERR_CORRUPT && d < virtio_count) {
+            /* AHCI whole-disk non-TushiFS is typically the boot ESP:
+             * not a corrupt root, just not our filesystem. */
+            saw_corrupt = 1;
+        }
     }
-    if (rc == TUSHIFS_ERR_CORRUPT) {
-        klog(LOG_ERROR, "vfs", "TushiFS corrupt: mount refused");
-        return 2;
+    if (!g_mounted && blank_disk >= 0 && !saw_corrupt) {
+        klog(LOG_INFO, "vfs", "blank disk%u: formatting TushiFS",
+             (uint64_t)blank_disk);
+        int rc = tushifs_format(g_disk_devs[blank_disk]);
+        if (rc != 0)
+            return -TUSHI_EIO;
+        rc = tushifs_mount(&g_fs, g_disk_devs[blank_disk]);
+        if (rc != 0)
+            return -TUSHI_EIO;
+        g_mounted = 1;
+        g_root_disk = blank_disk;
+        g_read_only = g_disk_ro[blank_disk];
     }
-    if (rc != 0) {
-        klog(LOG_ERROR, "vfs", "mount failed rc=%d", (int64_t)rc);
-        return -TUSHI_EIO;
-    }
-    g_mounted = 1;
-    g_read_only = g_blk.read_only;
+    if (!g_mounted)
+        return saw_corrupt ? 2 : 1; /* 1 = no root disk (M4 skip) */
     klog(LOG_INFO, "vfs", "TushiFS mounted: %u blocks, %u free",
          tushifs_total_blocks(&g_fs), tushifs_free_blocks(&g_fs));
     return 0;

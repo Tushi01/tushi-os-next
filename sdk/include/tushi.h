@@ -159,6 +159,16 @@ int64_t ipc_trysend(int64_t pid, const void *buf, uint64_t len);
 int64_t ipc_recv_timeout(tushi_ipc_msg_t *msg, uint64_t timeout_ticks);
 int64_t wait_nohang(int64_t pid, int32_t *status);
 
+/* ---- network / raw disk (M9/M10) ---- */
+int64_t net_info(tushi_net_info_t *out);
+int64_t net_ping(uint32_t ipv4_host_order);
+int64_t disk_info(uint64_t index, tushi_disk_info_t *out);
+/* Root only; sectors <= TUSHI_DISK_MAX_SECTORS per call. */
+int64_t disk_read(uint64_t index, uint64_t lba, void *buf,
+                  uint64_t sectors);
+int64_t disk_write(uint64_t index, uint64_t lba, const void *buf,
+                   uint64_t sectors);
+
 /* ---- IPC (M3 mailbox, kept for completeness) ---- */
 
 int64_t ipc_send(int64_t pid, const void *buf, uint64_t len);
@@ -168,6 +178,7 @@ int64_t ipc_recv(tushi_ipc_msg_t *msg); /* returns sender pid */
 
 size_t strlen(const char *s);
 char *strcpy(char *dst, const char *src);
+char *strcat(char *dst, const char *src);
 char *strncpy(char *dst, const char *src, size_t n);
 int strcmp(const char *a, const char *b);
 int strncmp(const char *a, const char *b, size_t n);

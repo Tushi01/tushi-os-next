@@ -12,9 +12,11 @@
  * own page tables. Per-segment W^X is applied by the kernel (M2).
  * No Secure Boot verification yet.
  *
- * Recovery path: if kernel.elf is missing or invalid, the bootloader
- * prints the error on the UEFI console and COM1, then stalls in a
- * controlled loop (no jump into the void). See docs/BOOT.md. */
+ * A/B slots (M10): \kernel.elf (slot A) and \kernelb.elf (slot B),
+ * selected by \tushi.cfg ("slot=a" / "slot=b", default A). If the
+ * selected slot is missing/invalid the other slot is tried and
+ * RECOVERY-OK is emitted on COM1. If both fail, the bootloader
+ * prints the error and stalls controlled (no jump into the void). */
 #include "uefi.h"
 #include "elf.h"
 #include "tushi/boot_info.h"
@@ -140,9 +142,10 @@ efi_status efi_main(efi_handle image, efi_system_table *st)
     if (EFI_ERROR(lhb) || no_handles == 0)
         boot_fail("simple-fs", L"no Simple File System volume found");
 
-    efi_file *kf = NULL;
+    /* Find the ESP volume: first SimpleFS volume containing a Tushi
+     * kernel slot or config. */
     efi_file *root = NULL;
-    for (uint64_t i = 0; i < no_handles && !kf; i++) {
+    for (uint64_t i = 0; i < no_handles && !root; i++) {
         efi_simple_file_system *fs = NULL;
         if (EFI_ERROR(bs->handle_protocol(handles[i], &EFI_SIMPLE_FS_GUID,
                                           (void **)&fs)))
@@ -150,43 +153,115 @@ efi_status efi_main(efi_handle image, efi_system_table *st)
         efi_file *vol = NULL;
         if (EFI_ERROR(fs->open_volume(fs, &vol)))
             continue;
-        if (EFI_ERROR(vol->open(vol, &kf, L"\\kernel.elf",
-                                EFI_FILE_MODE_READ, 0))) {
+        static const efi_char16 *probes[3] = {
+            L"\\kernel.elf", L"\\kernelb.elf", L"\\tushi.cfg"
+        };
+        for (int j = 0; j < 3 && !root; j++) {
+            efi_file *probe = NULL;
+            if (!EFI_ERROR(vol->open(vol, &probe, probes[j],
+                                     EFI_FILE_MODE_READ, 0))) {
+                probe->close(probe);
+                root = vol;
+            }
+        }
+        if (!root)
             vol->close(vol);
-            kf = NULL;
+    }
+    if (!root)
+        boot_fail("kernel-missing", L"kernel.elf not found on any ESP volume");
+
+    /* Slot selection from \tushi.cfg (default A). */
+    int want_b = 0;
+    {
+        efi_file *cfg = NULL;
+        if (!EFI_ERROR(root->open(root, &cfg, L"\\tushi.cfg",
+                                  EFI_FILE_MODE_READ, 0))) {
+            char buf[64];
+            uint64_t n = sizeof(buf) - 1;
+            if (!EFI_ERROR(cfg->read(cfg, &n, buf))) {
+                /* Strict parse (review M9/M10): exact "slot=a" or
+                 * "slot=b" with optional trailing newline; anything
+                 * else is ignored and slot A is used. */
+                buf[n] = 0;
+                if (n >= 6 && buf[0] == 's' && buf[1] == 'l' &&
+                    buf[2] == 'o' && buf[3] == 't' && buf[4] == '=' &&
+                    (buf[5] == 'a' || buf[5] == 'b') &&
+                    (n == 6 || (n == 7 && buf[6] == '\n') ||
+                     (n == 8 && buf[6] == '\r' && buf[7] == '\n')))
+                    want_b = buf[5] == 'b';
+                else if (n > 0)
+                    serial_puts("[boot] tushi.cfg not exact slot=a|b, using A\n");
+            }
+            cfg->close(cfg);
+        }
+    }
+    serial_puts(want_b ? "[boot] slot B selected\n"
+                       : "[boot] slot A selected\n");
+
+    /* Try selected slot, then the other (recovery). */
+    uint8_t *img = NULL;
+    uint64_t file_size = 0;
+    int saw_invalid = 0, loaded_slot_b = want_b;
+    for (int attempt = 0; attempt < 2 && !img; attempt++) {
+        int slot_b = attempt == 0 ? want_b : !want_b;
+        const efi_char16 *path = slot_b ? L"\\kernelb.elf" : L"\\kernel.elf";
+        efi_file *kf = NULL;
+        if (EFI_ERROR(root->open(root, &kf, path, EFI_FILE_MODE_READ, 0)))
+            continue; /* missing slot: try the other */
+        uint8_t info_buf[512];
+        uint64_t info_size = sizeof(info_buf);
+        uint64_t size = 0;
+        uint8_t *candidate = NULL;
+        if (!EFI_ERROR(kf->get_info(kf, &EFI_FILE_INFO_GUID, &info_size,
+                                    info_buf)))
+            size = ((efi_file_info *)info_buf)->file_size;
+        if (size == 0 || size > 64ULL * 1024 * 1024) {
+            saw_invalid = 1;
+            kf->close(kf);
             continue;
         }
-        root = vol;
+        if (EFI_ERROR(bs->allocate_pool(EFI_LOADER_DATA, size,
+                                        (void **)&candidate))) {
+            kf->close(kf);
+            boot_fail("kernel-alloc", L"out of memory reading kernel");
+        }
+        uint64_t read_size = size;
+        int read_ok = !EFI_ERROR(kf->read(kf, &read_size, candidate)) &&
+                      read_size == size;
+        kf->close(kf);
+        if (!read_ok) {
+            saw_invalid = 1;
+            continue;
+        }
+        uint64_t e = 0, ep = 0, lo = 0, hi = 0;
+        if (elf64_validate_ex(candidate, size, &e, &ep, &lo, &hi) !=
+                ELF_OK ||
+            lo != 0x100000 || hi - lo >= 2ULL * 1024 * 1024 ||
+            e != 0xFFFFFFFF80000000ULL) {
+            saw_invalid = 1;
+            continue; /* invalid slot: recovery tries the other */
+        }
+        img = candidate;
+        file_size = size;
+        loaded_slot_b = slot_b;
+        if (attempt == 1)
+            serial_puts("RECOVERY-OK\n");
     }
-    if (!kf)
-        boot_fail("kernel-missing", L"kernel.elf not found on any ESP volume");
-    uint8_t info_buf[512];
-    uint64_t info_size = sizeof(info_buf);
-    if (EFI_ERROR(kf->get_info(kf, &EFI_FILE_INFO_GUID, &info_size, info_buf)))
-        boot_fail("kernel-info", L"cannot stat kernel.elf");
-    uint64_t file_size = ((efi_file_info *)info_buf)->file_size;
-    if (file_size == 0 || file_size > 64ULL * 1024 * 1024)
-        boot_fail("kernel-size", L"kernel.elf has an implausible size");
-    uint8_t *img = NULL;
-    if (EFI_ERROR(bs->allocate_pool(EFI_LOADER_DATA, file_size, (void **)&img)))
-        boot_fail("kernel-alloc", L"out of memory reading kernel.elf");
-    uint64_t read_size = file_size;
-    if (EFI_ERROR(kf->read(kf, &read_size, img)) || read_size != file_size)
-        boot_fail("kernel-read", L"short read on kernel.elf");
-    kf->close(kf);
     root->close(root);
+    if (!img) {
+        if (saw_invalid)
+            boot_fail("kernel-invalid",
+                      L"kernel slots present but not valid x86-64 ELF");
+        boot_fail("kernel-missing", L"kernel.elf not found on any ESP volume");
+    }
+    serial_puts(loaded_slot_b ? "[boot] kernel slot B loaded\n"
+                              : "[boot] kernel slot A loaded\n");
 
     /* --- Validate ELF and map PT_LOAD segments --- */
     uint64_t entry = 0, entry_phys = 0, lo = 0, hi = 0;
     if (elf64_validate_ex(img, file_size, &entry, &entry_phys, &lo, &hi) !=
         ELF_OK)
-        boot_fail("kernel-invalid", L"kernel.elf is not a valid x86-64 ELF");
-    /* The kernel entry trampoline assumes this exact layout (ADR-006);
-     * a mismatched kernel.elf gets a controlled error, not a crash. */
-    if (lo != 0x100000 || hi - lo >= 2ULL * 1024 * 1024 ||
-        entry != 0xFFFFFFFF80000000ULL)
-        boot_fail("kernel-layout",
-                  L"kernel.elf layout does not match Tushi OS NEXT M2");
+        boot_fail("kernel-invalid", L"kernel slot failed revalidation");
     uint64_t alloc_base = lo & ~0xfffULL;
     uint64_t alloc_pages = (align_up(hi, 4096) - alloc_base) / 4096;
     efi_physical_address dest = alloc_base;
@@ -200,7 +275,7 @@ efi_status efi_main(efi_handle image, efi_system_table *st)
         if (ph->type != ELF_PT_LOAD || ph->filesz == 0) continue;
         memcpy((void *)(uintptr_t)ph->paddr, img + ph->offset, ph->filesz);
     }
-    serial_puts("[boot] kernel.elf loaded\n");
+    serial_puts("[boot] kernel image mapped\n");
 
     /* --- GOP framebuffer (optional but expected) --- */
     tushi_boot_info *info = NULL;

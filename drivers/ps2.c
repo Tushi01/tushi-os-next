@@ -67,6 +67,22 @@ static void ev_push(const tushi_input_event_t *ev)
     g_head = next;
 }
 
+/* Shared input ring entry point (M9): USB HID events land in the
+ * same ring as PS/2 so the display server sees one input stream.
+ * Safe from task context with interrupts on: brief cli around the
+ * ring mutation (IRQ handlers push too). */
+int input_push_event(const tushi_input_event_t *ev)
+{
+    if (!ev)
+        return -1;
+    uint64_t flags = hal_read_rflags();
+    hal_cli();
+    ev_push(ev);
+    if (flags & (1ULL << 9))
+        hal_sti();
+    return 0;
+}
+
 int ps2_poll_event(tushi_input_event_t *out)
 {
     if (g_tail == g_head)

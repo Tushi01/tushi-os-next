@@ -54,6 +54,11 @@
                                     display server maps a client's
                                     surface only if that client really
                                     created it (M7 review fix) */
+#define TUSHI_SYS_NET_INFO  36 /* (out tushi_net_info_t) -> 0 (M9) */
+#define TUSHI_SYS_NET_PING  37 /* (ipv4 host-order) -> 0/-EIO (M9) */
+#define TUSHI_SYS_DISK_INFO 38 /* (index, out tushi_disk_info_t) (M10) */
+#define TUSHI_SYS_DISK_READ 39 /* (index, lba, buf, sectors) root (M10) */
+#define TUSHI_SYS_DISK_WRITE 40 /* (index, lba, buf, sectors) root (M10) */
 
 #define TUSHI_EINVAL 1
 #define TUSHI_EFAULT 2
@@ -180,6 +185,26 @@ typedef struct {
     uint64_t ram_mib, free_mib, ticks, total_syscalls;
     uint32_t fb_width, fb_height, task_count, reserved;
 } tushi_sysinfo_t;
+
+/* M9 network state. IPv4 fields are host byte order
+ * (10.0.2.15 == 0x0A00020F); ip == 0 means no lease/link. */
+typedef struct {
+    uint8_t mac[6];
+    uint16_t link_up;
+    uint32_t ip, gateway, dns, netmask;
+    uint64_t rx_packets, tx_packets;
+} tushi_net_info_t;
+
+/* M10 raw disk access (installer/updater, root only). index counts
+ * virtio-blk disks in PCI order; is_root marks the mounted root. */
+typedef struct {
+    uint64_t sectors;
+    uint32_t index;
+    uint32_t is_root;
+    uint64_t esp_lba;     /* ESP partition on this disk, 0 if none */
+    uint64_t esp_sectors;
+} tushi_disk_info_t;
+#define TUSHI_DISK_MAX_SECTORS 128u /* per syscall, 64 KiB cap */
 
 #define TUSHI_USER_LIMIT 0x0000800000000000ULL
 #define TUSHI_SYSCALL_MAX_TRANSFER 65536ULL

@@ -39,6 +39,15 @@ int vfs_ancestors_ok_kernel(const char *path, int uid);
  * negative when no disk/filesystem is available. */
 int vfs_init(void);
 int vfs_mounted(void);
+/* M9/M10 disk registry: every virtio-blk disk found at vfs_init.
+ * Root may be a GPT TushiFS partition (installed) or whole-disk. */
+struct blockdev;
+int vfs_disk_count(void);
+struct blockdev *vfs_disk(int idx);
+int vfs_root_disk_index(void);
+uint64_t vfs_root_esp_lba(void);     /* 0 = no ESP on root disk */
+uint64_t vfs_root_esp_sectors(void);
+uint64_t vfs_root_part_lba(void); /* 0 = whole-disk root */
 int vfs_read_only(void);
 void vfs_close_all(task_t *t);
 struct tushifs;

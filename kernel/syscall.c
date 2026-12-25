@@ -18,6 +18,8 @@
 #include "tushi/syscall.h"
 #include "vfs.h"
 #include "display.h"
+#include "net.h"
+#include "block.h"
 
 /* Frame built by syscall_entry (arch/x86_64/switch.S). */
 typedef struct {
@@ -748,13 +750,93 @@ static int64_t linux_dispatch(syscall_frame_t *f)
     }
 }
 
+
+/* ---- M9 network + M10 raw disk syscalls ---- */
+static int64_t sys_net_info(uint64_t user_out)
+{
+    const net_info_t *ni = net_info();
+    tushi_net_info_t out;
+    memset(&out, 0, sizeof(out));
+    if (ni) {
+        for (int i = 0; i < 6; i++)
+            out.mac[i] = ni->mac[i];
+        out.link_up = (uint16_t)ni->link_up;
+        out.ip = ni->ip;
+        out.gateway = ni->gateway;
+        out.dns = ni->dns;
+        out.netmask = ni->netmask;
+        out.rx_packets = ni->rx_packets;
+        out.tx_packets = ni->tx_packets;
+    }
+    if (copy_to_user(user_out, &out, sizeof(out)) != 0)
+        return -TUSHI_EFAULT;
+    return 0;
+}
+static int64_t sys_disk_info(uint64_t idx, uint64_t user_out)
+{
+    blockdev_t *dev = vfs_disk((int)idx);
+    if (!dev || idx > 1024)
+        return -TUSHI_ENOENT;
+    tushi_disk_info_t out;
+    memset(&out, 0, sizeof(out));
+    out.sectors = dev->sector_count;
+    out.index = (uint32_t)idx;
+    out.is_root = ((int)idx == vfs_root_disk_index());
+    if (out.is_root) {
+        out.esp_lba = vfs_root_esp_lba();
+        out.esp_sectors = vfs_root_esp_sectors();
+    }
+    if (copy_to_user(user_out, &out, sizeof(out)) != 0)
+        return -TUSHI_EFAULT;
+    return 0;
+}
+/* Raw sector I/O for installer/updater: root only, bounded, bounce
+ * through a kernel buffer so user pointers are fully validated by
+ * copy_from/to_user before any device write happens. */
+static int64_t sys_disk_rw(task_t *t, uint64_t idx, uint64_t lba,
+                           uint64_t user_buf, uint64_t sectors,
+                           int is_write)
+{
+    if (t->uid != 0)
+        return -TUSHI_EPERM;
+    blockdev_t *dev = vfs_disk((int)idx);
+    if (!dev || idx > 1024)
+        return -TUSHI_ENOENT;
+    if (sectors == 0 || sectors > TUSHI_DISK_MAX_SECTORS)
+        return -TUSHI_EINVAL;
+    if (lba > dev->sector_count ||
+        sectors > dev->sector_count - lba)
+        return -TUSHI_EINVAL;
+    static uint8_t bounce[TUSHI_DISK_MAX_SECTORS * 512];
+    /* Serialise bounce use: installer/updater are single processes,
+     * but two root tasks must not interleave. cli is too strong for
+     * device polling; use the fs mutex as a general storage lock. */
+    vfs_lock();
+    int64_t rc = 0;
+    if (is_write) {
+        if (copy_from_user(bounce, user_buf, sectors * 512) != 0)
+            rc = -TUSHI_EFAULT;
+        else if (dev->write(dev->ctx, lba, (uint32_t)sectors, bounce) != 0)
+            rc = -TUSHI_EIO;
+        else if (dev->flush && dev->flush(dev->ctx) != 0)
+            rc = -TUSHI_EIO;
+    } else {
+        if (dev->read(dev->ctx, lba, (uint32_t)sectors, bounce) != 0)
+            rc = -TUSHI_EIO;
+        else if (copy_to_user(user_buf, bounce, sectors * 512) != 0)
+            rc = -TUSHI_EFAULT;
+    }
+    vfs_unlock();
+    return rc;
+}
+
 /* ---------------- native dispatch ---------------- */
 
 static int64_t native_dispatch(syscall_frame_t *f)
 {
     task_t *t = task_current();
     uint64_t num = f->rax;
-    uint64_t a1 = f->rdi, a2 = f->rsi, a3 = f->rdx;
+    uint64_t a1 = f->rdi, a2 = f->rsi, a3 = f->rdx, a4 = f->r10;
     switch (num) {
     case TUSHI_SYS_WRITE:
         return sys_write(a1, a2, a3);
@@ -842,6 +924,16 @@ static int64_t native_dispatch(syscall_frame_t *f)
             return -TUSHI_EINVAL;
         t->uid = (int)a1;
         return 0;
+    case TUSHI_SYS_NET_INFO:
+        return sys_net_info(a1);
+    case TUSHI_SYS_NET_PING:
+        return net_ping((uint32_t)a1, 300) == 0 ? 0 : -TUSHI_EIO;
+    case TUSHI_SYS_DISK_INFO:
+        return sys_disk_info(a1, a2);
+    case TUSHI_SYS_DISK_READ:
+        return sys_disk_rw(t, a1, a2, a3, a4, 0);
+    case TUSHI_SYS_DISK_WRITE:
+        return sys_disk_rw(t, a1, a2, a3, a4, 1);
     default:
         return -TUSHI_ENOSYS;
     }

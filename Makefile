@@ -1,4 +1,4 @@
-# Tushi OS NEXT — build system (Milestones 5-6).
+# Tushi OS NEXT — build system (Milestones 0-10).
 # One command: `make` builds bootloader + kernel + ESP image.
 # `make test` runs host unit tests + QEMU boot tests (see TESTING.md).
 # `make run` boots the ESP image in QEMU with OVMF, serial on stdio.
@@ -31,9 +31,12 @@ KERN_CFLAGS := -target x86_64-unknown-elf -ffreestanding -fno-builtin -fno-stack
 KERN_SRCS := kernel/main.c kernel/log.c kernel/sched.c \
              kernel/process.c kernel/syscall.c kernel/display.c kernel/m3_test.c \
              kernel/m4_test.c kernel/m5_test.c kernel/m6_test.c \
+             kernel/m9_test.c kernel/net.c kernel/acpi.c kernel/sha256.c \
              exec/elf64.c exec/pe32.c \
              drivers/serial.c drivers/ps2.c drivers/pci.c drivers/virtio_blk.c \
-             fs/vfs.c fs/tushifs.c \
+             drivers/ahci.c drivers/uhci.c drivers/ac97.c \
+             drivers/virtio_net.c \
+             fs/vfs.c fs/tushifs.c fs/gpt.c fs/fat32.c \
              arch/x86_64/gdt.c arch/x86_64/idt.c arch/x86_64/pic.c \
              arch/x86_64/pit.c mm/pmm.c mm/vmm.c mm/heap.c
 KERN_ASM  := kernel/entry.S arch/x86_64/isr.S arch/x86_64/switch.S
@@ -123,7 +126,8 @@ endef
 $(eval $(call NATIVE_APP,hello))
 $(eval $(call NATIVE_APP,sh))
 $(eval $(call NATIVE_APP,permtest))
-NATIVE_APPS := $(BUILD)/apps/hello $(BUILD)/apps/sh $(BUILD)/apps/permtest
+$(eval $(call NATIVE_APP,netinfo))
+NATIVE_APPS := $(BUILD)/apps/hello $(BUILD)/apps/sh $(BUILD)/apps/permtest $(BUILD)/apps/netinfo
 
 # --- GUI apps (M7 desktop + clients): SDK + gfx + gui_client ---
 $(BUILD)/sdk/gfx.o: sdk/gfx.c sdk/include/gfx.h sdk/gfx_font.h | $(BUILD)
@@ -157,6 +161,41 @@ $(eval $(call GUI_APP,taskmgr))
 $(eval $(call GUI_APP,settings))
 GUI_APPS := $(BUILD)/apps/desktop $(BUILD)/apps/welcome $(BUILD)/apps/demo \
     $(BUILD)/apps/explorer $(BUILD)/apps/terminal $(BUILD)/apps/text $(BUILD)/apps/calculator $(BUILD)/apps/taskmgr $(BUILD)/apps/settings
+
+# --- Installer/updater (M10): SDK + fat32/tushifs/gpt/sha256 in ring 3 ---
+INST_CFLAGS := $(SDK_CFLAGS) -Idrivers -Ifs -Ikernel
+$(BUILD)/apps/installer.o: apps/installer.c apps/disk_shim.h fs/fat32.h fs/tushifs.h fs/gpt.h | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CLANG) $(INST_CFLAGS) -c $< -o $@
+$(BUILD)/apps/updater.o: apps/updater.c apps/disk_shim.h fs/fat32.h kernel/update_pkg.h | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CLANG) $(INST_CFLAGS) -c $< -o $@
+$(BUILD)/apps/fat32-user.o: fs/fat32.c fs/fat32.h | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CLANG) $(INST_CFLAGS) -c $< -o $@
+$(BUILD)/apps/tushifs-user.o: fs/tushifs.c fs/tushifs.h | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CLANG) $(INST_CFLAGS) -c $< -o $@
+$(BUILD)/apps/gpt-user.o: fs/gpt.c fs/gpt.h | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CLANG) $(INST_CFLAGS) -c $< -o $@
+$(BUILD)/apps/sha256-user.o: kernel/sha256.c kernel/sha256.h | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CLANG) $(INST_CFLAGS) -c $< -o $@
+$(BUILD)/apps/installer: $(BUILD)/apps/installer.o $(BUILD)/sdk/crt0.o \
+    $(BUILD)/sdk/libtushi.o $(BUILD)/apps/fat32-user.o \
+    $(BUILD)/apps/tushifs-user.o $(BUILD)/apps/gpt-user.o sdk/user.ld
+	$(LLD) -T sdk/user.ld -o $@ $(BUILD)/sdk/crt0.o \
+	    $(BUILD)/apps/installer.o $(BUILD)/sdk/libtushi.o \
+	    $(BUILD)/apps/fat32-user.o $(BUILD)/apps/tushifs-user.o \
+	    $(BUILD)/apps/gpt-user.o
+$(BUILD)/apps/updater: $(BUILD)/apps/updater.o $(BUILD)/sdk/crt0.o \
+    $(BUILD)/sdk/libtushi.o $(BUILD)/apps/fat32-user.o \
+    $(BUILD)/apps/sha256-user.o sdk/user.ld
+	$(LLD) -T sdk/user.ld -o $@ $(BUILD)/sdk/crt0.o \
+	    $(BUILD)/apps/updater.o $(BUILD)/sdk/libtushi.o \
+	    $(BUILD)/apps/fat32-user.o $(BUILD)/apps/sha256-user.o
+M10_APPS := $(BUILD)/apps/installer $(BUILD)/apps/updater
 
 # --- Linux compat app (M6): static, nostdlib, raw syscalls ---
 $(BUILD)/compat/linux-hello: tests/compat/linux/linux_hello.c \
@@ -207,6 +246,22 @@ $(BUILD)/compat/win-bad.exe: $(BUILD)/compat/win_bad.obj \
 	    /nodefaultlib /out:$@ $(BUILD)/compat/win_bad.obj \
 	    $(BUILD)/compat/nosuch.lib $(BUILD)/compat/kernel32.lib
 
+# Update signing key fixture for tests (hex). This is a published
+# test key: it proves the mechanism, it authenticates nothing in
+# production. Real deployments provision /etc/update.key privately.
+$(BUILD)/update.key: | $(BUILD)
+	printf '00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff\n' > $@
+
+# Update package fixture: kernel payload, package_version 2, signed
+# with the published test key above. Corrupt variant flips a payload
+# byte so digest/HMAC verification must reject it.
+$(BUILD)/update.tupd: $(BUILD)/kernel.elf $(BUILD)/update.key tools/update_pkg.py
+	$(PYTHON) tools/update_pkg.py create --key-file $(BUILD)/update.key \
+	    --version 2 --target /KERNEL.ELF \
+	    --payload $(BUILD)/kernel.elf --out $@ --force
+$(BUILD)/update-corrupt.tupd: $(BUILD)/update.tupd
+	$(PYTHON) -c "d=bytearray(open('$<','rb').read()); d[-1]^=0xFF; open('$@','wb').write(d)"
+
 # Hostile ELF fixture: truncated hello.
 $(BUILD)/compat/bad-elf: $(BUILD)/apps/hello | $(BUILD)
 	head -c 100 $< > $@
@@ -216,6 +271,9 @@ $(BUILD)/mkimage: tools/mkimage.c fs/tushifs.c fs/tushifs.h | $(BUILD)
 	$(HOST_CC) -std=c11 $(WARN) -I fs -I drivers \
 	    tools/mkimage.c fs/tushifs.c -o $@
 $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
+    $(M10_APPS) $(BUILD)/BOOTX64.EFI $(BUILD)/kernel.elf \
+    $(BUILD)/update.key $(BUILD)/update.tupd \
+    $(BUILD)/update-corrupt.tupd \
     $(BUILD)/compat/linux-hello $(BUILD)/compat/win-hello.exe \
     $(BUILD)/compat/win-bad.exe $(BUILD)/compat/kernel32.dll \
     $(BUILD)/compat/bad-elf
@@ -236,7 +294,15 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(BUILD)/apps/text:/bin/text \
     $(BUILD)/apps/calculator:/bin/calculator \
     $(BUILD)/apps/taskmgr:/bin/taskmgr \
-    $(BUILD)/apps/settings:/bin/settings
+    $(BUILD)/apps/settings:/bin/settings \
+    $(BUILD)/apps/netinfo:/bin/netinfo \
+    $(BUILD)/apps/installer:/bin/installer \
+    $(BUILD)/apps/updater:/bin/updater \
+    $(BUILD)/BOOTX64.EFI:/install/BOOTX64.EFI \
+    $(BUILD)/kernel.elf:/install/KERNEL.ELF \
+    $(BUILD)/update.key:/etc/update.key \
+    $(BUILD)/update.tupd:/update/pkg.tupd \
+    $(BUILD)/update-corrupt.tupd:/update/corrupt.tupd
 $(BUILD)/disk-m5.img: $(BUILD)/mkimage $(NATIVE_APPS) \
     $(BUILD)/compat/win-bad.exe $(BUILD)/compat/bad-elf
 	./$(BUILD)/mkimage $@ \
@@ -284,9 +350,59 @@ test-host: | $(BUILD)
 	    tests/host/test_gfx.c sdk/gfx.c \
 	    -o $(BUILD)/host-tests-gfx
 	./$(BUILD)/host-tests-gfx
+	$(HOST_CC) -std=c11 $(WARN) -fsanitize=address,undefined \
+	    -DACPI_HOST_TEST -Ikernel \
+	    tests/host/test_acpi.c kernel/acpi.c \
+	    -o $(BUILD)/host-tests-acpi
+	./$(BUILD)/host-tests-acpi
+	$(HOST_CC) -std=c11 $(WARN) -fsanitize=address,undefined \
+	    $(COMMON_INC) -Ikernel -Idrivers \
+	    tests/host/test_net.c \
+	    -o $(BUILD)/host-tests-net
+	./$(BUILD)/host-tests-net
+	$(HOST_CC) -std=c11 $(WARN) -fsanitize=address,undefined \
+	    $(COMMON_INC) -Ikernel -Idrivers -Ifs \
+	    tests/host/test_fat32.c fs/fat32.c kernel/sha256.c \
+	    -o $(BUILD)/host-tests-fat32
+	./$(BUILD)/host-tests-fat32
+	$(HOST_CC) -std=c11 $(WARN) -fsanitize=address,undefined \
+	    -Idrivers -Ifs \
+	    tests/host/test_gpt.c fs/gpt.c \
+	    -o $(BUILD)/host-tests-gpt
+	./$(BUILD)/host-tests-gpt
+	$(HOST_CC) -std=c11 $(WARN) -fsanitize=address,undefined \
+	    $(COMMON_INC) -Ikernel -Iarch/x86_64 -Imm -Idrivers \
+	    tests/host/test_ahci.c drivers/ahci.c \
+	    -o $(BUILD)/host-tests-ahci
+	./$(BUILD)/host-tests-ahci
+	$(HOST_CC) -std=c11 $(WARN) -fsanitize=address,undefined \
+	    $(COMMON_INC) -Ikernel -Iarch/x86_64 -Imm -Idrivers \
+	    tests/host/test_uhci.c \
+	    -o $(BUILD)/host-tests-uhci
+	./$(BUILD)/host-tests-uhci
+	$(HOST_CC) -std=c11 $(WARN) -fsanitize=address,undefined \
+	    $(COMMON_INC) -Ikernel -Iarch/x86_64 -Imm -Idrivers \
+	    tests/host/test_ac97.c \
+	    -o $(BUILD)/host-tests-ac97
+	./$(BUILD)/host-tests-ac97
 
-test-boot: $(ESP) $(FAULT_ELFS) $(BUILD)/disk.img $(BUILD)/disk-m5.img
+test-boot: $(ESP) $(FAULT_ELFS) $(BUILD)/disk.img $(BUILD)/disk-m5.img $(BUILD)/tushi-gpt.img
 	$(PYTHON) tests/boot_test.py
+
+# --- M10 GPT boot image + local release candidate ---
+$(BUILD)/tushi-gpt.img: $(BUILD)/BOOTX64.EFI $(BUILD)/kernel.elf \
+    scripts/make-gpt.py
+	$(PYTHON) scripts/make-gpt.py $@ --esp-size-mib 64 \
+	    --efi $(BUILD)/BOOTX64.EFI --kernel $(BUILD)/kernel.elf --force
+
+.PHONY: release
+release: $(BUILD)/tushi-gpt.img $(ESP) $(BUILD)/disk.img
+	mkdir -p $(BUILD)/release
+	cp $(BUILD)/tushi-gpt.img $(BUILD)/release/tushi-os-next-0.1.0-rc1-gpt.img
+	cp $(ESP) $(BUILD)/release/tushi-os-next-0.1.0-rc1-esp.img
+	cp $(BUILD)/disk.img $(BUILD)/release/tushi-os-next-0.1.0-rc1-system.img
+	cp docs/RELEASE-NOTES-0.1.0-rc1.md $(BUILD)/release/
+	cd $(BUILD)/release && sha256sum *.img *.md > SHA256SUMS && cat SHA256SUMS
 
 clean:
 	rm -rf $(BUILD)

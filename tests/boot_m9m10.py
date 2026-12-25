@@ -1,0 +1,633 @@
+"""M9/M10 boot scenarios for Tushi OS NEXT (called by boot_test.py).
+
+M9: one QEMU with AHCI disk + UHCI usb-kbd/usb-mouse + AC97 (WAV
+capture) + virtio-net on a socket netdev to a Python network peer
+in this harness (DHCP/ARP/ICMP/DNS/TCP server on raw Ethernet).
+Why not slirp: this host sandbox blocks UDP egress entirely
+(sendto -> EPERM, even loopback), so slirp's DNS proxy and any
+guest UDP to the host return ICMP net-unreachable (pcap-verified).
+The socket peer keeps every protocol real on the wire. The
+kernel self-test must emit every device marker; USB input is
+injected via the monitor after USB-READY; the WAV is analysed for
+non-silence and ~440 Hz content. A second boot of the same AHCI
+image proves raw-pattern persistence.
+
+M10: GPT image boot, installer run from the live system onto a
+blank virtual disk (shell commands over the serial socket), reboot
+from the installed disk alone, corrupt update rejected, good
+update applied to slot B, reboot on slot B, rollback to slot A,
+then slot A corrupted host-side and bootloader recovery to slot B.
+
+Only virtual images under build/ are ever written."""
+import os
+import shutil
+import socket
+import subprocess
+import threading
+import time
+import wave
+
+
+class Qemu:
+    def __init__(self, build, find_ovmf, name, extra_args,
+                 serial_socket=False):
+        code, vars_src = find_ovmf()
+        self.build = build
+        self.name = name
+        vars_copy = os.path.join(build, f"OVMF_VARS.{name}.fd")
+        shutil.copy(vars_src, vars_copy)
+        self.mon_path = os.path.join(build, f"monitor-{name}.sock")
+        self.ser_path = os.path.join(build, f"serial-{name}.sock")
+        self.serial_log = os.path.join(build, f"serial-{name}.log")
+        for p in (self.mon_path, self.ser_path, self.serial_log):
+            if os.path.exists(p):
+                os.unlink(p)
+        cmd = [
+            "qemu-system-x86_64", "-machine", "q35", "-m", "256",
+            "-cpu", "qemu64",
+            "-drive", f"if=pflash,format=raw,readonly=on,file={code}",
+            "-drive", f"if=pflash,format=raw,file={vars_copy}",
+        ] + extra_args + [
+            "-display", "none", "-no-reboot",
+            "-monitor", f"unix:{self.mon_path},server,nowait",
+        ]
+        if serial_socket:
+            cmd += ["-serial", f"unix:{self.ser_path},server,nowait"]
+        else:
+            cmd += ["-serial", f"file:{self.serial_log}"]
+        err = open(self.serial_log + ".qemu-stderr", "wb")
+        self.proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL,
+                                     stderr=err)
+        self.mon = None
+        self.ser = None
+        self.transcript = b""
+        for _ in range(50):
+            try:
+                self.mon = socket.socket(socket.AF_UNIX)
+                self.mon.connect(self.mon_path)
+                break
+            except OSError:
+                time.sleep(0.2)
+        if self.mon:
+            self.mon.settimeout(0.2)
+        if serial_socket:
+            for _ in range(50):
+                try:
+                    self.ser = socket.socket(socket.AF_UNIX)
+                    self.ser.settimeout(0.3)
+                    self.ser.connect(self.ser_path)
+                    break
+                except OSError:
+                    self.ser = None
+                    time.sleep(0.2)
+
+    def mon_cmd(self, c):
+        if not self.mon:
+            return
+        try:
+            self.mon.sendall((c + "\n").encode())
+            time.sleep(0.15)
+            try:
+                while self.mon.recv(65536):
+                    pass
+            except socket.timeout:
+                pass
+        except OSError:
+            pass
+
+    def serial(self):
+        if self.ser:
+            try:
+                while True:
+                    data = self.ser.recv(65536)
+                    if not data:
+                        break
+                    self.transcript += data
+            except (socket.timeout, OSError):
+                pass
+            return self.transcript.decode("utf-8", "replace")
+        try:
+            with open(self.serial_log, "rb") as f:
+                return f.read().decode("utf-8", "replace")
+        except FileNotFoundError:
+            return ""
+
+    def wait(self, marker, timeout=60):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if marker in self.serial():
+                return True
+            if self.proc.poll() is not None:
+                break
+            time.sleep(0.25)
+        return marker in self.serial()
+
+    def shell_commands(self, commands, timeout=120):
+        """Send shell commands one per fresh prompt (after desktop
+        autostart burst), return transcript."""
+        deadline = time.time() + timeout
+        sent = 0
+        prompts_seen = 0
+        while time.time() < deadline and sent < len(commands):
+            text = self.serial()
+            if "TUSHI-NEXT-M7-OK" not in text and \
+                    "TUSHI-NEXT-BOOT-OK" not in text:
+                time.sleep(0.25)
+                continue
+            prompts = text.count("tushi> ")
+            if prompts > prompts_seen:
+                prompts_seen = prompts
+                self.ser.sendall(commands[sent].encode() + b"\n")
+                sent += 1
+                time.sleep(0.4)
+            else:
+                time.sleep(0.25)
+        return self.serial()
+
+    def screendump(self, name):
+        path = os.path.join(self.build, name + ".ppm")
+        if os.path.exists(path):
+            os.unlink(path)
+        self.mon_cmd(f"screendump {path}")
+        time.sleep(0.8)
+        return path if os.path.exists(path) else None
+
+    def close(self):
+        self.mon_cmd("quit")
+        time.sleep(0.5)
+        if self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+
+
+
+# ---- Python network peer (socket netdev, raw Ethernet frames) ----
+# QEMU socket netdev framing: 4-byte big-endian length + frame.
+# Peer is gateway 10.0.2.2 + DNS 10.0.2.3, guest gets 10.0.2.15.
+_PEER_MAC = bytes([0x52, 0x55, 0x0A, 0x00, 0x02, 0x02])
+_GW = bytes([10, 0, 2, 2])
+_DNS = bytes([10, 0, 2, 3])
+_GUEST = bytes([10, 0, 2, 15])
+
+
+def _cksum(data):
+    if len(data) % 2:
+        data += b"\x00"
+    total = 0
+    for i in range(0, len(data), 2):
+        total += (data[i] << 8) + data[i + 1]
+    while total >> 16:
+        total = (total & 0xFFFF) + (total >> 16)
+    return (~total) & 0xFFFF
+
+
+def _eth(dst, ethertype, payload):
+    return dst + _PEER_MAC + ethertype.to_bytes(2, "big") + payload
+
+
+def _ipv4(src, dst, proto, payload, ident=1):
+    hdr = bytearray(20)
+    hdr[0] = 0x45
+    hdr[2:4] = (20 + len(payload)).to_bytes(2, "big")
+    hdr[4:6] = ident.to_bytes(2, "big")
+    hdr[8] = 64
+    hdr[9] = proto
+    hdr[12:16] = src
+    hdr[16:20] = dst
+    hdr[10:12] = _cksum(bytes(hdr)).to_bytes(2, "big")
+    return bytes(hdr) + payload
+
+
+def _udp(src_ip, dst_ip, sport, dport, payload):
+    seg = bytearray(8 + len(payload))
+    seg[0:2] = sport.to_bytes(2, "big")
+    seg[2:4] = dport.to_bytes(2, "big")
+    seg[4:6] = len(seg).to_bytes(2, "big")
+    seg[8:] = payload
+    pseudo = src_ip + dst_ip + bytes([0, 17]) + len(seg).to_bytes(2, "big")
+    seg[6:8] = _cksum(pseudo + bytes(seg)).to_bytes(2, "big")
+    return bytes(seg)
+
+
+class NetPeer(threading.Thread):
+    """DHCP + ARP + ICMP echo + DNS + one TCP echo service."""
+
+    def __init__(self, port):
+        super().__init__(daemon=True)
+        self.port = port
+        self.ready = threading.Event()
+        self.conn = None
+        self.tcp_seq = 1000
+        self.tcp_state = "closed"
+        self.guest_mac = None
+        self.ip_ident = 1
+
+    def send_frame(self, frame):
+        if self.conn:
+            self.conn.sendall(len(frame).to_bytes(4, "big") + frame)
+
+    def send_ip(self, src, dst, proto, payload):
+        self.ip_ident += 1
+        frame = _eth(self.guest_mac or b"\xff" * 6, 0x0800,
+                     _ipv4(src, dst, proto, payload, self.ip_ident))
+        self.send_frame(frame)
+
+    def run(self):
+        srv = socket.socket()
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(("127.0.0.1", self.port))
+        srv.listen(1)
+        srv.settimeout(180)
+        self.ready.set()
+        try:
+            self.conn, _ = srv.accept()
+        except OSError:
+            return
+        self.conn.settimeout(180)
+        buf = b""
+        try:
+            while True:
+                chunk = self.conn.recv(65536)
+                if not chunk:
+                    break
+                buf += chunk
+                while len(buf) >= 4:
+                    ln = int.from_bytes(buf[:4], "big")
+                    if len(buf) < 4 + ln:
+                        break
+                    frame, buf = buf[4:4 + ln], buf[4 + ln:]
+                    self.handle(frame)
+        except OSError:
+            pass
+        srv.close()
+
+    def handle(self, frame):
+        if len(frame) < 14:
+            return
+        self.guest_mac = frame[6:12]
+        ethertype = int.from_bytes(frame[12:14], "big")
+        payload = frame[14:]
+        if ethertype == 0x0806 and len(payload) >= 28:
+            self.handle_arp(payload)
+        elif ethertype == 0x0800 and len(payload) >= 20:
+            ihl = (payload[0] & 0x0F) * 4
+            proto = payload[9]
+            src, dst = payload[12:16], payload[16:20]
+            body = payload[ihl:]
+            if proto == 17:
+                self.handle_udp(src, dst, body)
+            elif proto == 1:
+                self.handle_icmp(src, dst, body)
+            elif proto == 6:
+                self.handle_tcp(src, dst, body)
+
+    def handle_arp(self, p):
+        if int.from_bytes(p[6:8], "big") != 1:
+            return
+        sender_mac, sender_ip = p[8:14], p[14:18]
+        target_ip = p[24:28]
+        if target_ip not in (_GW, _DNS):
+            return
+        reply = (b"\x00\x01\x08\x00\x06\x04\x00\x02" + _PEER_MAC
+                 + target_ip + sender_mac + sender_ip)
+        self.send_frame(_eth(sender_mac, 0x0806, reply))
+
+    def handle_udp(self, src, dst, seg):
+        if len(seg) < 8:
+            return
+        sport = int.from_bytes(seg[0:2], "big")
+        dport = int.from_bytes(seg[2:4], "big")
+        data = seg[8:]
+        if dport == 67:
+            self.handle_dhcp(data)
+        elif dport == 53 and dst == _DNS:
+            self.handle_dns(src, sport, data)
+
+    def handle_dhcp(self, data):
+        if len(data) < 240 or data[236:240] != b"\x63\x82\x53\x63":
+            return
+        msg_type = None
+        i = 240
+        while i < len(data) and data[i] != 255:
+            if data[i] == 0:
+                i += 1
+                continue
+            ln = data[i + 1]
+            if data[i] == 53 and ln >= 1:
+                msg_type = data[i + 2]
+            i += 2 + ln
+        if msg_type not in (1, 3):
+            return
+        reply_type = 2 if msg_type == 1 else 5
+        bootp = bytearray(240)
+        bootp[0] = 2
+        bootp[1] = 1
+        bootp[2] = 6
+        bootp[4:8] = data[4:8]          # xid
+        bootp[16:20] = _GUEST            # yiaddr
+        bootp[20:24] = _GW               # siaddr
+        bootp[28:34] = data[28:34]       # chaddr
+        bootp[236:240] = b"\x63\x82\x53\x63"
+        opts = (bytes([53, 1, reply_type])
+                + bytes([54, 4]) + _GW
+                + bytes([51, 4]) + (86400).to_bytes(4, "big")
+                + bytes([1, 4, 255, 255, 255, 0])
+                + bytes([3, 4]) + _GW
+                + bytes([6, 4]) + _DNS
+                + bytes([255]))
+        payload = bytes(bootp) + opts
+        seg = _udp(_GW, b"\xff\xff\xff\xff", 67, 68, payload)
+        self.send_ip(_GW, b"\xff\xff\xff\xff", 17, seg)
+
+    def handle_dns(self, src, sport, data):
+        if len(data) < 12:
+            return
+        i = 12
+        while i < len(data) and data[i] != 0:
+            i += data[i] + 1
+        question = data[12:i + 5]
+        if len(question) < 5:
+            return
+        header = (data[0:2] + b"\x81\x80" + b"\x00\x01\x00\x01"
+                  + b"\x00\x00\x00\x00")
+        answer = (b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c"
+                  b"\x00\x04" + bytes([93, 184, 216, 34]))
+        seg = _udp(_DNS, src, 53, sport, header + question + answer)
+        self.send_ip(_DNS, src, 17, seg)
+
+    def handle_icmp(self, src, dst, body):
+        if len(body) < 8 or body[0] != 8:
+            return
+        reply = bytearray(body)
+        reply[0] = 0
+        reply[2:4] = b"\x00\x00"
+        reply[2:4] = _cksum(bytes(reply)).to_bytes(2, "big")
+        self.send_ip(dst, src, 1, bytes(reply))
+
+    def _tcp_seg(self, sport, dport, seq, ack, flags, payload=b""):
+        seg = bytearray(20 + len(payload))
+        seg[0:2] = sport.to_bytes(2, "big")
+        seg[2:4] = dport.to_bytes(2, "big")
+        seg[4:8] = (seq & 0xFFFFFFFF).to_bytes(4, "big")
+        seg[8:12] = (ack & 0xFFFFFFFF).to_bytes(4, "big")
+        seg[12] = 5 << 4
+        seg[13] = flags
+        seg[14:16] = (65535).to_bytes(2, "big")
+        seg[20:] = payload
+        pseudo = _GW + _GUEST + bytes([0, 6]) + len(seg).to_bytes(2, "big")
+        seg[16:18] = _cksum(pseudo + bytes(seg)).to_bytes(2, "big")
+        return bytes(seg)
+
+    def handle_tcp(self, src, dst, seg):
+        if len(seg) < 20 or dst != _GW:
+            return
+        sport = int.from_bytes(seg[0:2], "big")
+        dport = int.from_bytes(seg[2:4], "big")
+        if dport != 18080:
+            return
+        seq = int.from_bytes(seg[4:8], "big")
+        flags = seg[13]
+        doff = (seg[12] >> 4) * 4
+        data = seg[doff:]
+        SYN, ACK, PSH, FIN, RST = 0x02, 0x10, 0x08, 0x01, 0x04
+        if flags & SYN and not flags & ACK:
+            self.tcp_seq = 1000
+            self.tcp_state = "synack"
+            out = self._tcp_seg(18080, sport, self.tcp_seq, seq + 1,
+                                SYN | ACK)
+            self.tcp_seq += 1
+            self.send_ip(_GW, src, 6, out)
+        elif data:
+            ack = seq + len(data)
+            out = self._tcp_seg(18080, sport, self.tcp_seq, ack, ACK)
+            self.send_ip(_GW, src, 6, out)
+            if b"TUSHI-TCP-PING" in data:
+                pong = b"TUSHI-TCP-PONG"
+                out = self._tcp_seg(18080, sport, self.tcp_seq, ack,
+                                    PSH | ACK, pong)
+                self.tcp_seq += len(pong)
+                self.send_ip(_GW, src, 6, out)
+        if flags & FIN:
+            ack = seq + len(data) + 1
+            out = self._tcp_seg(18080, sport, self.tcp_seq, ack,
+                                FIN | ACK)
+            self.tcp_seq += 1
+            self.send_ip(_GW, src, 6, out)
+            self.tcp_state = "closed"
+
+
+def analyse_wav(path):
+    """Return (rms, approx_freq) of the loudest channel segment."""
+    with wave.open(path, "rb") as w:
+        frames = w.getnframes()
+        chans = w.getnchannels()
+        width = w.getsampwidth()
+        rate = w.getframerate()
+        raw = w.readframes(frames)
+    if width != 2 or frames == 0:
+        return 0, 0
+    import struct
+    samples = struct.unpack("<%dh" % (len(raw) // 2), raw)
+    mono = samples[::chans]
+    # Find the loudest 0.2 s window.
+    win = max(1, rate // 5)
+    best_rms, best = 0, mono[:win]
+    for start in range(0, max(1, len(mono) - win), win // 2):
+        seg = mono[start:start + win]
+        rms = (sum(s * s for s in seg) / len(seg)) ** 0.5
+        if rms > best_rms:
+            best_rms, best = rms, seg
+    crossings = sum(1 for a, b in zip(best, best[1:])
+                    if (a < 0) != (b < 0))
+    freq = crossings * rate / (2 * len(best)) if best else 0
+    return best_rms, freq
+
+
+def m9_boot(check, build, find_ovmf, esp, disk, ahci_img, wav_path,
+            name, expect_persist):
+    peer = NetPeer(12345)
+    peer.start()
+    peer.ready.wait(5)
+    args = [
+        "-drive", f"format=raw,file={esp}",
+        "-drive", f"if=none,format=raw,file={disk},id=vd0",
+        "-device", "virtio-blk-pci,drive=vd0",
+        "-drive", f"if=none,format=raw,file={ahci_img},id=hd0",
+        "-device", "ahci,id=ahci0",
+        "-device", "ide-hd,drive=hd0,bus=ahci0.0",
+        "-device", "piix3-usb-uhci,id=uhci0",
+        "-device", "usb-kbd,bus=uhci0.0",
+        "-device", "usb-mouse,bus=uhci0.0",
+        "-audiodev", f"wav,id=snd0,path={wav_path}",
+        "-device", "AC97,audiodev=snd0",
+        "-netdev", "socket,id=net0,connect=127.0.0.1:12345",
+        "-device", "virtio-net-pci,netdev=net0,disable-modern=on",
+    ]
+    q = Qemu(build, find_ovmf, name, args)
+    try:
+        usb_ready = q.wait("USB-READY", 60)
+        check(f"{name}: usb hid enumerated", usb_ready,
+              q.serial()[-500:])
+        if usb_ready:
+            for _ in range(3):
+                q.mon_cmd("sendkey a")
+                time.sleep(0.3)
+                q.mon_cmd("mouse_move 10 5")
+                time.sleep(0.3)
+        ok = q.wait("TUSHI-NEXT-M9-OK", 90)
+        serial = q.serial()
+        check(f"{name}: M9-OK all devices", ok, serial[-800:])
+        for marker in ["ACPI-OK", "AHCI-OK", "AHCI-TUSHIFS-OK",
+                       "USB-HID-OK", "AUDIO-OK", "DHCP-OK", "PING-OK",
+                       "DNS-OK", "TCP-OK", "NET-OK",
+                       "TUSHI-NEXT-BOOT-OK"]:
+            check(f"{name}: marker {marker}", marker in serial)
+        check(f"{name}: NET_IP value", "NET_IP=167772687" in serial)
+        check(f"{name}: DNS_IP value", "DNS_IP=1572395042" in serial)
+        if expect_persist:
+            check(f"{name}: ahci pattern persisted",
+                  "AHCI-PERSIST-OK" in serial)
+        check(f"{name}: no panic", "TUSHI-NEXT-PANIC" not in serial)
+        shot = q.screendump(name)
+        check(f"{name}: screendump", shot is not None)
+        return serial
+    finally:
+        q.close()
+        peer.join(timeout=2)
+
+
+def run_m9_m10(check, build, find_ovmf, read_ppm, esp, disk):
+    # ---------- M9 ----------
+    ahci_img = os.path.join(build, "ahci-disk.img")
+    with open(ahci_img, "wb") as f:
+        f.truncate(64 * 1024 * 1024)
+    wav_path = os.path.join(build, "m9-audio.wav")
+    if os.path.exists(wav_path):
+        os.unlink(wav_path)
+    m9_boot(check, build, find_ovmf, esp, disk, ahci_img, wav_path,
+            "m9", expect_persist=False)
+    if os.path.exists(wav_path) and os.path.getsize(wav_path) > 1000:
+        rms, freq = analyse_wav(wav_path)
+        check("m9: audio wav non-silent ~440Hz",
+              rms > 500 and 380 < freq < 520,
+              f"rms={rms:.0f} freq={freq:.0f}")
+    else:
+        check("m9: audio wav exists", False, wav_path)
+    m9_boot(check, build, find_ovmf, esp, disk, ahci_img, wav_path,
+            "m9b", expect_persist=True)
+
+    # ---------- M10: GPT image boot ----------
+    gpt_img = os.path.join(build, "tushi-gpt.img")
+    if os.path.exists(gpt_img):
+        q = Qemu(build, find_ovmf, "m10gpt", [
+            "-drive", f"format=raw,file={gpt_img}",
+            "-drive", f"if=none,format=raw,file={disk},id=vd0",
+            "-device", "virtio-blk-pci,drive=vd0",
+        ])
+        try:
+            ok = q.wait("TUSHI-NEXT-BOOT-OK", 60)
+            serial = q.serial()
+            check("m10: GPT ESP image boots slot A",
+                  ok and "[boot] kernel slot A loaded" in serial,
+                  serial[-500:])
+        finally:
+            q.close()
+    else:
+        check("m10: GPT image exists (make build/tushi-gpt.img)",
+              False, gpt_img)
+
+    # ---------- M10: installer ----------
+    target = os.path.join(build, "installed-disk.img")
+    with open(target, "wb") as f:
+        f.truncate(128 * 1024 * 1024)
+    q = Qemu(build, find_ovmf, "m10install", [
+        "-drive", f"format=raw,file={esp}",
+        "-drive", f"if=none,format=raw,file={disk},id=vd0",
+        "-device", "virtio-blk-pci,drive=vd0",
+        "-drive", f"if=none,format=raw,file={target},id=vd1",
+        "-device", "virtio-blk-pci,drive=vd1",
+    ], serial_socket=True)
+    try:
+        q.shell_commands(["run /bin/installer 1 --yes tushi --with-test-update-fixtures"], 120)
+        ok = q.wait("INSTALL-OK", 60)
+        check("m10: installer completes", ok, q.serial()[-800:])
+    finally:
+        q.close()
+
+    def installed_boot(name, commands=None, wait_marker=None,
+                       screendump=False):
+        q = Qemu(build, find_ovmf, name, [
+            "-drive", f"if=none,format=raw,file={target},id=vd0",
+            "-device", "virtio-blk-pci,drive=vd0",
+        ], serial_socket=commands is not None)
+        try:
+            if commands:
+                q.shell_commands(commands, 150)
+            if wait_marker:
+                q.wait(wait_marker, 60)
+            else:
+                q.wait("TUSHI-NEXT-BOOT-OK", 60)
+                time.sleep(2)
+            shot = q.screendump(name) if screendump else None
+            return q.serial(), shot
+        finally:
+            q.close()
+
+    serial, shot = installed_boot("m10boot", screendump=True)
+    check("m10: installed disk boots alone to desktop",
+          "TUSHI-NEXT-BOOT-OK" in serial and
+          "INSTALLED-USER-OK" in serial and
+          "[boot] kernel slot A loaded" in serial,
+          serial[-800:])
+    check("m10: installed screendump", shot is not None)
+    if shot:
+        w, h, px = read_ppm(shot)
+        nonblack = sum(1 for i in range(0, len(px), 300)
+                       if px[i] + px[i + 1] + px[i + 2] > 60)
+        check("m10: installed desktop non-blank",
+              nonblack > (len(px) // 300) * 0.5)
+
+    # Corrupt update rejected, good update applied.
+    serial, _ = installed_boot("m10update", commands=[
+        "run /bin/updater apply /update/corrupt.tupd",
+        "run /bin/updater apply /update/pkg.tupd",
+        "run /bin/updater status",
+    ], wait_marker="UPDATER-STATUS-OK")
+    check("m10: corrupt update rejected",
+          "UPDATE-REJECTED" in serial, serial[-800:])
+    check("m10: good update applied slot B",
+          "UPDATE-OK version=2 slot=b" in serial, serial[-800:])
+
+    serial, _ = installed_boot("m10slotb")
+    check("m10: reboot on updated slot B",
+          "[boot] kernel slot B loaded" in serial and
+          "INSTALLED-USER-OK" in serial, serial[-500:])
+
+    serial, _ = installed_boot("m10rollback", commands=[
+        "run /bin/updater rollback",
+    ], wait_marker="ROLLBACK-OK")
+    check("m10: rollback to slot A", "ROLLBACK-OK" in serial,
+          serial[-500:])
+
+    serial, _ = installed_boot("m10slota")
+    check("m10: reboot back on slot A",
+          "[boot] kernel slot A loaded" in serial, serial[-500:])
+
+    # Recovery: corrupt slot A on the ESP host-side (ESP at LBA 2048,
+    # mtools offset syntax), cfg still says slot=a, bootloader must
+    # fall back to slot B with RECOVERY-OK.
+    garbage = os.path.join(build, "garbage-kernel.elf")
+    with open(garbage, "wb") as f:
+        f.write(b"NOT-A-KERNEL" * 100)
+    offset = 2048 * 512
+    subprocess.run(["mcopy", "-o", "-i", f"{target}@@{offset}",
+                    garbage, "::/KERNEL.ELF"],
+                   check=True, capture_output=True)
+    serial, _ = installed_boot("m10recovery")
+    check("m10: bootloader recovery to slot B",
+          "RECOVERY-OK" in serial and
+          "[boot] kernel slot B loaded" in serial and
+          "TUSHI-NEXT-BOOT-OK" in serial, serial[-800:])

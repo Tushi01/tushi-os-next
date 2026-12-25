@@ -316,6 +316,15 @@ char *strncpy(char *dst, const char *src, size_t n)
     return dst;
 }
 
+char *strcat(char *dst, const char *src)
+{
+    char *d = dst;
+    while (*d)
+        d++;
+    while ((*d++ = *src++))
+        ;
+    return dst;
+}
 int strcmp(const char *a, const char *b)
 {
     while (*a && *a == *b) {
@@ -553,3 +562,20 @@ int64_t ipc_recv_timeout(tushi_ipc_msg_t *msg, uint64_t timeout_ticks)
 int64_t wait_nohang(int64_t pid, int32_t *status)
 { return tushi_syscall2(TUSHI_SYS_WAIT_NOHANG, (uint64_t)pid,
                         (uint64_t)(uintptr_t)status); }
+
+/* ---- network / raw disk (M9/M10) ---- */
+int64_t net_info(tushi_net_info_t *out)
+{ return tushi_syscall1(TUSHI_SYS_NET_INFO, (uint64_t)(uintptr_t)out); }
+int64_t net_ping(uint32_t ipv4_host_order)
+{ return tushi_syscall1(TUSHI_SYS_NET_PING, ipv4_host_order); }
+int64_t disk_info(uint64_t index, tushi_disk_info_t *out)
+{ return tushi_syscall2(TUSHI_SYS_DISK_INFO, index,
+                        (uint64_t)(uintptr_t)out); }
+int64_t disk_read(uint64_t index, uint64_t lba, void *buf,
+                  uint64_t sectors)
+{ return tushi_syscall4(TUSHI_SYS_DISK_READ, index, lba,
+                        (uint64_t)(uintptr_t)buf, sectors); }
+int64_t disk_write(uint64_t index, uint64_t lba, const void *buf,
+                   uint64_t sectors)
+{ return tushi_syscall4(TUSHI_SYS_DISK_WRITE, index, lba,
+                        (uint64_t)(uintptr_t)buf, sectors); }

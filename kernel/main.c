@@ -77,6 +77,7 @@ int g_fb_ok;
 uint64_t g_fb_phys;
 uint64_t g_fb_size;
 uint64_t g_ram_mib_pub;
+uint64_t g_acpi_rsdp;
 
 static tushi_boot_info g_boot;
 static uint8_t g_memmap_copy[128 * 1024];
@@ -384,6 +385,7 @@ void kernel_main(const tushi_boot_info *info)
                                      info->memmap_desc_size);
     g_ram_mib = st.conventional_bytes / (1024 * 1024);
     g_ram_mib_pub = g_ram_mib;
+    g_acpi_rsdp = info->acpi_rsdp;
     marker_u64("MEM_REGIONS=", st.regions);
     marker_u64("RAM_MIB=", g_ram_mib);
     serial_puts(info->acpi_rsdp ? "RSDP=present\n" : "RSDP=absent\n");
@@ -513,6 +515,38 @@ int kernel_unmap(uint64_t va, uint64_t *old_pa)
     int rc = vmm_unmap(&g_vmm, va, old_pa);
     spin_unlock_irqrestore(&g_vmm_lock, f);
     return rc;
+}
+void *kernel_mmio_map(uint64_t pa, uint64_t size)
+{
+    static uint64_t next_va = MMIO_VBASE;
+    if (size == 0 || pa + size < pa)
+        return NULL;
+    uint64_t base = align_down(pa, PAGE);
+    uint64_t end = align_up(pa + size, PAGE);
+    uint64_t len = end - base;
+    /* Bump allocation under the VMM lock via kernel_map per page;
+     * reserve the VA range first with cli to keep it atomic vs IRQ
+     * context callers (drivers init from task context today). */
+    uint64_t va;
+    uint64_t flags = hal_read_rflags();
+    hal_cli();
+    va = next_va;
+    if (va + len > MMIO_VBASE + MMIO_VSIZE) {
+        if (flags & (1ULL << 9))
+            hal_sti();
+        return NULL;
+    }
+    next_va = va + len;
+    if (flags & (1ULL << 9))
+        hal_sti();
+    for (uint64_t off = 0; off < len; off += PAGE) {
+        int rc = kernel_map(va + off, base + off,
+                            VMM_PRESENT | VMM_WRITE | VMM_NX |
+                            VMM_CD | VMM_WT);
+        if (rc != 0)
+            return NULL; /* VA range leaked, never reused: safe */
+    }
+    return (void *)(uintptr_t)(va + (pa - base));
 }
 size_t kstrlen(const char *s)
 {
@@ -707,7 +741,8 @@ static void draw_screen(int level)
     int32_t tw = fb_text_width(title, scale);
     fb_draw_text(&g_fb, (w - tw) / 2, py + 40, title, 0xffffff, scale);
 
-    const char *sub = level >= 6 ? "LINUX + WINDOWS APPS - MILESTONE 6"
+    const char *sub = level >= 9 ? "HARDWARE + NETWORK - MILESTONE 9"
+                      : level >= 6 ? "LINUX + WINDOWS APPS - MILESTONE 6"
                       : level >= 5 ? "USERSPACE + SHELL - MILESTONE 5"
                       : vfs_mounted() ? "STORAGE + TUSHIFS - MILESTONE 4"
                                       : "MULTITASKING - MILESTONE 3";
@@ -795,12 +830,35 @@ void kernel_main_high(void)
         extern void m4_selftest(void);
         extern int m5_selftest(void);
         extern int m6_selftest(int);
+        extern int m9_selftest(int);
         m3_selftest();
         m4_selftest();
         if (vfs_mounted())
             level = 4;
         level = m5_selftest();
         level = m6_selftest(level);
+        level = m9_selftest(level);
+        serial_puts("VERSION=" TUSHI_VERSION "\n");
+        {
+            /* Installed-system marker (M10): installer writes
+             * /etc/user.conf; live disks do not have it. */
+            static char uconf[256];
+            int64_t n = vfs_mounted()
+                ? vfs_read_file_kernel("/etc/user.conf", uconf,
+                                       sizeof(uconf) - 1)
+                : -1;
+            if (n > 5) {
+                uconf[n] = 0;
+                int has_user = 0;
+                for (int64_t i = 0; i + 5 < n; i++)
+                    if (uconf[i] == 'u' && uconf[i + 1] == 's' &&
+                        uconf[i + 2] == 'e' && uconf[i + 3] == 'r' &&
+                        uconf[i + 4] == '=')
+                        has_user = 1;
+                if (has_user)
+                    serial_puts("INSTALLED-USER-OK\n");
+            }
+        }
     }
 
     draw_screen(level);
@@ -847,6 +905,14 @@ void kernel_main_high(void)
                 }
             }
             task_sleep(10);
+            /* Poll USB HID + network RX in task context so USB
+             * input and net state stay live after boot (M9). */
+            {
+                extern int uhci_poll(void);
+                extern void net_poll(void);
+                (void)uhci_poll();
+                net_poll();
+            }
             int code = 0;
             if (desktop_pid > 0 &&
                 task_wait_nohang(desktop_pid, &code) == 1) {

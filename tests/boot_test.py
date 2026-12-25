@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""QEMU boot tests for Tushi OS NEXT (Milestones 1-8).
+"""QEMU boot tests for Tushi OS NEXT (Milestones 1-10).
 
 1. Positive boot: ESP with BOOTX64.EFI + kernel.elf must emit the exact
    serial markers and draw a non-blank identity screen (screendump PPM
@@ -800,6 +800,10 @@ def main():
           and serial.count("tushi> ") >= 2
           and "TUSHI-NEXT-PANIC" not in serial,
           serial.strip()[-400:])
+
+    # M9+M10: hardware/networking devices, GPT, installer, update.
+    from boot_m9m10 import run_m9_m10
+    run_m9_m10(check, BUILD, find_ovmf, read_ppm, esp, disk)
 
     # M7+M8: desktop interaction via injected PS/2 input.
     run_gui_scenario(esp)
