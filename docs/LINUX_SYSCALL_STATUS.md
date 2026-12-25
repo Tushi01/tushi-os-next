@@ -55,7 +55,7 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 | 61 | wait4 | IMPLEMENTATA+TESTATA | WNOHANG; rusage azzerata; pid<=0 ENOSYS; pid ostile ECHILD; EFAULT su status non perde il figlio (claim) | ECHILD EINVAL EFAULT | linux-posix/linux-m12 |
 | 62 | kill | IMPLEMENTATA+TESTATA | perm uid; pid<=0 ENOSYS (niente pgrp) | ESRCH EPERM EINVAL | linux-posix |
 | 63 | uname | IMPLEMENTATA+TESTATA | TushiOS x86_64 | EFAULT | linux-hello |
-| 72 | fcntl | IMPLEMENTATA+TESTATA | DUPFD(_CLOEXEC) GETFD SETFD GETFL SETFL(nonblock); resto ENOSYS | EBADF ENOSYS | linux-posix |
+| 72 | fcntl | IMPLEMENTATA+TESTATA | DUPFD(_CLOEXEC) GETFD SETFD GETFL SETFL(nonblock); GETLK/SETLK/SETLKW lock POSIX byte-range veri (owner tgid, chiave inode, conflitto EAGAIN, SETLKW poll+EINTR; semplificazioni dichiarate in syscall.c: reap lazy a owner morto, niente split range, niente deadlock detection); resto ENOSYS | EBADF EINVAL EAGAIN ENOLCK EINTR ENOSYS | linux-posix, sqlite-test (BUSY da contender forkato) |
 | 74 | fsync | IMPLEMENTATA+TESTATA | flush device; pipe EINVAL, console 0 | EBADF EINVAL | linux-m12 |
 | 75 | fdatasync | IMPLEMENTATA+TESTATA | stesso flush (niente metadata separati) | EBADF EINVAL | linux-m12 |
 | 76 | truncate | IMPLEMENTATA+TESTATA | permesso write verificato | ENOENT EISDIR EACCES | linux-m12 |
