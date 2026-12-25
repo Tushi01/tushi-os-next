@@ -12,14 +12,26 @@
  * own page tables. Per-segment W^X is applied by the kernel (M2).
  * No Secure Boot verification yet.
  *
- * A/B slots (M10): \kernel.elf (slot A) and \kernelb.elf (slot B),
- * selected by \tushi.cfg ("slot=a" / "slot=b", default A). If the
- * selected slot is missing/invalid the other slot is tried and
- * RECOVERY-OK is emitted on COM1. If both fail, the bootloader
- * prints the error and stalls controlled (no jump into the void). */
+ * A/B slots (M10) + trial boot (M11, ADR-011): \tushi.cfg holds
+ * the COMMITTED slot ("slot=a" / "slot=b", default A). An update
+ * writes the other slot plus \trial.cfg ("trial=b", "tries=N",
+ * "version=V"); the trial slot boots with the attempt counter
+ * incremented and persisted BEFORE the jump. The kernel confirms
+ * only after the desktop is up (updater confirm: committed slot
+ * flips, trial cleared, version committed). After 3 unconfirmed
+ * attempts the bootloader clears the trial and rolls back to the
+ * committed slot (TRIAL-ROLLBACK). Every slot kernel must carry a
+ * detached Ed25519 signature (\kernel.sig / \kernelb.sig, domain
+ * "TUSHI-KERNEL-V1") verified against the embedded public key
+ * (published TEST key until provisioning, crypto/update_key.h);
+ * a missing/invalid signature rejects the slot. If the selected
+ * slot is missing/invalid the other slot is tried (RECOVERY-OK).
+ * If both fail, controlled stall, never a jump into the void. */
 #include "uefi.h"
 #include "elf.h"
 #include "tushi/boot_info.h"
+#include "ed25519.h"
+#include "update_key.h"
 
 /* Compiler runtime helpers (freestanding). */
 void *memset(void *dst, int c, size_t n)
@@ -115,6 +127,78 @@ static uint64_t align_up(uint64_t v, uint64_t a)
     return (v + a - 1) & ~(a - 1);
 }
 
+/* Read a small ESP text file; returns byte count or -1. */
+static int read_small(efi_file *root, const efi_char16 *path,
+                      char *buf, uint64_t cap)
+{
+    efi_file *f = NULL;
+    if (EFI_ERROR(root->open(root, &f, path, EFI_FILE_MODE_READ, 0)))
+        return -1;
+    uint64_t n = cap - 1;
+    int ok = !EFI_ERROR(f->read(f, &n, buf));
+    f->close(f);
+    if (!ok)
+        return -1;
+    buf[n] = 0;
+    return (int)n;
+}
+
+/* Overwrite a small ESP text file (create if needed). The content
+ * is shorter than any previous trial.cfg we accept, but a stale
+ * tail would break the strict parser, so delete first. */
+static int write_small(efi_file *root, const efi_char16 *path,
+                       const char *text, uint64_t len)
+{
+    efi_file *f = NULL;
+    if (!EFI_ERROR(root->open(root, &f, path,
+                              EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE,
+                              0))) {
+        if (!EFI_ERROR(f->delete_(f)))
+            f = NULL; /* delete closes the handle */
+        else {
+            f->close(f);
+            f = NULL;
+        }
+    }
+    if (EFI_ERROR(root->open(root, &f, path,
+                             EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE |
+                                 EFI_FILE_MODE_CREATE, 0)))
+        return -1;
+    uint64_t n = len;
+    int ok = !EFI_ERROR(f->write(f, &n, text)) && n == len;
+    if (ok)
+        f->flush(f);
+    f->close(f);
+    return ok ? 0 : -1;
+}
+
+static int parse_uint(const char *s, int len, int *pos, uint32_t *out)
+{
+    uint32_t v = 0;
+    int digits = 0;
+    while (*pos < len && s[*pos] >= '0' && s[*pos] <= '9') {
+        v = v * 10 + (uint32_t)(s[*pos] - '0');
+        if (v > 1000000u)
+            return -1;
+        (*pos)++;
+        digits++;
+    }
+    if (!digits)
+        return -1;
+    *out = v;
+    return 0;
+}
+
+static int expect_lit(const char *s, int len, int *pos, const char *lit)
+{
+    for (int i = 0; lit[i]; i++) {
+        if (*pos >= len || s[*pos] != lit[i])
+            return -1;
+        (*pos)++;
+    }
+    return 0;
+}
+
 efi_status efi_main(efi_handle image, efi_system_table *st)
 {
     g_st = st;
@@ -185,29 +269,96 @@ efi_status efi_main(efi_handle image, efi_system_table *st)
         }
     }
 
-    /* Slot selection from \tushi.cfg (default A). */
-    int want_b = 0;
+    /* Committed slot from \tushi.cfg (default A, strict parse). */
+    int committed_b = 0;
     {
-        efi_file *cfg = NULL;
-        if (!EFI_ERROR(root->open(root, &cfg, L"\\tushi.cfg",
-                                  EFI_FILE_MODE_READ, 0))) {
-            char buf[64];
-            uint64_t n = sizeof(buf) - 1;
-            if (!EFI_ERROR(cfg->read(cfg, &n, buf))) {
-                /* Strict parse (review M9/M10): exact "slot=a" or
-                 * "slot=b" with optional trailing newline; anything
-                 * else is ignored and slot A is used. */
-                buf[n] = 0;
-                if (n >= 6 && buf[0] == 's' && buf[1] == 'l' &&
-                    buf[2] == 'o' && buf[3] == 't' && buf[4] == '=' &&
-                    (buf[5] == 'a' || buf[5] == 'b') &&
-                    (n == 6 || (n == 7 && buf[6] == '\n') ||
-                     (n == 8 && buf[6] == '\r' && buf[7] == '\n')))
-                    want_b = buf[5] == 'b';
-                else if (n > 0)
-                    serial_puts("[boot] tushi.cfg not exact slot=a|b, using A\n");
+        char buf[64];
+        int n = read_small(root, L"\\tushi.cfg", buf, sizeof(buf));
+        if (n >= 6 && buf[0] == 's' && buf[1] == 'l' && buf[2] == 'o' &&
+            buf[3] == 't' && buf[4] == '=' &&
+            (buf[5] == 'a' || buf[5] == 'b') &&
+            (n == 6 || (n == 7 && buf[6] == '\n') ||
+             (n == 8 && buf[6] == '\r' && buf[7] == '\n')))
+            committed_b = buf[5] == 'b';
+        else if (n > 0)
+            serial_puts("[boot] tushi.cfg not exact slot=a|b, using A\n");
+    }
+
+    /* Trial slot from \trial.cfg (M11): "trial=b\ntries=N\n
+     * version=V\n". The attempt counter is incremented and
+     * persisted BEFORE loading/jumping, so a kernel that panics
+     * or hangs still consumes an attempt. After 3 unconfirmed
+     * attempts: clear trial, roll back to the committed slot. */
+    int want_b = committed_b;
+    int trial_active = 0;
+    uint32_t trial_tries = 0;
+    {
+        char buf[96];
+        int n = read_small(root, L"\\trial.cfg", buf, sizeof(buf));
+        int trial_b = -1;
+        uint32_t tries = 0, version = 0;
+        if (n > 0) {
+            int pos = 0;
+            if (expect_lit(buf, n, &pos, "trial=") == 0 && pos < n &&
+                (buf[pos] == 'a' || buf[pos] == 'b')) {
+                trial_b = buf[pos] == 'b';
+                pos++;
+                if (expect_lit(buf, n, &pos, "\ntries=") != 0 ||
+                    parse_uint(buf, n, &pos, &tries) != 0 ||
+                    expect_lit(buf, n, &pos, "\nversion=") != 0 ||
+                    parse_uint(buf, n, &pos, &version) != 0 ||
+                    pos != n - 1 || buf[pos] != '\n')
+                    trial_b = -1;
             }
-            cfg->close(cfg);
+        }
+        if (trial_b >= 0 && trial_b != committed_b) {
+            if (tries >= 3) {
+                serial_puts("TRIAL-ROLLBACK tries=3 slot=");
+                serial_puts(committed_b ? "b\n" : "a\n");
+                if (write_small(root, L"\\trial.cfg", "trial=none\n",
+                                11) != 0)
+                    serial_puts("[boot] WARNING trial.cfg clear failed\n");
+                want_b = committed_b;
+            } else {
+                tries++;
+                trial_active = 1;
+                trial_tries = tries;
+                want_b = trial_b;
+                char out[96];
+                int o = 0;
+                const char *pre = "trial=";
+                while (*pre) out[o++] = *pre++;
+                out[o++] = trial_b ? 'b' : 'a';
+                pre = "\ntries=";
+                while (*pre) out[o++] = *pre++;
+                out[o++] = (char)('0' + tries); /* tries is 1..3 */
+                pre = "\nversion=";
+                while (*pre) out[o++] = *pre++;
+                char num[12];
+                int ni = 0;
+                uint32_t v = version;
+                if (v == 0)
+                    num[ni++] = '0';
+                while (v) {
+                    num[ni++] = (char)('0' + v % 10);
+                    v /= 10;
+                }
+                while (ni)
+                    out[o++] = num[--ni];
+                out[o++] = '\n';
+                if (write_small(root, L"\\trial.cfg", out,
+                                (uint64_t)o) != 0)
+                    serial_puts("[boot] WARNING trial.cfg persist failed\n");
+                serial_puts("TRIAL-BOOT slot=");
+                serial_puts(trial_b ? "b" : "a");
+                serial_puts(" tries=");
+                char tc[2] = {(char)('0' + tries), 0};
+                serial_puts(tc);
+                serial_puts("\n");
+            }
+        } else if (n > 0 && buf[0] != 0 &&
+                   !(n == 11 && buf[6] == 'n')) {
+            serial_puts("[boot] trial.cfg ignored (invalid or committed)\n");
         }
     }
     serial_puts(want_b ? "[boot] slot B selected\n"
@@ -255,6 +406,40 @@ efi_status efi_main(efi_handle image, efi_system_table *st)
             e != 0xFFFFFFFF80000000ULL) {
             saw_invalid = 1;
             continue; /* invalid slot: recovery tries the other */
+        }
+        /* Detached Ed25519 kernel signature (M11): an unsigned or
+         * tampered kernel on the ESP never runs, even if Secure
+         * Boot authenticated this bootloader. */
+        {
+            const efi_char16 *sig_path = slot_b ? L"\\kernelb.sig"
+                                                : L"\\kernel.sig";
+            uint8_t sig[64];
+            efi_file *sf = NULL;
+            int sig_ok = 0;
+            if (!EFI_ERROR(root->open(root, &sf, sig_path,
+                                      EFI_FILE_MODE_READ, 0))) {
+                uint64_t sn = sizeof(sig);
+                sig_ok = !EFI_ERROR(sf->read(sf, &sn, sig)) &&
+                         sn == sizeof(sig);
+                sf->close(sf);
+            }
+            if (sig_ok) {
+                static const char domain[16] = "TUSHI-KERNEL-V1";
+                ed25519_part_t parts[2] = {
+                    {(const uint8_t *)domain, 16},
+                    {candidate, size},
+                };
+                sig_ok = ed25519_verify_parts(TUSHI_UPDATE_PUBKEY, sig,
+                                              parts, 2) == 0;
+            }
+            if (!sig_ok) {
+                serial_puts("KERNEL-SIG-REJECTED slot=");
+                serial_puts(slot_b ? "b\n" : "a\n");
+                saw_invalid = 1;
+                continue;
+            }
+            serial_puts("KERNEL-SIG-OK slot=");
+            serial_puts(slot_b ? "b\n" : "a\n");
         }
         img = candidate;
         file_size = size;
@@ -305,7 +490,12 @@ efi_status efi_main(efi_handle image, efi_system_table *st)
     info->kernel_size = alloc_pages * 4096;
     info->kernel_entry = entry;
     info->boot_flags = (selftest_gate ? TUSHI_BOOT_FLAG_SELFTEST : 0) |
-                       (loaded_slot_b ? TUSHI_BOOT_FLAG_SLOT_B : 0);
+                       (loaded_slot_b ? TUSHI_BOOT_FLAG_SLOT_B : 0) |
+                       (trial_active && loaded_slot_b == want_b
+                            ? TUSHI_BOOT_FLAG_TRIAL |
+                                  (trial_tries
+                                   << TUSHI_BOOT_FLAG_TRIES_SHIFT)
+                            : 0);
 
     efi_gop *gop = NULL;
     if (!EFI_ERROR(bs->locate_protocol(&EFI_GOP_GUID, NULL, (void **)&gop)) &&

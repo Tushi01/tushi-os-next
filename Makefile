@@ -20,7 +20,7 @@ COMMON_INC := -Icommon/include
 
 # Bootloader: UEFI application (PE32+, Microsoft x64 convention).
 BOOT_CFLAGS := -target x86_64-pc-win32-coff -ffreestanding -fno-builtin -fno-stack-protector \
-               -fshort-wchar -mno-red-zone $(WARN) $(COMMON_INC) -O2
+               -fshort-wchar -mno-red-zone $(WARN) $(COMMON_INC) -Icrypto -O2
 # Kernel: freestanding ELF64, higher-half (mcmodel=kernel), no red zone,
 # no SSE (kernel must not rely on it).
 KERN_INC := $(COMMON_INC) -Ikernel -Iarch/x86_64 -Imm -Idrivers -Ifs -Iexec -Iuser -I$(BUILD)/generated
@@ -55,11 +55,16 @@ all: $(ESP) $(BUILD)/disk.img $(BUILD)/disk-m5.img
 $(BUILD):
 	mkdir -p $(BUILD)/esp/EFI/BOOT
 
-$(BUILD)/boot.o: boot/boot.c boot/uefi.h boot/elf.h common/include/tushi/boot_info.h | $(BUILD)
+$(BUILD)/boot.o: boot/boot.c boot/uefi.h boot/elf.h common/include/tushi/boot_info.h \
+    crypto/ed25519.h crypto/update_key.h | $(BUILD)
+	$(CLANG) $(BOOT_CFLAGS) -c $< -o $@
+$(BUILD)/boot-sha512.o: crypto/sha512.c crypto/sha512.h | $(BUILD)
+	$(CLANG) $(BOOT_CFLAGS) -c $< -o $@
+$(BUILD)/boot-ed25519.o: crypto/ed25519.c crypto/ed25519.h crypto/sha512.h | $(BUILD)
 	$(CLANG) $(BOOT_CFLAGS) -c $< -o $@
 
-$(BUILD)/BOOTX64.EFI: $(BUILD)/boot.o
-	$(LLDLINK) /subsystem:efi_application /entry:efi_main /out:$@ $<
+$(BUILD)/BOOTX64.EFI: $(BUILD)/boot.o $(BUILD)/boot-sha512.o $(BUILD)/boot-ed25519.o
+	$(LLDLINK) /subsystem:efi_application /entry:efi_main /out:$@ $^
 
 $(BUILD)/%.o: %.c $(KERN_HDRS) | $(BUILD)
 	mkdir -p $(dir $@)
@@ -164,11 +169,12 @@ GUI_APPS := $(BUILD)/apps/desktop $(BUILD)/apps/welcome $(BUILD)/apps/demo \
     $(BUILD)/apps/explorer $(BUILD)/apps/terminal $(BUILD)/apps/text $(BUILD)/apps/calculator $(BUILD)/apps/taskmgr $(BUILD)/apps/settings
 
 # --- Installer/updater (M10): SDK + fat32/tushifs/gpt/sha256 in ring 3 ---
-INST_CFLAGS := $(SDK_CFLAGS) -Idrivers -Ifs -Ikernel
+INST_CFLAGS := $(SDK_CFLAGS) -Idrivers -Ifs -Ikernel -Icrypto
 $(BUILD)/apps/installer.o: apps/installer.c apps/disk_shim.h fs/fat32.h fs/tushifs.h fs/gpt.h | $(BUILD)
 	mkdir -p $(dir $@)
 	$(CLANG) $(INST_CFLAGS) -c $< -o $@
-$(BUILD)/apps/updater.o: apps/updater.c apps/disk_shim.h fs/fat32.h kernel/update_pkg.h | $(BUILD)
+$(BUILD)/apps/updater.o: apps/updater.c apps/disk_shim.h fs/fat32.h kernel/update_pkg.h \
+    crypto/ed25519.h crypto/update_key.h | $(BUILD)
 	mkdir -p $(dir $@)
 	$(CLANG) $(INST_CFLAGS) -c $< -o $@
 $(BUILD)/apps/fat32-user.o: fs/fat32.c fs/fat32.h | $(BUILD)
@@ -183,6 +189,12 @@ $(BUILD)/apps/gpt-user.o: fs/gpt.c fs/gpt.h | $(BUILD)
 $(BUILD)/apps/sha256-user.o: kernel/sha256.c kernel/sha256.h | $(BUILD)
 	mkdir -p $(dir $@)
 	$(CLANG) $(INST_CFLAGS) -c $< -o $@
+$(BUILD)/apps/sha512-user.o: crypto/sha512.c crypto/sha512.h | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CLANG) $(INST_CFLAGS) -c $< -o $@
+$(BUILD)/apps/ed25519-user.o: crypto/ed25519.c crypto/ed25519.h crypto/sha512.h | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CLANG) $(INST_CFLAGS) -c $< -o $@
 $(BUILD)/apps/installer: $(BUILD)/apps/installer.o $(BUILD)/sdk/crt0.o \
     $(BUILD)/sdk/libtushi.o $(BUILD)/apps/fat32-user.o \
     $(BUILD)/apps/tushifs-user.o $(BUILD)/apps/gpt-user.o sdk/user.ld
@@ -192,10 +204,12 @@ $(BUILD)/apps/installer: $(BUILD)/apps/installer.o $(BUILD)/sdk/crt0.o \
 	    $(BUILD)/apps/gpt-user.o
 $(BUILD)/apps/updater: $(BUILD)/apps/updater.o $(BUILD)/sdk/crt0.o \
     $(BUILD)/sdk/libtushi.o $(BUILD)/apps/fat32-user.o \
-    $(BUILD)/apps/sha256-user.o sdk/user.ld
+    $(BUILD)/apps/sha256-user.o $(BUILD)/apps/sha512-user.o \
+    $(BUILD)/apps/ed25519-user.o sdk/user.ld
 	$(LLD) -T sdk/user.ld -o $@ $(BUILD)/sdk/crt0.o \
 	    $(BUILD)/apps/updater.o $(BUILD)/sdk/libtushi.o \
-	    $(BUILD)/apps/fat32-user.o $(BUILD)/apps/sha256-user.o
+	    $(BUILD)/apps/fat32-user.o $(BUILD)/apps/sha256-user.o \
+	    $(BUILD)/apps/sha512-user.o $(BUILD)/apps/ed25519-user.o
 M10_APPS := $(BUILD)/apps/installer $(BUILD)/apps/updater
 
 # --- Linux compat app (M6): static, nostdlib, raw syscalls ---
@@ -247,21 +261,48 @@ $(BUILD)/compat/win-bad.exe: $(BUILD)/compat/win_bad.obj \
 	    /nodefaultlib /out:$@ $(BUILD)/compat/win_bad.obj \
 	    $(BUILD)/compat/nosuch.lib $(BUILD)/compat/kernel32.lib
 
-# Update signing key fixture for tests (hex). This is a published
-# test key: it proves the mechanism, it authenticates nothing in
-# production. Real deployments provision /etc/update.key privately.
-$(BUILD)/update.key: | $(BUILD)
+# Update signing TEST key fixture (M11): Ed25519 seed 00..1f,
+# published on purpose; its public key is embedded in
+# crypto/update_key.h (tushi-test-key-1). It proves the mechanism
+# and authenticates NOTHING in production. The private seed never
+# ships on the device; production provisioning is documented in
+# docs/SECURITY.md. Wrong-key and legacy-HMAC fixtures exist so
+# the updater rejection paths are boot-tested.
+$(BUILD)/update-test-seed.hex: | $(BUILD)
+	printf '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\n' > $@
+$(BUILD)/update-wrong-seed.hex: | $(BUILD)
+	printf 'ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\n' > $@
+$(BUILD)/update-legacy.key: | $(BUILD)
 	printf '00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff\n' > $@
 
-# Update package fixture: kernel payload, package_version 2, signed
-# with the published test key above. Corrupt variant flips a payload
-# byte so digest/HMAC verification must reject it.
-$(BUILD)/update.tupd: $(BUILD)/kernel.elf $(BUILD)/update.key tools/update_pkg.py
-	$(PYTHON) tools/update_pkg.py create --key-file $(BUILD)/update.key \
+# Detached kernel signature for slot A (bootloader verifies).
+$(BUILD)/kernel.sig: $(BUILD)/kernel.elf $(BUILD)/update-test-seed.hex tools/update_pkg.py
+	$(PYTHON) tools/update_pkg.py sign-file \
+	    --signing-key-file $(BUILD)/update-test-seed.hex \
+	    --in $(BUILD)/kernel.elf --out $@ --force
+
+# Update package fixture v2: kernel payload, package_version 2,
+# Ed25519-signed with the test key. Corrupt flips a payload byte;
+# wrongkey is signed by another key; legacy is HMAC-only v1.
+$(BUILD)/update.tupd: $(BUILD)/kernel.elf $(BUILD)/update-test-seed.hex tools/update_pkg.py
+	$(PYTHON) tools/update_pkg.py create \
+	    --signing-key-file $(BUILD)/update-test-seed.hex \
+	    --key-id tushi-test-key-1 \
 	    --version 2 --target /KERNEL.ELF \
 	    --payload $(BUILD)/kernel.elf --out $@ --force
 $(BUILD)/update-corrupt.tupd: $(BUILD)/update.tupd
 	$(PYTHON) -c "d=bytearray(open('$<','rb').read()); d[-1]^=0xFF; open('$@','wb').write(d)"
+$(BUILD)/update-wrongkey.tupd: $(BUILD)/kernel.elf $(BUILD)/update-wrong-seed.hex tools/update_pkg.py
+	$(PYTHON) tools/update_pkg.py create \
+	    --signing-key-file $(BUILD)/update-wrong-seed.hex \
+	    --key-id tushi-test-key-1 \
+	    --version 2 --target /KERNEL.ELF \
+	    --payload $(BUILD)/kernel.elf --out $@ --force
+$(BUILD)/update-legacy.tupd: $(BUILD)/kernel.elf $(BUILD)/update-legacy.key tools/update_pkg.py
+	$(PYTHON) tools/update_pkg.py create-legacy-hmac \
+	    --key-file $(BUILD)/update-legacy.key \
+	    --version 2 --target /KERNEL.ELF \
+	    --payload $(BUILD)/kernel.elf --out $@ --force
 
 # Hostile ELF fixture: truncated hello.
 $(BUILD)/compat/bad-elf: $(BUILD)/apps/hello | $(BUILD)
@@ -273,8 +314,9 @@ $(BUILD)/mkimage: tools/mkimage.c fs/tushifs.c fs/tushifs.h | $(BUILD)
 	    tools/mkimage.c fs/tushifs.c -o $@
 $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(M10_APPS) $(BUILD)/BOOTX64.EFI $(BUILD)/kernel.elf \
-    $(BUILD)/update.key $(BUILD)/update.tupd \
-    $(BUILD)/update-corrupt.tupd \
+    $(BUILD)/kernel.sig $(BUILD)/update.tupd \
+    $(BUILD)/update-corrupt.tupd $(BUILD)/update-wrongkey.tupd \
+    $(BUILD)/update-legacy.tupd \
     $(BUILD)/compat/linux-hello $(BUILD)/compat/win-hello.exe \
     $(BUILD)/compat/win-bad.exe $(BUILD)/compat/kernel32.dll \
     $(BUILD)/compat/bad-elf
@@ -302,9 +344,11 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(BUILD)/apps/updater:/bin/updater \
     $(BUILD)/BOOTX64.EFI:/install/BOOTX64.EFI \
     $(BUILD)/kernel.elf:/install/KERNEL.ELF \
-    $(BUILD)/update.key:/etc/update.key \
+    $(BUILD)/kernel.sig:/install/KERNEL.SIG \
     $(BUILD)/update.tupd:/update/pkg.tupd \
-    $(BUILD)/update-corrupt.tupd:/update/corrupt.tupd
+    $(BUILD)/update-corrupt.tupd:/update/corrupt.tupd \
+    $(BUILD)/update-wrongkey.tupd:/update/wrongkey.tupd \
+    $(BUILD)/update-legacy.tupd:/update/legacy.tupd
 $(BUILD)/disk-m5.img: $(BUILD)/mkimage $(NATIVE_APPS) \
     $(BUILD)/compat/win-bad.exe $(BUILD)/compat/bad-elf
 	./$(BUILD)/mkimage $@ \
@@ -316,8 +360,8 @@ $(BUILD)/disk-m5.img: $(BUILD)/mkimage $(NATIVE_APPS) \
 
 # Live/test ESP: carries the \SELFTEST gate (kernel self-tests).
 # The installer builds installed ESPs without it (M11 F4).
-$(ESP): $(BUILD)/BOOTX64.EFI $(BUILD)/kernel.elf scripts/make-esp.sh
-	./scripts/make-esp.sh --selftest $@ $(BUILD)/BOOTX64.EFI $(BUILD)/kernel.elf
+$(ESP): $(BUILD)/BOOTX64.EFI $(BUILD)/kernel.elf $(BUILD)/kernel.sig scripts/make-esp.sh
+	./scripts/make-esp.sh --selftest $@ $(BUILD)/BOOTX64.EFI $(BUILD)/kernel.elf $(BUILD)/kernel.sig
 
 run: $(ESP)
 	./scripts/run-qemu.sh $(ESP)
@@ -389,15 +433,22 @@ test-host: | $(BUILD)
 	    tests/host/test_ac97.c \
 	    -o $(BUILD)/host-tests-ac97
 	./$(BUILD)/host-tests-ac97
+	$(HOST_CC) -std=c11 $(WARN) -fsanitize=address,undefined \
+	    $(COMMON_INC) -Ikernel -Icrypto \
+	    tests/host/test_security.c crypto/sha512.c crypto/ed25519.c \
+	    kernel/sha256.c \
+	    -o $(BUILD)/host-tests-security
+	./$(BUILD)/host-tests-security
 
 test-boot: $(ESP) $(FAULT_ELFS) $(BUILD)/disk.img $(BUILD)/disk-m5.img $(BUILD)/tushi-gpt.img
 	$(PYTHON) tests/boot_test.py
 
 # --- M10 GPT boot image + local release candidate ---
 $(BUILD)/tushi-gpt.img: $(BUILD)/BOOTX64.EFI $(BUILD)/kernel.elf \
-    scripts/make-gpt.py
+    $(BUILD)/kernel.sig scripts/make-gpt.py
 	$(PYTHON) scripts/make-gpt.py $@ --esp-size-mib 64 \
-	    --efi $(BUILD)/BOOTX64.EFI --kernel $(BUILD)/kernel.elf --force
+	    --efi $(BUILD)/BOOTX64.EFI --kernel $(BUILD)/kernel.elf \
+	    --kernel-sig $(BUILD)/kernel.sig --force
 
 .PHONY: release
 release: $(BUILD)/tushi-gpt.img $(ESP) $(BUILD)/disk.img

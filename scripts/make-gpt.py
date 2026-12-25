@@ -178,6 +178,10 @@ def main(argv=None):
                         help="BOOTX64.EFI to install as /EFI/BOOT/BOOTX64.EFI")
     parser.add_argument("--kernel",
                         help="kernel.elf to install as /KERNEL.ELF")
+    parser.add_argument("--kernel-sig",
+                        help="detached Ed25519 kernel signature "
+                             "installed as /KERNEL.SIG (bootloader "
+                             "refuses unsigned kernels, M11)")
     parser.add_argument("--tushifs",
                         help="raw TushiFS image for partition 2")
     parser.add_argument("--extra", action="append", default=[],
@@ -195,6 +199,8 @@ def main(argv=None):
     esp_files = [("EFI/BOOT/BOOTX64.EFI", args.efi)]
     if args.kernel:
         esp_files.append(("KERNEL.ELF", args.kernel))
+    if args.kernel_sig:
+        esp_files.append(("KERNEL.SIG", args.kernel_sig))
     for extra in args.extra:
         if "=" not in extra:
             return fail(f"--extra expects NAME=PATH, got {extra!r}")

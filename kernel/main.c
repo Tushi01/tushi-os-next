@@ -902,6 +902,9 @@ void kernel_main_high(void)
         int have_serviced =
             vfs_stat_kernel("/bin/serviced", &dst) == 0 && !dst.is_dir;
         int desktop_pid = -1, shell_pid = -1, serviced_pid = -1;
+        int trial_confirmed = 0;
+        if (g_boot.boot_flags & TUSHI_BOOT_FLAG_TRIAL)
+            serial_puts("TRIAL-KERNEL-BOOT\n");
         for (;;) {
             if (have_serviced && serviced_pid < 0) {
                 const char *argv[] = {"serviced"};
@@ -961,6 +964,31 @@ void kernel_main_high(void)
                     break;
                 }
                 serial_puts("SHELL-UID1000\n");
+            }
+            /* Trial-boot confirmation (M11 ADR-011): only after
+             * the desktop process actually owns the framebuffer
+             * (init + desktop reached) spawn root updater confirm,
+             * which commits slot+version. A kernel that panics or
+             * never brings the desktop up never confirms and the
+             * bootloader rolls back after 3 attempts. */
+            if (!trial_confirmed &&
+                (g_boot.boot_flags & TUSHI_BOOT_FLAG_TRIAL) &&
+                desktop_pid > 0 &&
+                sys_fb_owner() == desktop_pid) {
+                const char *argv[] = {"updater", "confirm"};
+                spawn_opts_t opts;
+                memset(&opts, 0, sizeof(opts));
+                opts.path = "/bin/updater";
+                opts.argc = 2;
+                opts.argv = argv;
+                opts.uid = 0;
+                opts.gid = 0;
+                opts.caps = TUSHI_CAP_DISK;
+                opts.parent_pid = 1;
+                if (process_spawn(&opts) > 0) {
+                    serial_puts("TRIAL-CONFIRM-SPAWN\n");
+                    trial_confirmed = 1;
+                }
             }
             task_sleep(10);
             /* Poll USB HID + network RX in task context so USB

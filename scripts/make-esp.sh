@@ -15,6 +15,7 @@ fi
 IMG=$1
 EFI=$2
 KERNEL=${3:-}
+KERNEL_SIG=${4:-}
 OFFSET=1048576 # partition starts at 1 MiB (LBA 2048)
 rm -f "$IMG"
 dd if=/dev/zero of="$IMG" bs=1M count=64 status=none
@@ -35,6 +36,9 @@ mmd -i "$IMG@@$OFFSET" ::/EFI/BOOT
 mcopy -i "$IMG@@$OFFSET" "$EFI" ::/EFI/BOOT/BOOTX64.EFI
 if [ -n "$KERNEL" ]; then
     mcopy -i "$IMG@@$OFFSET" "$KERNEL" ::/kernel.elf
+fi
+if [ -n "$KERNEL_SIG" ]; then
+    mcopy -i "$IMG@@$OFFSET" "$KERNEL_SIG" ::/kernel.sig
 fi
 if [ "$SELFTEST" = 1 ]; then
     printf '1\n' > "$IMG.selftest"

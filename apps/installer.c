@@ -183,9 +183,10 @@ int main(int argc, char **argv)
         if (!ok)
             return fail("bad username (a-z, 0-9, _-, max 32)");
     }
-    /* Test fixtures (published HMAC key + update packages) are NOT
-     * copied by default; only with this explicit flag, used by the
-     * boot test. A default install ships no known update key. */
+    /* Test update packages are NOT copied by default; only with
+     * this explicit flag, used by the boot test. No private or
+     * symmetric key ever ships: verification uses the embedded
+     * public key (M11). */
     int with_fixtures = argc > 4 &&
         strcmp(argv[4], "--with-test-update-fixtures") == 0;
     if (getuid() != 0)
@@ -207,10 +208,11 @@ int main(int argc, char **argv)
     /* Preflight: EVERYTHING must exist before we erase anything
      * (review M9/M10: missing system file used to surface after
      * GPT/ESP/root format, leaving a half-install). */
-    uint64_t efi_len = 0, kern_len = 0;
+    uint64_t efi_len = 0, kern_len = 0, ksig_len = 0;
     uint8_t *efi = read_whole_file("/install/BOOTX64.EFI", &efi_len);
     uint8_t *kern = read_whole_file("/install/KERNEL.ELF", &kern_len);
-    if (!efi || !kern)
+    uint8_t *ksig = read_whole_file("/install/KERNEL.SIG", &ksig_len);
+    if (!efi || !kern || !ksig || ksig_len != 64)
         return fail("missing /install payloads on live system");
     for (int i = 0; system_files[i]; i++) {
         tushi_stat_t st;
@@ -242,12 +244,15 @@ int main(int argc, char **argv)
         return fail("esp bootloader write");
     if (fat32_write_file(&esp, "/KERNEL.ELF", kern, kern_len) != 0)
         return fail("esp kernel write");
+    if (fat32_write_file(&esp, "/KERNEL.SIG", ksig, ksig_len) != 0)
+        return fail("esp kernel sig write");
     const char *cfg = "slot=a\n";
     if (fat32_write_file(&esp, "/TUSHI.CFG", (const uint8_t *)cfg,
                          strlen(cfg)) != 0)
         return fail("esp cfg write");
     free(efi);
     free(kern);
+    free(ksig);
     printf("installer: ESP written\n");
 
     /* TushiFS root. */
@@ -308,16 +313,16 @@ int main(int argc, char **argv)
     if (write_text(&fs, "/etc/motd",
                    "Tushi OS NEXT 0.1.0-rc1 - sistema installato\n") != 0)
         return fail("motd write");
-    /* Desktop config + update key from live system when present. */
+    /* Desktop config from live system when present. */
     if (copy_to_tushifs(&fs, "/home/desktop.conf", 0) != 0)
         printf("installer: no desktop.conf on live system, skipped\n");
     else
         tushifs_chown(&fs, "/home/desktop.conf", 1000, 1000);
     if (with_fixtures) {
-        if (copy_to_tushifs(&fs, "/etc/update.key", 0) == 0)
-            tushifs_chmod(&fs, "/etc/update.key", 0600);
         (void)copy_to_tushifs(&fs, "/update/pkg.tupd", 0);
         (void)copy_to_tushifs(&fs, "/update/corrupt.tupd", 0);
+        (void)copy_to_tushifs(&fs, "/update/wrongkey.tupd", 0);
+        (void)copy_to_tushifs(&fs, "/update/legacy.tupd", 0);
         printf("installer: test update fixtures copied (explicit flag)\n");
     }
     printf("INSTALL-OK disk=%llu user=%s\n",
