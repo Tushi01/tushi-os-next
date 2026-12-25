@@ -79,7 +79,52 @@ int m6_selftest(int level)
         return level;
     }
     serial_puts("PE-RELOC-OK\n");
+    task_sleep(2);
+    klog(LOG_INFO, "m6", "frames after PE-RELOC-OK: %u",
+         frames_free_count());
 
+    /* M11 fase 5: pipes/signals/fork/clone+futex app. */
+    if (spawn_wait("/bin/linux-posix", "linux-posix", 0, &code) != 0 ||
+        code != 11) {
+        klog(LOG_ERROR, "m6", "linux-posix failed code=%d",
+             (int64_t)code);
+        serial_puts("M6-SELFTEST-FAIL\n");
+        return level;
+    }
+    serial_puts("COMPAT-LINUX-POSIX-OK\n");
+    task_sleep(2);
+    klog(LOG_INFO, "m6", "frames after COMPAT-LINUX-POSIX-OK: %u",
+         frames_free_count());
+
+    /* Dynamic ELF through our ld-tushi + libtushilinux. */
+    if (spawn_wait("/bin/linux-dynamic", "linux-dynamic", 0,
+                   &code) != 0 || code != 12) {
+        klog(LOG_ERROR, "m6", "linux-dynamic failed code=%d",
+             (int64_t)code);
+        serial_puts("M6-SELFTEST-FAIL\n");
+        return level;
+    }
+    serial_puts("COMPAT-LINUX-DYNAMIC-OK\n");
+    task_sleep(2);
+    klog(LOG_INFO, "m6", "frames after COMPAT-LINUX-DYNAMIC-OK: %u",
+         frames_free_count());
+
+    /* LoadLibrary/TLS/CreateThread app. */
+    if (spawn_wait("/bin/win-posix.exe", "win-posix", 0, &code) != 0 ||
+        code != 21) {
+        klog(LOG_ERROR, "m6", "win-posix failed code=%d",
+             (int64_t)code);
+        serial_puts("M6-SELFTEST-FAIL\n");
+        return level;
+    }
+    serial_puts("COMPAT-WIN-POSIX-OK\n");
+    task_sleep(2);
+    klog(LOG_INFO, "m6", "frames after COMPAT-WIN-POSIX-OK: %u",
+         frames_free_count());
+
+    /* Orphaned zombie threads (clone) are reaped by idle
+     * asynchronously; give it a few ticks before accounting. */
+    task_sleep(5);
     uint64_t frames_after = frames_free_count();
     if (frames_after != frames_before) {
         klog(LOG_ERROR, "m6",

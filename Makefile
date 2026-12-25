@@ -29,7 +29,7 @@ KERN_CFLAGS := -target x86_64-unknown-elf -ffreestanding -fno-builtin -fno-stack
                $(WARN) $(KERN_INC) -O2
 
 KERN_SRCS := kernel/main.c kernel/log.c kernel/sched.c \
-             kernel/process.c kernel/syscall.c kernel/display.c kernel/m3_test.c \
+             kernel/process.c kernel/syscall.c kernel/compat.c kernel/display.c kernel/m3_test.c \
              kernel/m4_test.c kernel/m5_test.c kernel/m6_test.c \
              kernel/m9_test.c kernel/net.c kernel/acpi.c kernel/sha256.c \
              kernel/smp.c kernel/hwinfo.c \
@@ -266,6 +266,83 @@ $(BUILD)/compat/win-bad.exe: $(BUILD)/compat/win_bad.obj \
 	    /nodefaultlib /out:$@ $(BUILD)/compat/win_bad.obj \
 	    $(BUILD)/compat/nosuch.lib $(BUILD)/compat/kernel32.lib
 
+
+# --- M11 fase 5 compat: linux-posix, dynamic ELF, user32/testdll ---
+LINUX_CFLAGS := -target x86_64-unknown-linux-gnu -ffreestanding \
+    -fno-builtin -fno-stack-protector -mno-red-zone -mno-mmx \
+    -mno-sse -mno-sse2 $(WARN) -nostdlib -O2
+$(BUILD)/compat/linux-posix: tests/compat/linux/linux_posix.c \
+    tests/compat/linux/linux_sys.h tests/compat/linux/linux.ld | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CLANG) $(LINUX_CFLAGS) -fno-pic -static \
+	    -c tests/compat/linux/linux_posix.c \
+	    -o $(BUILD)/compat/linux_posix.o
+	$(LLD) --build-id=none -z noexecstack \
+	    -T tests/compat/linux/linux.ld -o $@ \
+	    $(BUILD)/compat/linux_posix.o
+$(BUILD)/compat/libtushilinux.so.1: compat/linux/libtushilinux.c | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CLANG) $(LINUX_CFLAGS) -fPIC -shared \
+	    -Wl,-soname,libtushilinux.so.1 -Wl,--hash-style=sysv \
+	    -Wl,-z,norelro -Wl,--build-id=none \
+	    -o $@ compat/linux/libtushilinux.c
+$(BUILD)/compat/ld-tushi.so.1: compat/linux/ld_tushi.c | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CLANG) $(LINUX_CFLAGS) -fPIC -shared -fvisibility=hidden \
+	    -fno-plt -Wl,-e,_start -Wl,--hash-style=sysv \
+	    -Wl,-z,norelro -Wl,--build-id=none \
+	    -o $@ compat/linux/ld_tushi.c
+$(BUILD)/compat/linux-dynamic: tests/compat/linux/linux_dyn.c \
+    tests/compat/linux/linux_sys.h \
+    $(BUILD)/compat/libtushilinux.so.1 | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CLANG) $(LINUX_CFLAGS) -fPIE -pie \
+	    -Wl,--dynamic-linker,/lib/ld-tushi.so.1 \
+	    -Wl,--hash-style=sysv -Wl,-z,norelro -Wl,--build-id=none \
+	    -o $@ tests/compat/linux/linux_dyn.c \
+	    -L$(BUILD)/compat -l:libtushilinux.so.1
+$(BUILD)/compat/user32.obj: compat/windows/user32.c \
+    compat/windows/user32.h compat/windows/win32.h | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CLANG) $(WIN_CFLAGS) -Isdk/include -Isdk -c $< -o $@
+$(BUILD)/compat/gfx-win.obj: sdk/gfx.c sdk/include/gfx.h \
+    sdk/gfx_font.h | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CLANG) $(WIN_CFLAGS) -Isdk/include -Isdk -c $< -o $@
+$(BUILD)/compat/user32.dll: $(BUILD)/compat/user32.obj \
+    $(BUILD)/compat/gfx-win.obj $(BUILD)/compat/kernel32.dll
+	$(LLDLINK) /dll /nodefaultlib /entry:DllEntry \
+	    /base:0x1a0000000 /implib:$(BUILD)/compat/user32.lib \
+	    /out:$@ $(BUILD)/compat/user32.obj \
+	    $(BUILD)/compat/gfx-win.obj $(BUILD)/compat/kernel32.lib
+$(BUILD)/compat/testdll.obj: compat/windows/testdll.c \
+    compat/windows/win32.h | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CLANG) $(WIN_CFLAGS) -c $< -o $@
+$(BUILD)/compat/testdll.dll: $(BUILD)/compat/testdll.obj \
+    $(BUILD)/compat/kernel32.dll
+	$(LLDLINK) /dll /nodefaultlib /entry:DllEntry \
+	    /base:0x1b0000000 /out:$@ $(BUILD)/compat/testdll.obj \
+	    $(BUILD)/compat/kernel32.lib
+$(BUILD)/compat/win_posix.obj: tests/compat/windows/win_posix.c \
+    compat/windows/win32.h | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CLANG) $(WIN_CFLAGS) -c $< -o $@
+$(BUILD)/compat/win-posix.exe: $(BUILD)/compat/win_posix.obj \
+    $(BUILD)/compat/kernel32.dll
+	$(LLDLINK) /entry:_start /subsystem:console /base:0x140000000 \
+	    /nodefaultlib /out:$@ $(BUILD)/compat/win_posix.obj \
+	    $(BUILD)/compat/kernel32.lib
+$(BUILD)/compat/win_gui.obj: tests/compat/windows/win_gui.c \
+    compat/windows/user32.h compat/windows/win32.h | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CLANG) $(WIN_CFLAGS) -c $< -o $@
+$(BUILD)/compat/win-gui.exe: $(BUILD)/compat/win_gui.obj \
+    $(BUILD)/compat/kernel32.dll $(BUILD)/compat/user32.dll
+	$(LLDLINK) /entry:_start /subsystem:console /base:0x140000000 \
+	    /nodefaultlib /out:$@ $(BUILD)/compat/win_gui.obj \
+	    $(BUILD)/compat/user32.lib $(BUILD)/compat/kernel32.lib
+
 # Update signing TEST key fixture (M11): Ed25519 seed 00..1f,
 # published on purpose; its public key is embedded in
 # crypto/update_key.h (tushi-test-key-1). It proves the mechanism
@@ -324,6 +401,11 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(BUILD)/update-legacy.tupd \
     $(BUILD)/compat/linux-hello $(BUILD)/compat/win-hello.exe \
     $(BUILD)/compat/win-bad.exe $(BUILD)/compat/kernel32.dll \
+    $(BUILD)/compat/linux-posix $(BUILD)/compat/linux-dynamic \
+    $(BUILD)/compat/ld-tushi.so.1 \
+    $(BUILD)/compat/libtushilinux.so.1 \
+    $(BUILD)/compat/win-posix.exe $(BUILD)/compat/win-gui.exe \
+    $(BUILD)/compat/user32.dll $(BUILD)/compat/testdll.dll \
     $(BUILD)/compat/bad-elf
 	./$(BUILD)/mkimage $@ \
 	    $(BUILD)/apps/hello:/bin/hello \
@@ -333,6 +415,14 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
 	    $(BUILD)/compat/win-hello.exe:/bin/win-hello.exe \
 	    $(BUILD)/compat/win-bad.exe:/bin/win-bad.exe \
 	    $(BUILD)/compat/kernel32.dll:/lib/kernel32.dll \
+	    $(BUILD)/compat/linux-posix:/bin/linux-posix \
+	    $(BUILD)/compat/linux-dynamic:/bin/linux-dynamic \
+	    $(BUILD)/compat/ld-tushi.so.1:/lib/ld-tushi.so.1 \
+	    $(BUILD)/compat/libtushilinux.so.1:/lib/libtushilinux.so.1 \
+	    $(BUILD)/compat/win-posix.exe:/bin/win-posix.exe \
+	    $(BUILD)/compat/win-gui.exe:/bin/win-gui.exe \
+	    $(BUILD)/compat/user32.dll:/lib/user32.dll \
+	    $(BUILD)/compat/testdll.dll:/lib/testdll.dll \
 	    $(BUILD)/compat/bad-elf:/bin/bad-elf \
     $(BUILD)/apps/desktop:/bin/desktop \
     $(BUILD)/apps/welcome:/bin/welcome \

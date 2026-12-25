@@ -186,6 +186,7 @@ def run_qemu_shell(esp_img, disk_img, timeout=120):
     commands = [b"help\n", b"ls /bin\n", b"cat /etc/motd\n",
                 b"echo ciao-shell\n", b"run /bin/hello world\n",
                 b"hwinfo\n", b"run /bin/crashclient\n",
+                b"run /bin/win-gui.exe\n",
                 b"exit\n"]
     sent = 0
     prompts_seen = 0
@@ -839,6 +840,21 @@ def main():
           and "LINUX-FAIL" not in serial
           and "WIN-FAIL" not in serial,
           serial.strip()[-300:])
+    check("m11 fase5 compat: posix/dynamic/win32 markers",
+          all(m in serial for m in ["LINUX-SIGNAL-OK",
+              "LINUX-PIPE-OK", "LINUX-SIGPIPE-OK", "LINUX-FORK-OK",
+              "LINUX-SIGSEGV-OK", "LINUX-EINTR-OK",
+              "LINUX-CLONE-FUTEX-OK", "LINUX-DIRENT-MPROTECT-OK",
+              "LINUX-POSIX-APP-OK", "COMPAT-LINUX-POSIX-OK",
+              "LD-TUSHI-OK", "LINUX-DYNAMIC-OK",
+              "COMPAT-LINUX-DYNAMIC-OK", "WIN-MODULE-OK",
+              "TESTDLL-ATTACH", "WIN-LOADLIBRARY-OK",
+              "WIN-THREAD-OK", "TESTDLL-DETACH", "WIN-POSIX-APP-OK",
+              "COMPAT-WIN-POSIX-OK"])
+          and "POSIX-FAIL" not in serial
+          and "WINPOSIX-FAIL" not in serial
+          and "LD-FAIL" not in serial,
+          serial.strip()[-300:])
     ppm4 = os.path.join(BUILD, "m6-boot.ppm")
     if os.path.exists(ppm4):
         os.unlink(ppm4)
@@ -937,6 +953,14 @@ def main():
           "CPU " in serial and "core presenti=" in serial
           and "PCI dispositivi=" in serial and "driver=" in serial
           and "HWREPORT-OK" in serial,
+          serial.strip()[-400:])
+    check("m11 win32 gui app: user32 window in compositor",
+          "WIN-GUI-CREATE" in serial
+          and "WIN-GUI-PAINT" in serial
+          and "WIN-GUI-DESTROY" in serial
+          and "WIN-GUI-APP-OK" in serial
+          and "WINDOW-OPEN Win32App" in serial
+          and "WINDOW-CLOSED Win32App" in serial,
           serial.strip()[-400:])
     check("m11 desktop survives crashing client",
           "APP-CRASHCLIENT-OK" in serial

@@ -5,9 +5,12 @@
  * public Win32 API documentation.  Loader contract: GS points at a
  * TEB (Self +0x30, PEB +0x60, LastErrorValue +0x68), PEB+0x30 is a
  * zeroed 64 KiB heap arena, the DLL gets a per-process writable
- * .data/.bss, and DllEntry is NOT called by the M6 loader (all state
- * is lazily initialised).  Processes are single-threaded in M6, so
- * the heap and the VirtualAlloc table need no locking yet.
+ * .data/.bss.  Since M11 fase 5 the loader calls DllEntry
+ * (DLL_PROCESS_ATTACH) and TLS callbacks before the app entry,
+ * LoadLibrary/FreeLibrary run them at runtime, and CreateThread
+ * gives real threads.  The heap and VirtualAlloc table are NOT
+ * internally locked (declared): concurrent allocation from two
+ * threads needs the app's own synchronisation.
  *
  * Handle encoding: standard handles are the Win32 values -10/-11/-12
  * themselves; file handles are native_fd + 0x1000.
@@ -255,8 +258,11 @@ WIN32API BOOL WriteConsoleA(HANDLE hConsoleOutput, const void *lpBuffer,
                      lpNumberOfCharsWritten, NULL);
 }
 
+static BOOL close_thread_handle(HANDLE h);
 WIN32API BOOL CloseHandle(HANDLE hObject)
 {
+    if (close_thread_handle(hObject))
+        return TRUE;
     intptr_t v = (intptr_t)hObject;
     if (v == -10 || v == -11 || v == -12)
         return TRUE; /* standard handles are not closable resources */
@@ -679,9 +685,10 @@ WIN32API BOOL VirtualFree(LPVOID lpAddress, SIZE_T dwSize, DWORD dwFreeType)
 BOOL DllEntry(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpReserved);
 static void *volatile g_dll_anchor = (void *)DllEntry;
 
-/* DLL entry point.  The M6 loader does not call it (declared in the
- * README); it exists so the image has a sane entry RVA and returns
- * TRUE for every reason, like a minimal DllMain. */
+/* DLL entry point: called by the loader stub / LoadLibrary
+ * wrapper with DLL_PROCESS_ATTACH and by FreeLibrary with
+ * DLL_PROCESS_DETACH (M11 fase 5).  State stays lazily
+ * initialised, so it simply returns TRUE. */
 BOOL DllEntry(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpReserved)
 {
     (void)hinstDLL;
@@ -689,4 +696,337 @@ BOOL DllEntry(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpReserved)
     (void)lpReserved;
     (void)g_dll_anchor; /* read so the relocation slot is real */
     return TRUE;
+}
+
+/* ---- M11 fase 5: module loader, TLS, threads ---- */
+
+typedef BOOL (*dll_main_fn)(HINSTANCE, DWORD, LPVOID);
+typedef void (*tls_callback_fn)(HINSTANCE, DWORD, LPVOID);
+
+static void run_tls_callbacks(uint64_t callbacks_va, uint64_t base,
+                              DWORD reason)
+{
+    if (!callbacks_va)
+        return;
+    tls_callback_fn *arr = (tls_callback_fn *)(uintptr_t)callbacks_va;
+    for (int i = 0; arr[i]; i++)
+        arr[i]((HINSTANCE)(uintptr_t)base, reason, NULL);
+}
+
+WIN32API HMODULE LoadLibraryA(LPCSTR lpLibFileName)
+{
+    if (!lpLibFileName) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+    tushi_win_module_info_t info;
+    int64_t rc = sys3(TUSHI_SYS_WIN_LOAD_LIBRARY,
+                      (uint64_t)(uintptr_t)lpLibFileName,
+                      (uint64_t)(uintptr_t)&info, 0);
+    if (rc < 0) {
+        map_error(rc);
+        if (rc == -TUSHI_ENOENT)
+            SetLastError(ERROR_MOD_NOT_FOUND);
+        return NULL;
+    }
+    if (info.newly_loaded) {
+        run_tls_callbacks(info.tls_callbacks, info.base,
+                          DLL_PROCESS_ATTACH);
+        if (info.entry) {
+            dll_main_fn main_fn =
+                (dll_main_fn)(uintptr_t)info.entry;
+            if (!main_fn((HINSTANCE)(uintptr_t)info.base,
+                         DLL_PROCESS_ATTACH, NULL)) {
+                tushi_win_module_info_t dummy;
+                sys4(TUSHI_SYS_WIN_FREE_LIBRARY, info.base, 1,
+                     (uint64_t)(uintptr_t)&dummy, 0);
+                SetLastError(ERROR_DLL_INIT_FAILED);
+                return NULL;
+            }
+        }
+    }
+    return (HMODULE)(uintptr_t)info.base;
+}
+
+WIN32API BOOL FreeLibrary(HMODULE hLibModule)
+{
+    if (!hLibModule) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    tushi_win_module_info_t info;
+    int64_t rc = sys4(TUSHI_SYS_WIN_FREE_LIBRARY,
+                      (uint64_t)(uintptr_t)hLibModule, 0,
+                      (uint64_t)(uintptr_t)&info, 0);
+    if (rc < 0) {
+        map_error(rc);
+        return FALSE;
+    }
+    if (info.newly_loaded) { /* this free unmaps: detach first */
+        run_tls_callbacks(info.tls_callbacks, info.base,
+                          DLL_PROCESS_DETACH);
+        if (info.entry) {
+            dll_main_fn main_fn =
+                (dll_main_fn)(uintptr_t)info.entry;
+            main_fn((HINSTANCE)(uintptr_t)info.base,
+                    DLL_PROCESS_DETACH, NULL);
+        }
+    }
+    rc = sys4(TUSHI_SYS_WIN_FREE_LIBRARY,
+              (uint64_t)(uintptr_t)hLibModule, 1,
+              (uint64_t)(uintptr_t)&info, 0);
+    if (rc < 0) {
+        map_error(rc);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+WIN32API HMODULE GetModuleHandleA(LPCSTR lpModuleName)
+{
+    tushi_win_module_info_t info;
+    int64_t rc = sys3(TUSHI_SYS_WIN_GET_MODULE,
+                      (uint64_t)(uintptr_t)lpModuleName,
+                      (uint64_t)(uintptr_t)&info, 0);
+    if (rc < 0) {
+        map_error(rc);
+        if (rc == -TUSHI_ENOENT)
+            SetLastError(ERROR_MOD_NOT_FOUND);
+        return NULL;
+    }
+    return (HMODULE)(uintptr_t)rc;
+}
+
+WIN32API FARPROC GetProcAddress(HMODULE hModule, LPCSTR lpProcName)
+{
+    if (!hModule || !lpProcName) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+    uint64_t addr = 0;
+    int64_t rc = sys4(TUSHI_SYS_WIN_GET_PROC,
+                      (uint64_t)(uintptr_t)hModule,
+                      (uint64_t)(uintptr_t)lpProcName,
+                      (uint64_t)(uintptr_t)&addr, 0);
+    if (rc < 0) {
+        map_error(rc);
+        if (rc == -TUSHI_ENOENT)
+            SetLastError(ERROR_PROC_NOT_FOUND);
+        return NULL;
+    }
+    return (FARPROC)(uintptr_t)addr;
+}
+
+/* Explicit TLS: slot array at TEB+0x1480 (ThreadLocalStorage-
+ * Pointer at TEB+0x58), allocation bitmap at TEB+0x1680 shared
+ * with the kernel's implicit-TLS allocator. */
+#define TEB_TLS_SLOTS_OFFSET 0x1480u
+#define TEB_TLS_BITMAP_OFFSET 0x1680u
+static uint64_t *tls_slots(void)
+{
+    return (uint64_t *)(uintptr_t)(gs_read64(0x30) +
+                                   TEB_TLS_SLOTS_OFFSET);
+}
+static uint64_t *tls_bitmap(void)
+{
+    return (uint64_t *)(uintptr_t)(gs_read64(0x30) +
+                                   TEB_TLS_BITMAP_OFFSET);
+}
+
+WIN32API DWORD TlsAlloc(void)
+{
+    uint64_t *bitmap = tls_bitmap();
+    for (int i = 0; i < 64; i++) {
+        if (!(*bitmap & (1ULL << i))) {
+            *bitmap |= 1ULL << i;
+            tls_slots()[i] = 0;
+            return (DWORD)i;
+        }
+    }
+    SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+    return TLS_OUT_OF_INDEXES;
+}
+
+WIN32API BOOL TlsFree(DWORD dwTlsIndex)
+{
+    if (dwTlsIndex >= 64 ||
+        !(*tls_bitmap() & (1ULL << dwTlsIndex))) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    *tls_bitmap() &= ~(1ULL << dwTlsIndex);
+    tls_slots()[dwTlsIndex] = 0;
+    return TRUE;
+}
+
+WIN32API LPVOID TlsGetValue(DWORD dwTlsIndex)
+{
+    if (dwTlsIndex >= 64 ||
+        !(*tls_bitmap() & (1ULL << dwTlsIndex))) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+    SetLastError(ERROR_SUCCESS);
+    return (LPVOID)(uintptr_t)tls_slots()[dwTlsIndex];
+}
+
+WIN32API BOOL TlsSetValue(DWORD dwTlsIndex, LPVOID lpTlsValue)
+{
+    if (dwTlsIndex >= 64 ||
+        !(*tls_bitmap() & (1ULL << dwTlsIndex))) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    tls_slots()[dwTlsIndex] = (uint64_t)(uintptr_t)lpTlsValue;
+    return TRUE;
+}
+
+/* Threads: handle = tid + 0x2000; a small table caches the exit
+ * code after WaitForSingleObject reaps the thread. */
+#define THREAD_HANDLE_BASE 0x2000
+#define MAX_THREAD_HANDLES 16
+static struct {
+    int tid;
+    int done;
+    DWORD code;
+} g_threads[MAX_THREAD_HANDLES];
+
+/* Entry stack layout from the kernel: [rsp]=0, [rsp+8]=start,
+ * [rsp+16]=param (SYSRET cannot deliver RCX). */
+__asm__(
+    ".globl thread_trampoline\n"
+    "thread_trampoline:\n"
+    "  mov 8(%rsp), %rax\n"
+    "  mov 16(%rsp), %rcx\n"
+    "  sub $40, %rsp\n"
+    "  call *%rax\n"
+    "  mov %eax, %ecx\n"
+    "  call ExitThread\n"
+    "  hlt\n");
+void thread_trampoline(void);
+
+WIN32API HANDLE CreateThread(LPSECURITY_ATTRIBUTES lpThreadAttributes,
+                             SIZE_T dwStackSize,
+                             LPTHREAD_START_ROUTINE lpStartAddress,
+                             LPVOID lpParameter, DWORD dwCreationFlags,
+                             LPDWORD lpThreadId)
+{
+    (void)lpThreadAttributes;
+    (void)dwStackSize; /* fixed 64 KiB stack, declared */
+    if (!lpStartAddress || dwCreationFlags != 0) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+    DWORD tid = 0;
+    int64_t rc = sys4(TUSHI_SYS_WIN_CREATE_THREAD,
+                      (uint64_t)(uintptr_t)thread_trampoline,
+                      (uint64_t)(uintptr_t)lpStartAddress,
+                      (uint64_t)(uintptr_t)lpParameter,
+                      (uint64_t)(uintptr_t)&tid);
+    if (rc < 0) {
+        map_error(rc);
+        return NULL;
+    }
+    for (int i = 0; i < MAX_THREAD_HANDLES; i++) {
+        if (g_threads[i].tid == 0) {
+            g_threads[i].tid = (int)tid;
+            g_threads[i].done = 0;
+            g_threads[i].code = STILL_ACTIVE;
+            break;
+        }
+    }
+    if (lpThreadId)
+        *lpThreadId = tid;
+    return (HANDLE)(uintptr_t)(tid + THREAD_HANDLE_BASE);
+}
+
+WIN32API void ExitThread(DWORD dwExitCode)
+{
+    sys3(TUSHI_SYS_WIN_EXIT_THREAD, dwExitCode, 0, 0);
+    for (;;)
+        __asm__ volatile("hlt");
+}
+
+WIN32API DWORD GetCurrentThreadId(void)
+{
+    int64_t tid = sys3(TUSHI_SYS_WIN_GET_TID, 0, 0, 0);
+    return tid < 0 ? 0 : (DWORD)tid;
+}
+
+static int thread_table_index(HANDLE h)
+{
+    intptr_t v = (intptr_t)h;
+    if (v < THREAD_HANDLE_BASE || v >= THREAD_HANDLE_BASE + 100000)
+        return -1;
+    int tid = (int)(v - THREAD_HANDLE_BASE);
+    for (int i = 0; i < MAX_THREAD_HANDLES; i++)
+        if (g_threads[i].tid == tid)
+            return i;
+    return -1;
+}
+
+static BOOL close_thread_handle(HANDLE h)
+{
+    int i = thread_table_index(h);
+    if (i < 0)
+        return FALSE;
+    g_threads[i].tid = 0;
+    g_threads[i].done = 0;
+    return TRUE;
+}
+
+WIN32API DWORD WaitForSingleObject(HANDLE hHandle, DWORD dwMilliseconds)
+{
+    int i = thread_table_index(hHandle);
+    if (i < 0) {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return WAIT_FAILED;
+    }
+    if (g_threads[i].done)
+        return WAIT_OBJECT_0;
+    uint64_t timeout_ticks = dwMilliseconds == INFINITE
+                                 ? UINT64_MAX
+                                 : (dwMilliseconds + 9) / 10;
+    DWORD code = 0;
+    int64_t rc = sys4(TUSHI_SYS_WIN_WAIT_THREAD,
+                      (uint64_t)g_threads[i].tid, timeout_ticks,
+                      (uint64_t)(uintptr_t)&code, 0);
+    if (rc < 0) {
+        map_error(rc);
+        return WAIT_FAILED;
+    }
+    if (rc == 0)
+        return WAIT_TIMEOUT;
+    g_threads[i].done = 1;
+    g_threads[i].code = code;
+    return WAIT_OBJECT_0;
+}
+
+WIN32API BOOL GetExitCodeThread(HANDLE hThread, LPDWORD lpExitCode)
+{
+    int i = thread_table_index(hThread);
+    if (i < 0 || !lpExitCode) {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+    if (!g_threads[i].done) {
+        DWORD code = 0;
+        int64_t rc = sys4(TUSHI_SYS_WIN_WAIT_THREAD,
+                          (uint64_t)g_threads[i].tid, 0,
+                          (uint64_t)(uintptr_t)&code, 0);
+        if (rc == 1) {
+            g_threads[i].done = 1;
+            g_threads[i].code = code;
+        }
+    }
+    *lpExitCode = g_threads[i].done ? g_threads[i].code : STILL_ACTIVE;
+    return TRUE;
+}
+
+WIN32API void Sleep(DWORD dwMilliseconds)
+{
+    uint64_t ticks = (dwMilliseconds + 9) / 10;
+    if (ticks == 0 && dwMilliseconds > 0)
+        ticks = 1;
+    sys3(TUSHI_SYS_SLEEP, ticks, 0, 0);
 }
