@@ -144,6 +144,9 @@ void sem_post(sem_t *s);
 void sched_init(uint64_t init_kstack_top);
 task_t *task_current(void);
 task_t *task_by_pid(int pid);
+/* Slot i in [0,TASK_MAX): task or NULL when free (M12 execve
+ * de-exec thread scan). Caller must tolerate state changes. */
+task_t *task_by_index(int i);
 int task_count_active(void);
 uint64_t sched_total_syscalls(void);
 void sched_count_syscall(void);

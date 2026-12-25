@@ -40,6 +40,7 @@
 _Noreturn void enter_user(uint64_t rip, uint64_t rsp, uint64_t arg,
                           uint64_t arg2);
 _Noreturn void enter_user_frame(const user_frame_t *f);
+void display_process_exit(process_t *p); /* display.c (M7) */
 
 static process_t g_procs[TASK_MAX];
 static mutex_t g_exec_mutex; /* serializes scratch + loaders */
@@ -244,7 +245,8 @@ static const char *const g_env[] = {
 /* Build argc/argv/envp/auxv on the user stack. Returns initial
  * RSP (16-aligned, argc at [rsp]) or 0 on error. */
 static uint64_t build_user_stack(process_t *p, int argc,
-                                 const char *const *argv, int uid,
+                                 const char *const *argv, int envc,
+                                 const char *const *envp, int uid,
                                  int gid,
                                  const elf64_info_t *elf, uint64_t bias,
                                  uint64_t entry, uint64_t interp_base,
@@ -256,10 +258,16 @@ static uint64_t build_user_stack(process_t *p, int argc,
     /* Strings first, growing down from the top. We stage the whole
      * block in buf[] indexed from its end. */
     uint64_t off = sizeof(buf);
-    uint64_t argv_va[16];
-    uint64_t env_va[8];
-    if (argc < 0 || argc > 15)
+    uint64_t argv_va[32];
+    uint64_t env_va[32];
+    if (argc < 0 || argc > 32 || envc < 0 || envc > 32)
         return 0;
+    if (!envp) { /* spawn default environment */
+        envp = g_env;
+        envc = 0;
+        while (g_env[envc])
+            envc++;
+    }
     /* AT_RANDOM bytes. */
     off -= 16;
     uint64_t rng = pit_ticks() * 0x9e3779b97f4a7c15ULL ^
@@ -272,15 +280,12 @@ static uint64_t build_user_stack(process_t *p, int argc,
         buf[off + i] = (uint8_t)rng;
     }
     uint64_t random_va = top - (sizeof(buf) - off);
-    int envc = 0;
-    for (int i = 0; g_env[i]; i++)
-        envc++;
     for (int i = envc - 1; i >= 0; i--) {
-        uint64_t n = kstrlen(g_env[i]) + 1;
+        uint64_t n = kstrlen(envp[i]) + 1;
         if (n > off)
             return 0;
         off -= n;
-        memcpy(buf + off, g_env[i], (size_t)n);
+        memcpy(buf + off, envp[i], (size_t)n);
         env_va[i] = top - (sizeof(buf) - off);
     }
     uint64_t execfn_va = 0;
@@ -309,7 +314,7 @@ static uint64_t build_user_stack(process_t *p, int argc,
     sp = (strings_va - block) & ~15ULL;
     if (sp < top - USER_STACK_PAGES * PAGE + PAGE)
         return 0;
-    uint64_t q[64];
+    uint64_t q[128];
     int qi = 0;
     q[qi++] = (uint64_t)argc;
     for (int i = 0; i < argc; i++)
@@ -1536,20 +1541,29 @@ void process_exec_warmup(void)
     }
 }
 
-int process_spawn(const spawn_opts_t *opts)
+/* Load a program image (ELF native/Linux or PE Windows) into a
+ * fresh process_t whose task is already attached (spawn: new
+ * task; execve: the calling task, borrowed). On failure the
+ * caller frees the image; nothing in the task is committed
+ * except gs_base for PE (execve saves/restores it). Personality
+ * is reported, not applied. argv/envp are kernel copies; envp
+ * NULL selects the spawn default environment. */
+static int load_program_image(process_t *p, const char *path,
+                              int argc, const char *const *argv,
+                              int envc, const char *const *envp,
+                              uint64_t force_base,
+                              int *personality_out)
 {
-    if (!opts || !opts->path || opts->argc < 0 || opts->argc > 15)
-        return -TUSHI_EINVAL;
     tushi_stat_t st;
-    int rc = vfs_stat_kernel(opts->path, &st);
+    int rc = vfs_stat_kernel(path, &st);
     if (rc != 0)
         return rc;
     if (st.is_dir)
-        return -TUSHI_ENOEXEC;
-    if (!vfs_exec_allowed(opts->uid, opts->gid, st.perms,
+        return -TUSHI_EACCES; /* Linux execve on a directory */
+    if (!vfs_exec_allowed(p->task->uid, p->task->gid, st.perms,
                           st.owner_uid, st.owner_gid))
         return -TUSHI_EACCES;
-    rc = vfs_ancestors_ok_kernel(opts->path, opts->uid, opts->gid);
+    rc = vfs_ancestors_ok_kernel(path, p->task->uid, p->task->gid);
     if (rc != 0)
         return rc;
 
@@ -1557,7 +1571,7 @@ int process_spawn(const spawn_opts_t *opts)
     uint8_t *buf = NULL;
     uint64_t size = 0;
     int nframes = 0;
-    rc = scratch_load(opts->path, EXEC_SCRATCH, &buf, &size,
+    rc = scratch_load(path, EXEC_SCRATCH, &buf, &size,
                       &nframes);
     if (rc != 0) {
         mutex_unlock(&g_exec_mutex);
@@ -1566,24 +1580,14 @@ int process_spawn(const spawn_opts_t *opts)
     /* TOCTOU: re-check the file actually loaded. */
     {
         tushi_stat_t st2;
-        if (vfs_stat_kernel(opts->path, &st2) != 0 ||
+        if (vfs_stat_kernel(path, &st2) != 0 ||
             st2.inode != st.inode || st2.size != size ||
-            !vfs_exec_allowed(opts->uid, opts->gid, st2.perms,
+            !vfs_exec_allowed(p->task->uid, p->task->gid, st2.perms,
                               st2.owner_uid, st2.owner_gid)) {
             scratch_free(EXEC_SCRATCH, nframes);
             mutex_unlock(&g_exec_mutex);
             return -TUSHI_EACCES;
         }
-    }
-
-    int err = 0;
-    process_t *p = proc_begin_stack(path_basename(opts->path), opts->uid,
-                              opts->gid, opts->caps,
-                              opts->parent_pid, &err, 1);
-    if (!p) {
-        scratch_free(EXEC_SCRATCH, nframes);
-        mutex_unlock(&g_exec_mutex);
-        return err;
     }
 
     int is_elf = size >= 4 && buf[0] == 0x7f && buf[1] == 'E' &&
@@ -1602,7 +1606,7 @@ int process_spawn(const spawn_opts_t *opts)
             /* Static-PIE: no interpreter to apply relocations. */
             klog(LOG_WARN, "exec",
                  "ELF %s needs dynamic relocations, unsupported",
-                 opts->path);
+                 path);
             rc = -TUSHI_ENOEXEC;
             goto out_fail;
         }
@@ -1622,7 +1626,7 @@ int process_spawn(const spawn_opts_t *opts)
                 kstrcmp(info.interp, "/lib/ld-tushi.so.1") != 0) {
                 klog(LOG_WARN, "exec",
                      "dynamic ELF %s interp=%s not supported",
-                     opts->path, info.interp);
+                     path, info.interp);
                 rc = -TUSHI_ENOEXEC;
                 goto out_fail;
             }
@@ -1651,16 +1655,16 @@ int process_spawn(const spawn_opts_t *opts)
                 goto out_fail;
             klog(LOG_INFO, "exec",
                  "dynamic ELF %s via ld-tushi base=%x main_entry=%x",
-                 opts->path, interp_base, main_entry);
+                 path, interp_base, main_entry);
         }
         p->entry = entry;
         p->image_base = bias + info.load_min;
         p->brk_base = p->brk_cur =
             align_up(bias + info.load_max, PAGE);
-        p->task->personality = info.has_tushi_note
-                                   ? PERSONALITY_NATIVE
-                                   : PERSONALITY_LINUX;
-        if (p->task->personality == PERSONALITY_LINUX) {
+        *personality_out = info.has_tushi_note
+                               ? PERSONALITY_NATIVE
+                               : PERSONALITY_LINUX;
+        if (*personality_out == PERSONALITY_LINUX) {
             /* Kernel rt_sigreturn restorer stub page (RX):
              * mov rax,15; syscall; int3. */
             vmm_t v;
@@ -1682,17 +1686,16 @@ int process_spawn(const spawn_opts_t *opts)
             p->sig_restorer_va = SIG_RESTORER_VA;
         }
         const char *argv_default[1];
-        const char *const *argv = opts->argv;
-        int argc = opts->argc;
         if (argc == 0) {
-            argv_default[0] = opts->path;
+            argv_default[0] = path;
             argv = argv_default;
             argc = 1;
         }
-        uint64_t rsp = build_user_stack(p, argc, argv, opts->uid,
-                                        opts->gid, &info, bias,
+        uint64_t rsp = build_user_stack(p, argc, argv, envc, envp,
+                                        p->task->uid, p->task->gid,
+                                        &info, bias,
                                         main_entry, interp_base,
-                                        opts->path);
+                                        path);
         if (!rsp) {
             rc = -TUSHI_ENOMEM;
             goto out_fail;
@@ -1702,12 +1705,12 @@ int process_spawn(const spawn_opts_t *opts)
         p->arg2 = rsp + 8; /* argv array */
     } else if (is_pe) {
         uint64_t entry = 0, base = 0;
-        rc = load_pe_image(p, buf, size, opts->force_base,
-                           path_basename(opts->path), &entry, &base);
+        rc = load_pe_image(p, buf, size, force_base,
+                           path_basename(path), &entry, &base);
         if (rc != 0)
             goto out_fail;
         p->entry = entry;
-        p->task->personality = PERSONALITY_WINDOWS;
+        *personality_out = PERSONALITY_WINDOWS;
         /* Fake return address 0 at [rsp], rsp%16==8 like a call. */
         uint64_t zero = 0;
         if (proc_write_bytes(p, USER_STACK_TOP - 8, &zero, 8) != 0) {
@@ -1724,12 +1727,197 @@ int process_spawn(const spawn_opts_t *opts)
 
     scratch_free(EXEC_SCRATCH, nframes);
     mutex_unlock(&g_exec_mutex);
-    return proc_start(p);
+    return 0;
 
 out_fail:
     scratch_free(EXEC_SCRATCH, nframes);
     mutex_unlock(&g_exec_mutex);
-    return proc_fail(p, rc);
+    return rc;
+}
+
+int process_spawn(const spawn_opts_t *opts)
+{
+    if (!opts || !opts->path || opts->argc < 0 || opts->argc > 15)
+        return -TUSHI_EINVAL;
+    int err = 0;
+    process_t *p = proc_begin_stack(path_basename(opts->path),
+                                    opts->uid, opts->gid, opts->caps,
+                                    opts->parent_pid, &err, 1);
+    if (!p)
+        return err;
+    /* Inherit cwd/umask from the spawning task when there is one
+     * (M12); init-spawned services keep the defaults. */
+    task_t *parent = opts->parent_pid > 1
+                         ? task_by_pid(opts->parent_pid)
+                         : NULL;
+    if (parent) {
+        memcpy(p->task->cwd, parent->cwd, sizeof(p->task->cwd));
+        p->task->umask = parent->umask;
+    }
+    int personality = PERSONALITY_NATIVE;
+    int rc = load_program_image(p, opts->path, opts->argc, opts->argv,
+                                0, NULL, opts->force_base,
+                                &personality);
+    if (rc != 0)
+        return proc_fail(p, rc);
+    p->task->personality = personality;
+    return proc_start(p);
+}
+
+
+
+/* Fresh image without a task (execve): PML4 + user stack.
+ * p->task is borrowed from the caller for loader checks. */
+static process_t *proc_alloc_image(task_t *borrowed, int *err)
+{
+    process_t *p = proc_slot_alloc();
+    if (!p) {
+        *err = -TUSHI_ENOMEM;
+        return NULL;
+    }
+    p->task = borrowed;
+    p->refcount = 1;
+    p->leader_pid = borrowed->id;
+    p->mmap_next = MMAP_BASE;
+    uint64_t pml4 = frame_alloc_zero();
+    if (!pml4 || proc_track(p, pml4) != 0) {
+        if (pml4)
+            frame_free(pml4);
+        memset(p, 0, sizeof(*p));
+        *err = -TUSHI_ENOMEM;
+        return NULL;
+    }
+    p->pml4_phys = pml4;
+    uint64_t *dst = phys_ptr(pml4);
+    uint64_t *src = phys_ptr(kernel_pml4_phys());
+    for (int i = 256; i < 512; i++)
+        dst[i] = src[i];
+    vmm_t v;
+    proc_vmm(p, &v);
+    for (uint32_t i = 0; i < USER_STACK_PAGES; i++) {
+        uint64_t va = USER_STACK_TOP - (uint64_t)(i + 1) * PAGE;
+        if (map_user_page(p, &v, va,
+                          VMM_PRESENT | VMM_USER | VMM_WRITE |
+                              VMM_NX) != 0) {
+            for (int j = 0; j < p->frame_count; j++)
+                if (p->frames[j])
+                    frame_free(p->frames[j]);
+            memset(p, 0, sizeof(*p));
+            *err = -TUSHI_ENOMEM;
+            return NULL;
+        }
+    }
+    return p;
+}
+
+static void proc_free_image(process_t *p)
+{
+    for (int i = 0; i < p->frame_count; i++)
+        if (p->frames[i])
+            frame_free(p->frames[i]);
+    memset(p, 0, sizeof(*p));
+}
+
+int process_execve(const char *path, int argc,
+                   const char *const *argv, int envc,
+                   const char *const *envp)
+{
+    task_t *t = task_current();
+    if (!t->is_user || !path)
+        return -TUSHI_EPERM;
+    process_t *op = t->proc;
+    if (t->is_thread || t->tgid != t->id)
+        return -TUSHI_ENOSYS; /* non-leader exec: declared */
+    if (op->fb_va)
+        return -TUSHI_ENOSYS; /* display server cannot exec */
+    for (int i = 0; i < PROCESS_MAX_SHM; i++)
+        if (op->shm_maps[i].va)
+            return -TUSHI_ENOSYS; /* shm surfaces: declared */
+    if (op->exec_busy)
+        return -TUSHI_EAGAIN;
+    op->exec_busy = 1;
+
+    int err = 0;
+    process_t *np = proc_alloc_image(t, &err);
+    if (!np) {
+        op->exec_busy = 0;
+        return err;
+    }
+    /* Loader may touch gs_base (PE TEB) before failing: save. */
+    uint64_t saved_gs = t->gs_base;
+    int personality = PERSONALITY_NATIVE;
+    int rc = load_program_image(np, path, argc, argv, envc, envp, 0,
+                                &personality);
+    if (rc != 0) {
+        t->gs_base = saved_gs;
+        proc_free_image(np);
+        op->exec_busy = 0;
+        return rc; /* original image fully intact */
+    }
+    /* De-exec: kill the other threads now that the new image is
+     * known good, and wait for them to leave the old address
+     * space. Blocked threads wake with EINTR and die at signal
+     * delivery; the wait is bounded and honest on timeout. */
+    if (op->refcount > 1) {
+        for (int i = 0; i < TASK_MAX; i++) {
+            task_t *o = task_by_index(i);
+            if (o && o != t && o->proc == op &&
+                o->state != TASK_ZOMBIE)
+                signal_send(o, 9 /* SIGKILL */);
+        }
+        int waited = 0;
+        while (op->refcount > 1 && waited < 500) {
+            task_sleep(1);
+            waited++;
+        }
+        if (op->refcount > 1) {
+            t->gs_base = saved_gs;
+            proc_free_image(np);
+            op->exec_busy = 0;
+            return -TUSHI_EAGAIN;
+        }
+    }
+    /* Commit. Signal dispositions: caught -> SIG_DFL, SIG_IGN
+     * and SIG_DFL preserved (Linux execve rules). */
+    memcpy(np->sigactions, op->sigactions, sizeof(np->sigactions));
+    for (int i = 0; i < PROCESS_MAX_SIGNALS; i++) {
+        if (np->sigactions[i].handler > 1) {
+            np->sigactions[i].handler = 0;
+            np->sigactions[i].flags = 0;
+            np->sigactions[i].restorer = 0;
+            np->sigactions[i].mask = 0;
+        }
+    }
+    for (int fd = 0; fd < TASK_FD_MAX; fd++)
+        if (t->fds[fd] != FD_CLOSED &&
+            (t->fd_flags[fd] & FD_FLAG_CLOEXEC))
+            fd_close(t, fd);
+    np->task = t;
+    t->proc = np;
+    t->pml4_phys = np->pml4_phys;
+    t->personality = personality;
+    t->fs_base = 0;
+    if (personality != PERSONALITY_WINDOWS)
+        t->gs_base = 0; /* PE loader already set the new TEB */
+    t->clear_tid_addr = 0;
+    t->resume.valid = 0;
+    t->exit_signal = 0;
+    t->group_exit_pending = 0;
+    t->in_kernel = 0; /* dispatch never returns to clear it */
+    {
+        const char *base = path_basename(path);
+        int i = 0;
+        for (; i < TASK_NAME_MAX - 1 && base[i]; i++)
+            t->name[i] = base[i];
+        t->name[i] = '\0';
+    }
+    hal_write_cr3(np->pml4_phys);
+    display_process_exit(op);
+    proc_free_image(op);
+    klog(LOG_INFO, "proc", "execve %s pid=%u pers=%u entry=%x",
+         t->name, (uint64_t)t->id, (uint64_t)personality,
+         np->entry);
+    process_enter_current();
 }
 
 _Noreturn void process_enter_current(void)
@@ -1744,8 +1932,6 @@ _Noreturn void process_enter_current(void)
         enter_user_frame(&t->resume);
     enter_user(p->entry, p->user_stack_top, p->arg, p->arg2);
 }
-
-void display_process_exit(process_t *p); /* display.c (M7) */
 
 void process_reap(task_t *t)
 {

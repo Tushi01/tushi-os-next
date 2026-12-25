@@ -79,6 +79,7 @@ typedef struct process {
      * space are freed only when it reaches 0. */
     int refcount;
     int leader_pid;
+    int exec_busy; /* an execve load is in flight (M12) */
     sigaction_t sigactions[PROCESS_MAX_SIGNALS];
     uint64_t sig_restorer_va; /* kernel-provided rt_sigreturn stub */
     win_module_t win_modules[PROCESS_MAX_WIN_MODULES];
@@ -110,6 +111,20 @@ typedef struct {
 } spawn_opts_t;
 int process_spawn(const spawn_opts_t *opts);
 
+/* Replace the calling task's image (Linux execve, M12). path,
+ * argv and envp are kernel copies, path absolute normalized.
+ * On success never returns (enters ring 3 in the new image,
+ * same pid/tgid, fds minus FD_CLOEXEC, cwd/umask/uid/gid/caps
+ * and blocked/pending signals preserved, caught handlers reset
+ * to SIG_DFL, SIG_IGN kept). On failure returns negative
+ * TUSHI_E* with the original image fully intact. Other threads
+ * are killed after a successful load (de-exec); exec from a
+ * non-leader thread and exec with fb/shm mappings are honest
+ * ENOSYS. No setuid bit exists in TushiFS perms, so no
+ * privilege escalation is possible through exec. */
+int process_execve(const char *path, int argc,
+                   const char *const *argv, int envc,
+                   const char *const *envp);
 /* Pre-create kernel page-table levels for the exec scratch
  * windows so frame accounting around spawns is stable. */
 void process_exec_warmup(void);

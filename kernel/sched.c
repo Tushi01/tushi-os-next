@@ -208,6 +208,13 @@ static void task_clear(task_t *t)
 
 task_t *task_current(void) { return g_current; }
 
+task_t *task_by_index(int i)
+{
+    if (i < 0 || i >= TASK_MAX || g_tasks[i].state == TASK_FREE)
+        return NULL;
+    return &g_tasks[i];
+}
+
 task_t *task_by_pid(int pid)
 {
     for (int i = 0; i < TASK_MAX; i++)
