@@ -2325,6 +2325,11 @@ int process_mprotect(uint64_t addr, uint64_t len, uint64_t prot)
         if (addr < s1 && s0 < end)
             return -TUSHI_EINVAL;
     }
+    if (p->fb_va) { /* framebuffer: as munmap, review */
+        uint64_t s1 = p->fb_va + p->fb_pages * PAGE;
+        if (addr < s1 && p->fb_va < end)
+            return -TUSHI_EINVAL;
+    }
     uint64_t flags = VMM_USER;
     if (prot != 0)
         flags |= VMM_PRESENT;

@@ -384,10 +384,8 @@ static uint8_t rtc_read(uint8_t reg)
 }
 static uint32_t bcd(uint8_t v) { return (v >> 4) * 10 + (v & 0x0F); }
 
-int64_t sys_time(uint64_t user_out)
+void sys_time_kernel(tushi_time_t *out)
 {
-    if (!user_range_writable(user_out, sizeof(tushi_time_t)))
-        return -TUSHI_EFAULT;
     tushi_time_t tm;
     memset(&tm, 0, sizeof(tm));
     /* Wait out an update-in-progress, bounded. */
@@ -425,6 +423,15 @@ int64_t sys_time(uint64_t user_out)
             tm.hour = 0;
     }
     tm.ticks = pit_ticks();
+    *out = tm;
+}
+
+int64_t sys_time(uint64_t user_out)
+{
+    if (!user_range_writable(user_out, sizeof(tushi_time_t)))
+        return -TUSHI_EFAULT;
+    tushi_time_t tm;
+    sys_time_kernel(&tm);
     return copy_to_user(user_out, &tm, sizeof(tm)) == 0
                ? 0 : -TUSHI_EFAULT;
 }

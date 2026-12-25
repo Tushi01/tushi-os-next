@@ -118,6 +118,15 @@ static int ancestors_ok(task_t *t, const char *path)
 {
     if (t->uid == 0)
         return 0;
+    /* Review: "/" itself is an ancestor of every absolute path;
+     * chmod 0700 / must actually close the tree. */
+    if (path[0] == '/' && path[1] != '\0') {
+        tushifs_stat_t rst;
+        if (tushifs_stat(&g_fs, "/", &rst) != 0)
+            return -TUSHI_ENOENT;
+        if (!perm_ok(t, &rst, 1))
+            return -TUSHI_EACCES;
+    }
     char prefix[PATH_MAX];
     for (int i = 1; path[i]; i++) {
         if (path[i] != '/')
@@ -1012,6 +1021,12 @@ int64_t vfs_pread_kernel(task_t *t, int fd, void *buf, uint64_t len,
     if (of->is_dir) {
         mutex_unlock(&g_fs_mutex);
         return -TUSHI_EISDIR;
+    }
+    if (!of->can_read) {
+        /* Review: pread/mmap-file must not read through a
+         * write-only fd (open checked write perm only). */
+        mutex_unlock(&g_fs_mutex);
+        return -TUSHI_EBADF;
     }
     if (!fd_identity_ok(of)) {
         mutex_unlock(&g_fs_mutex);

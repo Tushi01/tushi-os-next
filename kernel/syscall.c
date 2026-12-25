@@ -1223,8 +1223,10 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         uint64_t ts[2];
         if (a1 == 0) { /* CLOCK_REALTIME from the RTC */
             tushi_time_t tm;
-            if (sys_time((uint64_t)(uintptr_t)&tm) != 0)
-                return -L_EIO;
+            /* Review: sys_time takes a USER pointer; passing a
+             * kernel stack address always failed validation, so
+             * CLOCK_REALTIME always returned EIO. */
+            sys_time_kernel(&tm);
             /* days-from-civil (Howard Hinnant's algorithm) */
             int64_t y = tm.year - (tm.month <= 2);
             uint64_t era = (uint64_t)(y >= 0 ? y : y - 399) / 400;

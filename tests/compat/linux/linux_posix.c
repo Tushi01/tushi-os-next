@@ -395,6 +395,26 @@ void _start(void)
               0, 74);
     }
     put("LINUX-REVIEW-SIG-FUTEX-OK\n");
+    /* Review: pread/mmap through a write-only fd must fail;
+     * CLOCK_REALTIME must return a plausible epoch. */
+    fd = lx_openat(LX_AT_FDCWD, "/home/pread-probe",
+                   LX_O_WRONLY | LX_O_CREAT, 0);
+    CHECK(fd >= 0, 75);
+    CHECK(lx_write(fd, "secret", 6) == 6, 76);
+    CHECK(lx_sys6(LX_SYS_PREAD64, fd, (lx_long)buf, 6, 0, 0, 0) ==
+          -9 /* EBADF */, 77);
+    {
+        long m = lx_mmap(0, 4096, LX_PROT_READ, LX_MAP_PRIVATE,
+                         fd, 0);
+        CHECK(m < 0 && m > -4096, 78);
+    }
+    lx_close((int)fd);
+    {
+        struct lx_timespec rt = {0, 0};
+        CHECK(lx_clock_gettime(0, &rt) == 0 &&
+              rt.tv_sec > 1700000000L, 79);
+    }
+    put("LINUX-REVIEW-PREAD-CLOCK-OK\n");
     put("LINUX-POSIX-APP-OK\n");
     lx_exit_group(11);
 }
