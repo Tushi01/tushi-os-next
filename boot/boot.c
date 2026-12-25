@@ -6,10 +6,11 @@
  * jumps to the kernel entry with a tushi_boot_info pointer in RDI
  * (System V AMD64 convention, ADR-005).
  *
- * Honest limits (M1): segments are copied into pages allocated as
- * EfiLoaderCode; per-segment W^X page protections are NOT applied here
- * because UEFI identity-maps memory — the kernel applies its own page
- * tables in Milestone 2. No Secure Boot verification yet.
+ * Segments are copied into pages allocated as EfiLoaderCode at their
+ * paddr; the kernel is linked higher-half (vaddr != paddr, M2) so we
+ * jump to the entry's physical address and the kernel switches to its
+ * own page tables. Per-segment W^X is applied by the kernel (M2).
+ * No Secure Boot verification yet.
  *
  * Recovery path: if kernel.elf is missing or invalid, the bootloader
  * prints the error on the UEFI console and COM1, then stalls in a
@@ -176,8 +177,9 @@ efi_status efi_main(efi_handle image, efi_system_table *st)
     root->close(root);
 
     /* --- Validate ELF and map PT_LOAD segments --- */
-    uint64_t entry = 0, lo = 0, hi = 0;
-    if (elf64_validate(img, file_size, &entry, &lo, &hi) != ELF_OK)
+    uint64_t entry = 0, entry_phys = 0, lo = 0, hi = 0;
+    if (elf64_validate_ex(img, file_size, &entry, &entry_phys, &lo, &hi) !=
+        ELF_OK)
         boot_fail("kernel-invalid", L"kernel.elf is not a valid x86-64 ELF");
     uint64_t alloc_base = lo & ~0xfffULL;
     uint64_t alloc_pages = (align_up(hi, 4096) - alloc_base) / 4096;
@@ -284,7 +286,7 @@ exited:
     __asm__ volatile("cli");
     register uint64_t r_stack __asm__("rax") = info->stack_top;
     register uint64_t r_info __asm__("rdi") = (uint64_t)(uintptr_t)info;
-    register uint64_t r_entry __asm__("rbx") = entry;
+    register uint64_t r_entry __asm__("rbx") = entry_phys;
     __asm__ volatile(
         "mov %%rax, %%rsp\n\t"
         "and $-16, %%rsp\n\t"

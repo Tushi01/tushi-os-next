@@ -1,14 +1,61 @@
-/* Tushi Kernel — Milestone 1 entry.
+/* Tushi Kernel — Milestone 2: kernel foundation.
  *
- * Validates the boot-info block, brings up COM1 logging, accounts the
- * UEFI memory map, draws the Tushi OS NEXT identity screen on the GOP
- * framebuffer, emits deterministic serial markers for the automated boot
- * test, then halts cleanly. GDT/IDT/PMM/VMM/scheduler are Milestone 2+. */
+ * Boot sequence (ADR-006):
+ *  Phase 1 (identity mapping left by UEFI, executing at the physical
+ *  alias of the higher-half-linked kernel, RIP-relative accesses only):
+ *  serial + structured log, boot-info validation, copy boot-info and
+ *  memory map, PMM from the UEFI map, build kernel page tables
+ *  (higher-half kernel W^X, direct map, framebuffer, heap, stacks with
+ *  guard pages, temporary identity for the transition).
+ *  Phase 2 (own page tables, higher-half): drop identity, GDT/TSS,
+ *  IDT + PIC + PIT, self-tests (PMM/VMM W^X/heap/timer/int3), M2
+ *  identity screen, deterministic markers, idle halt.
+ *
+ * FAULT_MODE builds (tests) trigger one induced CPU fault after init
+ * so the boot test can assert the exception dump + controlled panic.
+ *   1 unmapped read   2 write to .rodata (WP)   3 execute heap (NX)
+ *   4 divide by zero  5 write stack guard page
+ */
 #include <stdint.h>
 #include <stddef.h>
 #include "tushi/boot_info.h"
 #include "memmap.h"
 #include "fb.h"
+#include "log.h"
+#include "serial.h"
+#include "hal.h"
+#include "gdt.h"
+#include "idt.h"
+#include "pic.h"
+#include "pit.h"
+#include "pmm.h"
+#include "vmm.h"
+#include "heap.h"
+
+#ifndef FAULT_MODE
+#define FAULT_MODE 0
+#endif
+
+/* VA layout (ADR-006). */
+#define KERNEL_VBASE 0xFFFFFFFF80000000ULL
+#define KERNEL_PBASE 0x100000ULL
+#define DIRECT_BASE  0xFFFF800000000000ULL
+#define FB_VBASE     0xFFFF900000000000ULL
+#define HEAP_VBASE   0xFFFFA00000000000ULL
+#define HEAP_PAGES   256u /* 1 MiB fixed arena in M2 */
+#define STACK_VBASE  0xFFFFB00000000000ULL /* guard page at base */
+#define STACK_PAGES  16u
+#define STACK_TOP    (STACK_VBASE + 4096 + STACK_PAGES * 4096ULL)
+#define IST_VBASE    0xFFFFB00000100000ULL /* guard page at base */
+#define IST_PAGES    4u
+#define IST_TOP      (IST_VBASE + 4096 + IST_PAGES * 4096ULL)
+#define SCRATCH_VA   0xFFFFC00000000000ULL
+#define PAGE         4096ULL
+#define HUGE         (2ULL * 1024 * 1024)
+
+extern char __text_start[], __text_end[];
+extern char __rodata_start[], __rodata_end[];
+extern char __data_start[], __bss_end[];
 
 void *memset(void *dst, int c, size_t n)
 {
@@ -24,74 +71,465 @@ void *memcpy(void *dst, const void *src, size_t n)
     return dst;
 }
 
-/* --- COM1 serial console, 115200 8N1 --- */
-static inline void outb(uint16_t port, uint8_t v)
+framebuffer g_fb;
+int g_fb_ok;
+
+static tushi_boot_info g_boot;
+static uint8_t g_memmap_copy[128 * 1024];
+static pmm_t g_pmm;
+static vmm_t g_vmm;
+static heap_t g_heap;
+static uint64_t g_max_phys;
+static uint64_t g_bitmap_phys;
+static uint64_t g_ram_mib;
+
+static uint64_t align_down(uint64_t v, uint64_t a) { return v & ~(a - 1); }
+static uint64_t align_up(uint64_t v, uint64_t a)
 {
-    __asm__ volatile("outb %0, %1" : : "a"(v), "Nd"(port));
+    return (v + a - 1) & ~(a - 1);
 }
-static inline uint8_t inb(uint16_t port)
+static uint64_t kern_va2pa(uint64_t va) { return va - KERNEL_VBASE + KERNEL_PBASE; }
+
+/* Raw deterministic markers for the boot test (exact text, once each). */
+static void marker_u64(const char *name, uint64_t v)
 {
-    uint8_t v;
-    __asm__ volatile("inb %1, %0" : "=a"(v) : "Nd"(port));
-    return v;
-}
-static void serial_init(void)
-{
-    outb(0x3f9, 0x00);
-    outb(0x3fb, 0x80);
-    outb(0x3f8, 0x01);
-    outb(0x3f9, 0x00);
-    outb(0x3fb, 0x03);
-    outb(0x3fc, 0x03);
-}
-static void serial_putc(char c)
-{
-    for (int i = 0; i < 100000 && (inb(0x3fd) & 0x20) == 0; i++) { }
-    outb(0x3f8, (uint8_t)c);
-}
-static void serial_puts(const char *s)
-{
-    while (*s) {
-        if (*s == '\n') serial_putc('\r');
-        serial_putc(*s++);
-    }
-}
-static void serial_putu(uint64_t v)
-{
-    char buf[21];
+    char buf[20];
     int i = 0;
-    if (v == 0) { serial_putc('0'); return; }
+    serial_puts(name);
+    if (v == 0) serial_putc('0');
     while (v) { buf[i++] = (char)('0' + v % 10); v /= 10; }
     while (i) serial_putc(buf[--i]);
+    serial_putc('\n');
 }
 
-static _Noreturn void halt_forever(void)
+static int buf_putu(char *buf, int pos, uint64_t v);
+static int buf_puts(char *buf, int pos, const char *s);
+
+#define CHECK(cond, msg) do { if (!(cond)) panic(msg); } while (0)
+
+/* --- VMM callbacks. The entry trampoline maps the higher-half VA
+ * range during phase 1, so absolute function pointers are callable
+ * before and after the page-table switch. */
+static void *p2v_identity(uint64_t pa, void *ctx)
 {
-    for (;;)
-        __asm__ volatile("cli; hlt");
+    (void)ctx;
+    return (void *)(uintptr_t)pa;
+}
+static void *p2v_direct(uint64_t pa, void *ctx)
+{
+    (void)ctx;
+    return (void *)(uintptr_t)(DIRECT_BASE + pa);
+}
+static uint64_t alloc_frame_cb(void *ctx)
+{
+    (void)ctx;
+    return pmm_alloc_frame(&g_pmm);
+}
+static void map_range_4k(uint64_t va, uint64_t pa, uint64_t len,
+                         uint64_t flags)
+{
+    for (uint64_t off = 0; off < len; off += PAGE)
+        CHECK(vmm_map(&g_vmm, va + off, pa + off, flags) == 0,
+              "VMM MAP FAILED");
 }
 
-static framebuffer g_fb;
-static int g_fb_ok;
-
-static _Noreturn void panic(const char *msg)
+static uint64_t alloc_zeroed_frame(void)
 {
-    serial_puts("[kernel] PANIC: ");
-    serial_puts(msg);
-    serial_puts("\nTUSHI-NEXT-PANIC\n");
-    if (g_fb_ok) {
-        fb_gradient(&g_fb, 0x3a0a12, 0x12040a);
-        fb_draw_text(&g_fb, 40, 40, "TUSHI OS NEXT - KERNEL PANIC",
-                     0xffffff, 3);
-        fb_draw_text(&g_fb, 40, 90, msg, 0xffb3ba, 2);
+    uint64_t pa = pmm_alloc_frame(&g_pmm);
+    CHECK(pa != 0, "PMM OUT OF FRAMES");
+    memset((void *)(uintptr_t)pa, 0, PAGE); /* identity phase */
+    return pa;
+}
+
+/* ---------------- phase 1: identity, build page tables ---------------- */
+
+static void pmm_setup(const tushi_boot_info *info)
+{
+    /* Highest RAM-ish physical address (MMIO/reserved excluded). */
+    g_max_phys = 0;
+    const uint8_t *p = g_memmap_copy;
+    for (uint64_t off = 0; off + info->memmap_desc_size <= info->memmap_size;
+         off += info->memmap_desc_size) {
+        const tushi_mem_desc *d = (const tushi_mem_desc *)(p + off);
+        if (d->type == TUSHI_MEM_MMIO || d->type == TUSHI_MEM_MMIO_PORT ||
+            d->type == TUSHI_MEM_RESERVED || d->type == TUSHI_MEM_UNUSABLE)
+            continue;
+        uint64_t end = d->physical_start + d->number_of_pages * PAGE;
+        if (end > g_max_phys) g_max_phys = end;
     }
-    halt_forever();
+    if (g_max_phys > 64ULL * 1024 * 1024 * 1024) {
+        klog(LOG_WARN, "pmm", "RAM above 64 GiB not managed in M2");
+        g_max_phys = 64ULL * 1024 * 1024 * 1024;
+    }
+    CHECK(g_max_phys >= 32ULL * 1024 * 1024, "TOO LITTLE RAM");
+
+    uint64_t bitmap_bytes = pmm_bitmap_bytes_needed(g_max_phys);
+    /* Place the bitmap in a conventional region, preferably above the
+     * 16 MiB direct-map window whose kernel pages get restricted. */
+    g_bitmap_phys = 0;
+    for (int pass = 0; pass < 2 && !g_bitmap_phys; pass++) {
+        for (uint64_t off = 0;
+             off + info->memmap_desc_size <= info->memmap_size;
+             off += info->memmap_desc_size) {
+            const tushi_mem_desc *d = (const tushi_mem_desc *)(p + off);
+            if (d->type != TUSHI_MEM_CONVENTIONAL) continue;
+            uint64_t start = d->physical_start;
+            uint64_t end = start + d->number_of_pages * PAGE;
+            uint64_t cand = align_up(start, PAGE);
+            if (pass == 0 && cand < 16ULL * 1024 * 1024)
+                cand = 16ULL * 1024 * 1024;
+            if (cand + bitmap_bytes <= end &&
+                (cand + bitmap_bytes <= info->kernel_base ||
+                 cand >= info->kernel_base + info->kernel_size)) {
+                g_bitmap_phys = cand;
+                break;
+            }
+        }
+    }
+    CHECK(g_bitmap_phys != 0, "NO ROOM FOR PMM BITMAP");
+    CHECK(pmm_init(&g_pmm, (uint8_t *)(uintptr_t)g_bitmap_phys,
+                   bitmap_bytes, g_max_phys) == 0, "PMM INIT FAILED");
+
+    /* Free conventional RAM only. Loader/boot/runtime/ACPI regions stay
+     * reserved in M2: UEFI page tables and firmware data live there and
+     * reclaiming them safely is deferred (declared limit). */
+    for (uint64_t off = 0; off + info->memmap_desc_size <= info->memmap_size;
+         off += info->memmap_desc_size) {
+        const tushi_mem_desc *d = (const tushi_mem_desc *)(p + off);
+        if (d->type == TUSHI_MEM_CONVENTIONAL)
+            pmm_free_region(&g_pmm, d->physical_start,
+                            d->number_of_pages * PAGE);
+    }
+    pmm_reserve_region(&g_pmm, 0, 1024 * 1024); /* low 1 MiB + frame 0 */
+    pmm_reserve_region(&g_pmm, info->kernel_base, info->kernel_size);
+    pmm_reserve_region(&g_pmm, g_bitmap_phys, bitmap_bytes);
+    if (info->fb_base)
+        pmm_reserve_region(&g_pmm, info->fb_base, info->fb_size);
+    klog(LOG_INFO, "pmm", "usable pages=%u free=%u max_phys=%x",
+         g_pmm.usable_frames, g_pmm.free_frames, g_max_phys);
 }
 
-/* Append decimal v to buf at pos; returns new pos. buf must be big enough. */
+static void vmm_build(const tushi_boot_info *info)
+{
+    uint64_t pml4 = alloc_zeroed_frame();
+    CHECK(vmm_init(&g_vmm, pml4, p2v_identity, alloc_frame_cb, NULL) == 0,
+          "VMM INIT FAILED");
+
+    const uint64_t P = VMM_PRESENT, W = VMM_WRITE, NX = VMM_NX,
+                   G = VMM_GLOBAL;
+    /* Kernel higher-half, W^X per segment. */
+    map_range_4k((uint64_t)__text_start, kern_va2pa((uint64_t)__text_start),
+                 (uint64_t)__text_end - (uint64_t)__text_start, P | G);
+    map_range_4k((uint64_t)__rodata_start,
+                 kern_va2pa((uint64_t)__rodata_start),
+                 (uint64_t)__rodata_end - (uint64_t)__rodata_start,
+                 P | NX | G);
+    map_range_4k((uint64_t)__data_start, kern_va2pa((uint64_t)__data_start),
+                 (uint64_t)__bss_end - (uint64_t)__data_start,
+                 P | W | NX | G);
+
+    /* Direct map of RAM: 4 KiB pages for the first 16 MiB (so the
+     * kernel-image alias can be made read-only below), 2 MiB above. */
+    uint64_t direct_4k = g_max_phys < 16ULL * 1024 * 1024
+                             ? align_up(g_max_phys, PAGE)
+                             : 16ULL * 1024 * 1024;
+    map_range_4k(DIRECT_BASE, 0, direct_4k, P | W | NX | G);
+    for (uint64_t pa = direct_4k; pa < align_up(g_max_phys, HUGE);
+         pa += HUGE)
+        CHECK(vmm_map_2m(&g_vmm, DIRECT_BASE + pa, pa, P | W | NX | G) == 0,
+              "DIRECT MAP FAILED");
+    /* The direct-map alias of the kernel image must not be a writable
+     * back door around W^X: make it read-only + NX. */
+    uint64_t kpa = info->kernel_base;
+    uint64_t kend = align_up(info->kernel_base + info->kernel_size, PAGE);
+    for (uint64_t pa = kpa; pa < kend; pa += PAGE) {
+        uint64_t old = 0;
+        CHECK(vmm_unmap(&g_vmm, DIRECT_BASE + pa, &old) == 0 && old == pa,
+              "DIRECT ALIAS UNMAP FAILED");
+        CHECK(vmm_map(&g_vmm, DIRECT_BASE + pa, pa, P | NX | G) == 0,
+              "DIRECT ALIAS REMAP FAILED");
+    }
+
+    /* Framebuffer: 2 MiB pages, PAT write-combining (programmed below). */
+    if (g_fb_ok) {
+        uint64_t base = align_down(info->fb_base, HUGE);
+        uint64_t end = align_up(info->fb_base + info->fb_size, HUGE);
+        for (uint64_t pa = base; pa < end; pa += HUGE)
+            CHECK(vmm_map_2m(&g_vmm, FB_VBASE + (pa - base), pa,
+                             P | W | NX | G | VMM_PAT_PDE) == 0,
+                  "FB MAP FAILED");
+    }
+
+    /* Heap arena, kernel stack + IST stack (guard page left unmapped). */
+    for (uint32_t i = 0; i < HEAP_PAGES; i++)
+        CHECK(vmm_map(&g_vmm, HEAP_VBASE + i * PAGE, alloc_zeroed_frame(),
+                      P | W | NX | G) == 0, "HEAP MAP FAILED");
+    for (uint32_t i = 0; i < STACK_PAGES; i++)
+        CHECK(vmm_map(&g_vmm, STACK_VBASE + PAGE + i * PAGE,
+                      alloc_zeroed_frame(), P | W | NX | G) == 0,
+              "STACK MAP FAILED");
+    for (uint32_t i = 0; i < IST_PAGES; i++)
+        CHECK(vmm_map(&g_vmm, IST_VBASE + PAGE + i * PAGE,
+                      alloc_zeroed_frame(), P | W | NX | G) == 0,
+              "IST MAP FAILED");
+
+    /* Temporary identity map for the CR3 transition only; removed in
+     * phase 2 before any M2 marker is emitted. */
+    for (uint64_t pa = 0; pa < 16ULL * 1024 * 1024; pa += HUGE)
+        CHECK(vmm_map_2m(&g_vmm, pa, pa, P | W) == 0,
+              "IDENTITY MAP FAILED");
+}
+
+static void cpu_enable_protections(void)
+{
+    uint32_t eax, ebx, ecx, edx;
+    hal_cpuid(0x80000001, 0, &eax, &ebx, &ecx, &edx);
+    CHECK(edx & (1u << 20), "CPU HAS NO NX SUPPORT");
+    hal_wrmsr(HAL_MSR_EFER, hal_rdmsr(HAL_MSR_EFER) | HAL_EFER_NXE);
+    /* PAT entry 4 = write-combining (01), used by the FB mapping. */
+    uint64_t pat = hal_rdmsr(HAL_MSR_PAT);
+    pat = (pat & ~(0xffULL << 32)) | (0x01ULL << 32);
+    hal_wrmsr(HAL_MSR_PAT, pat);
+    hal_write_cr4(hal_read_cr4() | (1ULL << 5) | (1ULL << 7)); /* PAE|PGE */
+    hal_write_cr0(hal_read_cr0() | HAL_CR0_WP);
+}
+
+void kernel_main_high(void); /* phase 2, runs higher-half */
+
+void kernel_main(const tushi_boot_info *info)
+{
+    serial_init();
+    klog(LOG_INFO, "kernel", "Tushi Kernel starting (M2 foundation)");
+
+    if (!info || info->magic != TUSHI_BOOT_MAGIC)
+        panic("BAD BOOT INFO MAGIC");
+    if (info->version != TUSHI_BOOT_VERSION)
+        panic("UNSUPPORTED BOOT INFO VERSION");
+    if (info->struct_size < sizeof(tushi_boot_info))
+        panic("BOOT INFO TOO SMALL");
+    /* Copy everything we need: the originals live in loader memory that
+     * is not mapped by our page tables. */
+    g_boot = *info;
+    CHECK(info->memmap_size <= sizeof(g_memmap_copy), "MEMMAP TOO BIG");
+    memcpy(g_memmap_copy, (const void *)(uintptr_t)info->memmap_addr,
+           (size_t)info->memmap_size);
+    g_boot.memmap_addr = 0; /* use g_memmap_copy from here on */
+    klog(LOG_INFO, "kernel", "boot info v%u ok", (uint64_t)info->version);
+
+    memmap_stats st = memmap_analyze(g_memmap_copy, info->memmap_size,
+                                     info->memmap_desc_size);
+    g_ram_mib = st.conventional_bytes / (1024 * 1024);
+    marker_u64("MEM_REGIONS=", st.regions);
+    marker_u64("RAM_MIB=", g_ram_mib);
+    serial_puts(info->acpi_rsdp ? "RSDP=present\n" : "RSDP=absent\n");
+
+    if (info->fb_base && info->fb_width >= 320 && info->fb_width <= 16384 &&
+        info->fb_height >= 200 && info->fb_height <= 16384 &&
+        info->fb_stride >= info->fb_width &&
+        info->fb_size >= (uint64_t)info->fb_stride * info->fb_height * 4 &&
+        info->fb_pixel_format <= TUSHI_PIXEL_BGRX) {
+        g_fb.pixels = (volatile uint32_t *)(uintptr_t)info->fb_base;
+        g_fb.width = info->fb_width;
+        g_fb.height = info->fb_height;
+        g_fb.stride = info->fb_stride;
+        g_fb.format = info->fb_pixel_format;
+        g_fb_ok = 1;
+    }
+    {
+        char fbline[64];
+        int pos = buf_puts(fbline, 0, "FB=");
+        pos = buf_putu(fbline, pos, info->fb_width);
+        pos = buf_puts(fbline, pos, "x");
+        pos = buf_putu(fbline, pos, info->fb_height);
+        pos = buf_puts(fbline, pos, " STRIDE=");
+        pos = buf_putu(fbline, pos, info->fb_stride);
+        (void)pos;
+        serial_puts(fbline);
+        serial_putc('\n');
+    }
+
+    pmm_setup(info);
+    vmm_build(info);
+    cpu_enable_protections();
+    klog(LOG_INFO, "vmm", "page tables built, switching to higher-half");
+
+    /* Load CR3, switch to the guarded kernel stack, jump higher-half.
+     * Absolute symbol address = higher-half VA (linked there). */
+    register uint64_t r_cr3 __asm__("rax") = g_vmm.pml4_phys;
+    register uint64_t r_stack __asm__("rcx") = STACK_TOP;
+    register uint64_t r_entry __asm__("rbx") =
+        (uint64_t)(uintptr_t)kernel_main_high;
+    __asm__ volatile("mov %%rax, %%cr3\n\t"
+                     "mov %%rcx, %%rsp\n\t"
+                     "and $-16, %%rsp\n\t"
+                     "xor %%rbp, %%rbp\n\t"
+                     "jmp *%%rbx\n\t"
+                     :
+                     : "r"(r_cr3), "r"(r_stack), "r"(r_entry)
+                     : "memory");
+    __builtin_unreachable();
+}
+
+/* ---------------- phase 2: higher-half ---------------- */
+
+static void *kmalloc(uint64_t size)
+{
+    return heap_alloc(&g_heap, size, 16);
+}
+static void kfree(void *ptr)
+{
+    CHECK(heap_free(&g_heap, ptr) == 0, "KFREE INVALID POINTER");
+}
+
+static void selftest_pmm(void)
+{
+    uint64_t before = g_pmm.free_frames;
+    uint64_t f = pmm_alloc_frame(&g_pmm);
+    CHECK(f != 0 && pmm_is_used(&g_pmm, f) == 1, "PMM ALLOC FAILED");
+    volatile uint64_t *p = (volatile uint64_t *)(uintptr_t)(DIRECT_BASE + f);
+    *p = 0x54555348494e5854ULL;
+    CHECK(*p == 0x54555348494e5854ULL, "DIRECT MAP RW FAILED");
+    CHECK(pmm_free_frame(&g_pmm, f) == 0, "PMM FREE FAILED");
+    CHECK(pmm_free_frame(&g_pmm, f) == -1, "PMM DOUBLE FREE NOT DETECTED");
+    CHECK(g_pmm.free_frames == before, "PMM ACCOUNTING DRIFT");
+    marker_u64("PMM_TOTAL_PAGES=", g_pmm.usable_frames);
+    marker_u64("PMM_FREE_PAGES=", g_pmm.free_frames);
+    serial_puts("PMM-OK\n");
+}
+
+static void check_pte(uint64_t va, uint64_t must_set, uint64_t must_clear,
+                      const char *what)
+{
+    uint64_t pte = 0;
+    int level = 0;
+    if (vmm_walk(&g_vmm, va, &pte, &level) != 0)
+        panic(what);
+    if ((pte & must_set) != must_set || (pte & must_clear) != 0)
+        panic(what);
+}
+
+static void selftest_vmm(void)
+{
+    const uint64_t P = VMM_PRESENT, W = VMM_WRITE, NX = VMM_NX;
+    check_pte((uint64_t)__text_start, P, W | NX, "TEXT NOT RX");
+    check_pte((uint64_t)__rodata_start, P | NX, W, "RODATA NOT R+NX");
+    check_pte((uint64_t)__data_start, P | W | NX, 0, "DATA NOT RW+NX");
+    check_pte(HEAP_VBASE, P | W | NX, 0, "HEAP NOT RW+NX");
+    check_pte(STACK_TOP - PAGE, P | W | NX, 0, "STACK NOT RW+NX");
+    /* Guard pages and the removed identity map must be unmapped. */
+    CHECK(vmm_walk(&g_vmm, STACK_VBASE, NULL, NULL) != 0,
+          "STACK GUARD PAGE MAPPED");
+    CHECK(vmm_walk(&g_vmm, IST_VBASE, NULL, NULL) != 0,
+          "IST GUARD PAGE MAPPED");
+    CHECK(vmm_walk(&g_vmm, KERNEL_PBASE, NULL, NULL) != 0,
+          "IDENTITY MAP STILL PRESENT");
+    /* Direct-map alias of kernel text: read-only, no exec back door. */
+    check_pte(DIRECT_BASE + kern_va2pa((uint64_t)__text_start), P | NX, W,
+              "DIRECT KERNEL ALIAS WRITABLE");
+    CHECK(hal_rdmsr(HAL_MSR_EFER) & HAL_EFER_NXE, "NXE NOT ACTIVE");
+    CHECK(hal_read_cr0() & HAL_CR0_WP, "CR0.WP NOT ACTIVE");
+    /* Map / write / unmap / invlpg round-trip on a scratch VA. */
+    uint64_t f = pmm_alloc_frame(&g_pmm);
+    CHECK(f != 0, "SCRATCH FRAME ALLOC FAILED");
+    CHECK(vmm_map(&g_vmm, SCRATCH_VA, f, P | W | NX) == 0,
+          "SCRATCH MAP FAILED");
+    volatile uint64_t *sp = (volatile uint64_t *)(uintptr_t)SCRATCH_VA;
+    *sp = 0x1234567890abcdefULL;
+    CHECK(*sp == 0x1234567890abcdefULL, "SCRATCH RW FAILED");
+    uint64_t old = 0;
+    CHECK(vmm_unmap(&g_vmm, SCRATCH_VA, &old) == 0 && old == f,
+          "SCRATCH UNMAP FAILED");
+    hal_invlpg(SCRATCH_VA);
+    CHECK(vmm_walk(&g_vmm, SCRATCH_VA, NULL, NULL) != 0,
+          "SCRATCH STILL MAPPED AFTER UNMAP");
+    CHECK(pmm_free_frame(&g_pmm, f) == 0, "SCRATCH FRAME FREE FAILED");
+    serial_puts("VMM-OK\n");
+}
+
+static void selftest_heap(void)
+{
+    CHECK(heap_init(&g_heap, (void *)(uintptr_t)HEAP_VBASE,
+                    HEAP_PAGES * PAGE) == 0, "HEAP INIT FAILED");
+    enum { N = 64 };
+    static void *ptrs[N];
+    static uint64_t sizes[N];
+    uint64_t rng = 0x9e3779b97f4a7c15ULL;
+    for (int i = 0; i < N; i++) {
+        rng = rng * 6364136223846793005ULL + 1442695040888963407ULL;
+        sizes[i] = 16 + (rng >> 33) % 2048;
+        ptrs[i] = kmalloc(sizes[i]);
+        CHECK(ptrs[i] != NULL, "HEAP ALLOC FAILED");
+        CHECK(((uintptr_t)ptrs[i] & 15) == 0, "HEAP ALIGNMENT FAILED");
+        memset(ptrs[i], 0xA0 + i, (size_t)sizes[i]);
+    }
+    for (int i = 0; i < N; i += 2) kfree(ptrs[i]);
+    for (int i = 1; i < N; i += 2) {
+        const uint8_t *b = ptrs[i];
+        for (uint64_t j = 0; j < sizes[i]; j++)
+            CHECK(b[j] == (uint8_t)(0xA0 + i), "HEAP PATTERN CORRUPT");
+    }
+    void *big = heap_alloc(&g_heap, 128 * 1024, 4096);
+    CHECK(big != NULL && ((uintptr_t)big & 4095) == 0,
+          "HEAP BIG/ALIGNED ALLOC FAILED");
+    kfree(big);
+    for (int i = 1; i < N; i += 2) kfree(ptrs[i]);
+    CHECK(heap_free(&g_heap, ptrs[1]) == -1,
+          "HEAP DOUBLE FREE NOT DETECTED");
+    klog(LOG_INFO, "heap", "used=%u free=%u largest=%u allocs=%u frees=%u",
+         g_heap.used_bytes, heap_free_bytes(&g_heap),
+         heap_largest_free(&g_heap), g_heap.alloc_count, g_heap.free_count);
+    serial_puts("HEAP-OK\n");
+}
+
+static void selftest_timer(void)
+{
+    uint64_t t0 = pit_ticks();
+    uint64_t target = t0 + 30; /* 300 ms at 100 Hz */
+    uint64_t guard = 0;
+    while (pit_ticks() < target) {
+        hal_hlt(); /* woken by IRQ0 */
+        CHECK(++guard < 1000000, "TIMER NOT TICKING");
+    }
+    uint64_t elapsed = pit_ticks() - t0;
+    CHECK(elapsed >= 30 && elapsed < 200, "TIMER TICK COUNT IMPLAUSIBLE");
+    marker_u64("TIMER_TICKS=", elapsed);
+    serial_puts("TIMER-OK\n");
+}
+
+#if FAULT_MODE != 0
+#if FAULT_MODE == 2
+static const char ro_probe[] = "TUSHI-RODATA-PROBE";
+#endif
+static void trigger_fault(void)
+{
+    serial_puts("FAULT-ARMED\n");
+#if FAULT_MODE == 1
+    volatile uint64_t *p = (volatile uint64_t *)0x0000400000000000ULL;
+    (void)*p;
+#elif FAULT_MODE == 2
+    volatile char *p = (volatile char *)(uintptr_t)ro_probe;
+    *p = 'X';
+#elif FAULT_MODE == 3
+    uint8_t *code = kmalloc(64);
+    CHECK(code != NULL, "FAULT NX ALLOC FAILED");
+    code[0] = 0xc3; /* ret */
+    ((void (*)(void))(uintptr_t)code)();
+#elif FAULT_MODE == 4
+    __asm__ volatile("xor %%edx, %%edx\n\t"
+                     "mov $1, %%eax\n\t"
+                     "xor %%ecx, %%ecx\n\t"
+                     "div %%ecx\n\t" ::: "eax", "ecx", "edx");
+#elif FAULT_MODE == 5
+    volatile uint64_t *p = (volatile uint64_t *)(uintptr_t)STACK_VBASE;
+    *p = 1;
+#endif
+    panic("INDUCED FAULT DID NOT FAULT");
+}
+#endif
+
 static int buf_putu(char *buf, int pos, uint64_t v)
 {
-    char tmp[21];
+    char tmp[20];
     int i = 0;
     if (v == 0) tmp[i++] = '0';
     while (v) { tmp[i++] = (char)('0' + v % 10); v /= 10; }
@@ -106,94 +544,85 @@ static int buf_puts(char *buf, int pos, const char *s)
     return pos;
 }
 
-void kernel_main(const tushi_boot_info *info)
+static void draw_screen(void)
 {
-    serial_init();
-    serial_puts("[kernel] Tushi Kernel starting\n");
-
-    if (!info || info->magic != TUSHI_BOOT_MAGIC)
-        panic("BAD BOOT INFO MAGIC");
-    if (info->version != TUSHI_BOOT_VERSION)
-        panic("UNSUPPORTED BOOT INFO VERSION");
-    if (info->struct_size < sizeof(tushi_boot_info))
-        panic("BOOT INFO TOO SMALL");
-    serial_puts("[kernel] boot info v");
-    serial_putu(info->version);
-    serial_puts(" ok\n");
-
-    memmap_stats st = memmap_analyze(
-        (const void *)(uintptr_t)info->memmap_addr, info->memmap_size,
-        info->memmap_desc_size);
-    uint64_t ram_mib = st.conventional_bytes / (1024 * 1024);
-    serial_puts("[kernel] memory regions=");
-    serial_putu(st.regions);
-    serial_puts(" conventional MiB=");
-    serial_putu(ram_mib);
-    serial_puts("\n");
-    serial_puts("MEM_REGIONS=");
-    serial_putu(st.regions);
-    serial_puts("\nRAM_MIB=");
-    serial_putu(ram_mib);
-    serial_puts("\n");
-    serial_puts(info->acpi_rsdp ? "RSDP=present\n" : "RSDP=absent\n");
-
-    if (info->fb_base && info->fb_width >= 320 && info->fb_width <= 16384 &&
-        info->fb_height >= 200 && info->fb_height <= 16384 &&
-        info->fb_stride >= info->fb_width &&
-        info->fb_size >= (uint64_t)info->fb_stride * info->fb_height * 4 &&
-        info->fb_pixel_format <= TUSHI_PIXEL_BGRX) {
-        g_fb.pixels = (volatile uint32_t *)(uintptr_t)info->fb_base;
-        g_fb.width = info->fb_width;
-        g_fb.height = info->fb_height;
-        g_fb.stride = info->fb_stride ? info->fb_stride : info->fb_width;
-        g_fb.format = info->fb_pixel_format;
-        g_fb_ok = 1;
+    if (!g_fb_ok) {
+        klog(LOG_WARN, "fb", "no usable framebuffer");
+        return;
     }
-    serial_puts("FB=");
-    serial_putu(info->fb_width);
-    serial_puts("x");
-    serial_putu(info->fb_height);
-    serial_puts(" STRIDE=");
-    serial_putu(info->fb_stride);
-    serial_puts("\n");
+    fb_gradient(&g_fb, 0x0b1e4b, 0x0a7c86);
+    int32_t w = (int32_t)g_fb.width, h = (int32_t)g_fb.height;
+    int32_t pw = w * 3 / 4, ph = h / 2;
+    int32_t px = (w - pw) / 2, py = (h - ph) / 2;
+    fb_fill_rect(&g_fb, px, py, pw, ph, 0x10233f);
+    fb_fill_rect(&g_fb, px, py, pw, 4, 0x37e0c8);
+    fb_fill_rect(&g_fb, px, py + ph - 4, pw, 4, 0x37e0c8);
 
-    if (g_fb_ok) {
-        /* Identity screen: signature gradient, glass-ish panel, title. */
-        fb_gradient(&g_fb, 0x0b1e4b, 0x0a7c86);
-        int32_t w = (int32_t)g_fb.width, h = (int32_t)g_fb.height;
-        int32_t pw = w * 3 / 4, ph = h / 2;
-        int32_t px = (w - pw) / 2, py = (h - ph) / 2;
-        fb_fill_rect(&g_fb, px, py, pw, ph, 0x10233f);
-        fb_fill_rect(&g_fb, px, py, pw, 4, 0x37e0c8);
-        fb_fill_rect(&g_fb, px, py + ph - 4, pw, 4, 0x37e0c8);
+    const char *title = "TUSHI OS NEXT";
+    int32_t scale = w >= 900 ? 8 : 5;
+    int32_t tw = fb_text_width(title, scale);
+    fb_draw_text(&g_fb, (w - tw) / 2, py + 40, title, 0xffffff, scale);
 
-        const char *title = "TUSHI OS NEXT";
-        int32_t scale = w >= 900 ? 8 : 5;
-        int32_t tw = fb_text_width(title, scale);
-        fb_draw_text(&g_fb, (w - tw) / 2, py + 40, title, 0xffffff, scale);
+    const char *sub = "KERNEL FOUNDATION - MILESTONE 2";
+    int32_t sw = fb_text_width(sub, 3);
+    fb_draw_text(&g_fb, (w - sw) / 2, py + 40 + 7 * scale + 24, sub,
+                 0x9fe8dc, 3);
 
-        const char *sub = "FIRST BOOT - MILESTONE 1";
-        int32_t sw = fb_text_width(sub, 3);
-        fb_draw_text(&g_fb, (w - sw) / 2, py + 40 + 7 * scale + 24, sub,
-                     0x9fe8dc, 3);
+    char line[96];
+    int pos = 0;
+    pos = buf_puts(line, pos, "RAM ");
+    pos = buf_putu(line, pos, g_ram_mib);
+    pos = buf_puts(line, pos, " MIB  FREE ");
+    pos = buf_putu(line, pos, g_pmm.free_frames * PAGE / (1024 * 1024));
+    pos = buf_puts(line, pos, " MIB  TICKS ");
+    pos = buf_putu(line, pos, pit_ticks());
+    pos = buf_puts(line, pos, "  W+X ON");
+    int32_t lw = fb_text_width(line, 2);
+    fb_draw_text(&g_fb, (w - lw) / 2, py + ph - 56, line, 0xd7e6f5, 2);
+    klog(LOG_INFO, "fb", "identity screen drawn");
+}
 
-        char line[96];
-        int pos = 0;
-        pos = buf_puts(line, pos, "FB ");
-        pos = buf_putu(line, pos, info->fb_width);
-        pos = buf_puts(line, pos, "X");
-        pos = buf_putu(line, pos, info->fb_height);
-        pos = buf_puts(line, pos, "  FREE RAM ");
-        pos = buf_putu(line, pos, ram_mib);
-        pos = buf_puts(line, pos, " MIB  RSDP ");
-        pos = buf_puts(line, pos, info->acpi_rsdp ? "OK" : "ABSENT");
-        int32_t lw = fb_text_width(line, 2);
-        fb_draw_text(&g_fb, (w - lw) / 2, py + ph - 56, line, 0xd7e6f5, 2);
-        serial_puts("[kernel] identity screen drawn\n");
-    } else {
-        serial_puts("[kernel] WARNING no usable framebuffer\n");
-    }
+void kernel_main_high(void)
+{
+    /* Point VMM callbacks and PMM bitmap at higher-half VAs. */
+    g_vmm.phys_to_virt = p2v_direct;
+    g_vmm.alloc_frame = alloc_frame_cb;
+    g_pmm.bitmap = (uint8_t *)(uintptr_t)(DIRECT_BASE + g_bitmap_phys);
+    if (g_fb_ok)
+        g_fb.pixels = (volatile uint32_t *)(uintptr_t)(
+            FB_VBASE + (g_boot.fb_base & (HUGE - 1)));
 
+    /* Drop the temporary identity map. */
+    uint64_t *pml4 = (uint64_t *)(uintptr_t)(DIRECT_BASE + g_vmm.pml4_phys);
+    pml4[0] = 0;
+    hal_write_cr3(g_vmm.pml4_phys); /* flush non-global TLB entries */
+    klog(LOG_INFO, "vmm", "higher-half active, identity map removed");
+
+    gdt_init(STACK_TOP, IST_TOP);
+    uint16_t cs;
+    __asm__ volatile("mov %%cs, %0" : "=r"(cs));
+    CHECK(cs == GDT_KERNEL_CS, "GDT CS RELOAD FAILED");
+    serial_puts("GDT-OK\n");
+
+    idt_init();
+    pic_remap();
+    pit_init(100);
+    hal_sti();
+    __asm__ volatile("int3"); /* resumable #BP self-test */
+    serial_puts("IDT-OK\n");
+
+    selftest_pmm();
+    selftest_vmm();
+    selftest_heap();
+    selftest_timer();
+
+#if FAULT_MODE != 0
+    trigger_fault();
+#endif
+
+    draw_screen();
+    serial_puts("TUSHI-NEXT-M2-OK\n");
     serial_puts("TUSHI-NEXT-BOOT-OK\n");
-    halt_forever();
+    for (;;)
+        hal_hlt(); /* idle; timer IRQ keeps ticking */
 }

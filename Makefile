@@ -1,4 +1,4 @@
-# Tushi OS NEXT — build system (Milestone 0/1).
+# Tushi OS NEXT — build system (Milestone 2).
 # One command: `make` builds bootloader + kernel + ESP image.
 # `make test` runs host unit tests + QEMU boot tests (see TESTING.md).
 # `make run` boots the ESP image in QEMU with OVMF, serial on stdio.
@@ -21,10 +21,25 @@ COMMON_INC := -Icommon/include
 # Bootloader: UEFI application (PE32+, Microsoft x64 convention).
 BOOT_CFLAGS := -target x86_64-pc-win32-coff -ffreestanding -fno-builtin -fno-stack-protector \
                -fshort-wchar -mno-red-zone $(WARN) $(COMMON_INC) -O2
-# Kernel: freestanding ELF64, no red zone, no SSE (kernel must not rely on it).
+# Kernel: freestanding ELF64, higher-half (mcmodel=kernel), no red zone,
+# no SSE (kernel must not rely on it).
+KERN_INC := $(COMMON_INC) -Ikernel -Iarch/x86_64 -Imm -Idrivers
 KERN_CFLAGS := -target x86_64-unknown-elf -ffreestanding -fno-builtin -fno-stack-protector \
-               -fno-pic -mno-red-zone -mno-mmx -mno-sse -mno-sse2 \
-               $(WARN) $(COMMON_INC) -Ikernel -O2
+               -fno-pic -mcmodel=kernel -mno-red-zone -mno-mmx -mno-sse -mno-sse2 \
+               $(WARN) $(KERN_INC) -O2
+
+KERN_SRCS := kernel/main.c kernel/log.c drivers/serial.c \
+             arch/x86_64/gdt.c arch/x86_64/idt.c arch/x86_64/pic.c \
+             arch/x86_64/pit.c mm/pmm.c mm/vmm.c mm/heap.c
+KERN_ASM  := kernel/entry.S arch/x86_64/isr.S
+KERN_OBJS := $(patsubst %.c,$(BUILD)/%.o,$(KERN_SRCS)) \
+             $(patsubst %.S,$(BUILD)/%.o,$(KERN_ASM))
+KERN_HDRS := $(wildcard kernel/*.h arch/x86_64/*.h mm/*.h drivers/*.h \
+                        common/include/tushi/*.h)
+
+# Induced-fault kernel variants for the boot test (FAULT_MODE in main.c).
+FAULTS := pf-unmapped pf-ro pf-nx div0 pf-guard
+FAULT_ELFS := $(foreach f,$(FAULTS),$(BUILD)/kernel-fault-$(f).elf)
 
 .PHONY: all run test test-host test-boot clean
 all: $(ESP)
@@ -38,15 +53,31 @@ $(BUILD)/boot.o: boot/boot.c boot/uefi.h boot/elf.h common/include/tushi/boot_in
 $(BUILD)/BOOTX64.EFI: $(BUILD)/boot.o
 	$(LLDLINK) /subsystem:efi_application /entry:efi_main /out:$@ $<
 
-$(BUILD)/entry.o: kernel/entry.S | $(BUILD)
-	$(CLANG) -target x86_64-unknown-elf -c $< -o $@
-
-$(BUILD)/main.o: kernel/main.c kernel/fb.h kernel/font5x7.h kernel/memmap.h \
-                 common/include/tushi/boot_info.h | $(BUILD)
+$(BUILD)/%.o: %.c $(KERN_HDRS) | $(BUILD)
+	mkdir -p $(dir $@)
 	$(CLANG) $(KERN_CFLAGS) -c $< -o $@
 
-$(BUILD)/kernel.elf: $(BUILD)/entry.o $(BUILD)/main.o kernel/kernel.ld
-	$(LLD) -T kernel/kernel.ld -o $@ $(BUILD)/entry.o $(BUILD)/main.o
+$(BUILD)/%.o: %.S | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CLANG) -target x86_64-unknown-elf -c $< -o $@
+
+$(BUILD)/kernel.elf: $(KERN_OBJS) kernel/kernel.ld
+	$(LLD) -T kernel/kernel.ld -o $@ $(KERN_OBJS)
+
+# Fault variants: same objects, main.c recompiled with -DFAULT_MODE=n.
+define FAULT_RULE
+$(BUILD)/main-fault-$(1).o: kernel/main.c $(KERN_HDRS) | $(BUILD)
+	$(CLANG) $(KERN_CFLAGS) -DFAULT_MODE=$(2) -c $$< -o $$@
+$(BUILD)/kernel-fault-$(1).elf: $(BUILD)/main-fault-$(1).o \
+    $(filter-out $(BUILD)/kernel/main.o,$(KERN_OBJS)) kernel/kernel.ld
+	$(LLD) -T kernel/kernel.ld -o $$@ $(BUILD)/main-fault-$(1).o \
+	    $(filter-out $(BUILD)/kernel/main.o,$(KERN_OBJS))
+endef
+$(eval $(call FAULT_RULE,pf-unmapped,1))
+$(eval $(call FAULT_RULE,pf-ro,2))
+$(eval $(call FAULT_RULE,pf-nx,3))
+$(eval $(call FAULT_RULE,div0,4))
+$(eval $(call FAULT_RULE,pf-guard,5))
 
 $(ESP): $(BUILD)/BOOTX64.EFI $(BUILD)/kernel.elf scripts/make-esp.sh
 	./scripts/make-esp.sh $@ $(BUILD)/BOOTX64.EFI $(BUILD)/kernel.elf
@@ -58,11 +89,13 @@ test: test-host test-boot
 
 test-host: | $(BUILD)
 	$(HOST_CC) -std=c11 $(WARN) -fsanitize=address,undefined \
-	    $(COMMON_INC) -Iboot -Ikernel \
-	    tests/host/test_main.c -o $(BUILD)/host-tests
+	    $(COMMON_INC) -Iboot -Ikernel -Iarch/x86_64 -Imm -Idrivers \
+	    tests/host/test_main.c mm/pmm.c mm/vmm.c mm/heap.c \
+	    arch/x86_64/gdt.c arch/x86_64/idt.c \
+	    -o $(BUILD)/host-tests
 	./$(BUILD)/host-tests
 
-test-boot: $(ESP)
+test-boot: $(ESP) $(FAULT_ELFS)
 	$(PYTHON) tests/boot_test.py
 
 clean:

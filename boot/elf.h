@@ -57,10 +57,26 @@ static inline const elf64_phdr *elf64_phdr_at(const uint8_t *img, uint16_t i)
 }
 
 /* Validate an ELF64 x86-64 executable image. On ELF_OK, *entry_out is the
- * entry point and [load_lo, load_hi) is the physical span of PT_LOAD
- * segments (paddr based, memsz). */
+ * entry point virtual address, *entry_phys_out its physical address
+ * (segments may be linked higher-half: vaddr != paddr, M2), and
+ * [load_lo, load_hi) is the physical span of PT_LOAD segments. */
+static inline enum elf_result elf64_validate_ex(const uint8_t *img, size_t size,
+                                             uint64_t *entry_out,
+                                             uint64_t *entry_phys_out,
+                                             uint64_t *load_lo,
+                                             uint64_t *load_hi);
+
 static inline enum elf_result elf64_validate(const uint8_t *img, size_t size,
                                              uint64_t *entry_out,
+                                             uint64_t *load_lo,
+                                             uint64_t *load_hi)
+{
+    return elf64_validate_ex(img, size, entry_out, NULL, load_lo, load_hi);
+}
+
+static inline enum elf_result elf64_validate_ex(const uint8_t *img, size_t size,
+                                             uint64_t *entry_out,
+                                             uint64_t *entry_phys_out,
                                              uint64_t *load_lo,
                                              uint64_t *load_hi)
 {
@@ -93,18 +109,29 @@ static inline enum elf_result elf64_validate(const uint8_t *img, size_t size,
             return ELF_ERR_SEGMENT_RANGE;
         if (ph->paddr + ph->memsz < ph->paddr) return ELF_ERR_BAD_SEGMENT;
         if (ph->memsz == 0) continue;
-        if (ph->vaddr != ph->paddr) return ELF_ERR_BAD_SEGMENT;
         if (ph->paddr < 0x100000) return ELF_ERR_BAD_SEGMENT; /* below 1 MiB */
-        /* Entry must sit inside file-backed bytes of an executable load. */
-        if ((ph->flags & 1u) && eh->entry >= ph->paddr &&
-            eh->entry < ph->paddr + ph->filesz)
+        /* vaddr/paddr must be congruent modulo page size so the kernel
+         * can map the segment at its linked VA over the loaded PA. */
+        if ((ph->vaddr & 0xfffULL) != (ph->paddr & 0xfffULL))
+            return ELF_ERR_BAD_SEGMENT;
+        if (ph->vaddr + ph->memsz < ph->vaddr) return ELF_ERR_BAD_SEGMENT;
+        /* Entry must sit inside file-backed bytes of an executable load
+         * (virtual range; record the matching physical address). */
+        if ((ph->flags & 1u) && eh->entry >= ph->vaddr &&
+            eh->entry < ph->vaddr + ph->filesz) {
             entry_ok = 1;
-        /* Reject overlapping PT_LOAD segments. */
+            if (entry_phys_out)
+                *entry_phys_out = ph->paddr + (eh->entry - ph->vaddr);
+        }
+        /* Reject overlapping PT_LOAD segments, physical and virtual. */
         for (uint16_t j = 0; j < i; j++) {
             const elf64_phdr *q = elf64_phdr_at(img, j);
             if (q->type != ELF_PT_LOAD || q->memsz == 0) continue;
             if (ph->paddr < q->paddr + q->memsz &&
                 q->paddr < ph->paddr + ph->memsz)
+                return ELF_ERR_BAD_SEGMENT;
+            if (ph->vaddr < q->vaddr + q->memsz &&
+                q->vaddr < ph->vaddr + ph->memsz)
                 return ELF_ERR_BAD_SEGMENT;
         }
         loads++;
