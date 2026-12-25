@@ -5,14 +5,16 @@ un test non eseguito si dichiara NOT TESTED.
 
 ## Suite (stato attuale M13)
 
-1. **Host unit test** (`make test-host`, 15 suite in `tests/host/`,
+1. **Host unit test** (`make test-host`, 16 suite in `tests/host/`,
    ASan/UBSan): logica pura condivisa — ELF64/PE32+ ostili, PMM/VMM/
    heap/GDT/IDT, PCI/VirtIO decode, TushiFS, FAT32+SHA256/legacy
    pkg rifiutato, GPT, ACPI, net parser, gfx/scancode,
    AHCI/UHCI/AC97/NVMe decode, **security** (cred/capability,
    SHA-512 FIPS, Ed25519 RFC 8032 + negativi, pacchetto v2).
-   Baseline M13: **969 PASS / 0 FAIL** totali (M12 949 + 14
-   check interp path policy + 6 overlap pagine review M13).
+   Baseline: **979 PASS / 0 FAIL** totali (M13 969 + 10 check
+   fuzz track G: 620k input mutati deterministici su
+   ELF64/PE32+/TushiFS/path_resolve, `tools/fuzz.sh [scale]`
+   per run piu' lunghi; vedi SECURITY.md).
 2. **Boot test QEMU** (`make test-boot`, `tests/boot_test.py` +
    `tests/boot_m9m10.py`): boot ESP/GPT con OVMF, marker seriali
    esatti M1-M11, screendump PPM pixel-check (+PNG se PIL presente,
@@ -288,8 +290,8 @@ trigger push/pull_request/workflow_dispatch, log come artifact
 (`upload-artifact`, `if: always()`, retention 14 giorni):
 
 1. **host** (timeout 20m): apt clang/lld/gcc/make/python3/mtools,
-   `make` completa, `make test-host` con assert conteggi: 15 suite,
-   PASS totale >= 969, FAIL = 0.
+   `make` completa, `make test-host` con assert conteggi: 16 suite,
+   PASS totale >= 979, FAIL = 0.
 2. **boot** (timeout job 60m, step 50m): apt come sopra +
    qemu-system-x86/ovmf/python3-pil/sbsigntool (PIL apposta: niente
    SKIP PNG), verifica esplicita QEMU/OVMF/PIL presenti (assenza =
