@@ -39,6 +39,8 @@
 #include "vfs.h"
 #include "ps2.h"
 #include "display.h"
+#include "acpi.h"
+#include "apic.h"
 
 #ifndef FAULT_MODE
 #define FAULT_MODE 0
@@ -810,6 +812,40 @@ void kernel_main_high(void)
     selftest_vmm();
     selftest_heap();
     selftest_timer();
+
+    /* ACPI + APIC (M11 fase 4): parse MADT, then try to switch
+     * interrupts from PIC+PIT to LAPIC+IOAPIC with the LAPIC timer
+     * as tick source. Fallback to PIC+PIT is declared, with the
+     * reason, and is a supported configuration (\NOAPIC forces it
+     * for test/recovery). */
+    {
+        const acpi_info_t *ai = NULL;
+        if (g_acpi_rsdp && acpi_init(g_acpi_rsdp) == 0) {
+            ai = acpi_info();
+            marker_u64("ACPI_CPUS=", ai ? ai->cpu_count : 0);
+            serial_puts("ACPI-OK\n");
+        } else {
+            serial_puts("M9-SKIP-ACPI\n");
+        }
+        if (apic_init_bsp(ai,
+                          (g_boot.boot_flags &
+                           TUSHI_BOOT_FLAG_NOAPIC) != 0)) {
+            char line[96];
+            int pos = buf_puts(line, 0, "APIC-OK lapic_id=");
+            pos = buf_putu(line, pos, apic_bsp_id());
+            pos = buf_puts(line, pos, " ioapic=");
+            pos = buf_putu(line, pos, apic_ioapic_count());
+            pos = buf_puts(line, pos, " timer_counts=");
+            pos = buf_putu(line, pos, apic_timer_counts());
+            (void)pos;
+            serial_puts(line);
+            serial_putc('\n');
+        } else {
+            serial_puts("APIC-FALLBACK reason=");
+            serial_puts(apic_fallback_reason());
+            serial_puts(" pic-pit\n");
+        }
+    }
 
 #if FAULT_MODE != 0
     trigger_fault();

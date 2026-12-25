@@ -311,14 +311,9 @@ static void production_init(void)
 
 int m9_selftest(int level, int gate)
 {
-    /* ACPI parse (informational; CPU count declared, no SMP claim). */
-    if (g_acpi_rsdp && acpi_init(g_acpi_rsdp) == 0) {
-        const acpi_info_t *ai = acpi_info();
-        marker_u64("ACPI_CPUS=", ai ? ai->cpu_count : 0);
-        serial_puts("ACPI-OK\n");
-    } else {
-        serial_puts("M9-SKIP-ACPI\n");
-    }
+    /* ACPI parse + APIC switch happen in main.c phase 2 (M11
+     * fase 4), before the scheduler; markers ACPI-OK/APIC-OK or
+     * APIC-FALLBACK are already emitted by the time we run. */
 
     /* Destructive/network self-test ONLY behind the live/test
      * gate (M11 F4: \\SELFTEST on ESP or /etc/selftest on root;

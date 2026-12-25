@@ -69,7 +69,7 @@ void syscall_init(uint64_t init_kernel_rsp)
     /* Serial RX for stdin (M5): IRQ4 into the ring buffer. */
     irq_register(4, serial_irq);
     serial_rx_enable();
-    pic_unmask(4);
+    irq_unmask(4);
     klog(LOG_INFO, "syscall", "SYSCALL/SYSRET enabled, serial RX on");
 }
 

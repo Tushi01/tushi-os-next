@@ -32,12 +32,14 @@ KERN_SRCS := kernel/main.c kernel/log.c kernel/sched.c \
              kernel/process.c kernel/syscall.c kernel/display.c kernel/m3_test.c \
              kernel/m4_test.c kernel/m5_test.c kernel/m6_test.c \
              kernel/m9_test.c kernel/net.c kernel/acpi.c kernel/sha256.c \
+             kernel/smp.c \
              exec/elf64.c exec/pe32.c \
              drivers/serial.c drivers/ps2.c drivers/pci.c drivers/virtio_blk.c \
              drivers/ahci.c drivers/uhci.c drivers/ac97.c \
              drivers/virtio_net.c \
              fs/vfs.c fs/tushifs.c fs/gpt.c fs/fat32.c \
              arch/x86_64/gdt.c arch/x86_64/idt.c arch/x86_64/pic.c \
+             arch/x86_64/apic.c \
              arch/x86_64/pit.c mm/pmm.c mm/vmm.c mm/heap.c
 KERN_ASM  := kernel/entry.S arch/x86_64/isr.S arch/x86_64/switch.S
 KERN_OBJS := $(patsubst %.c,$(BUILD)/%.o,$(KERN_SRCS)) \

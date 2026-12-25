@@ -3,6 +3,7 @@
 #include "gdt.h"
 #include "hal.h"
 #include "pic.h"
+#include "apic.h"
 
 /* Implemented by the kernel (kernel/): structured exception logging
  * and the fatal-exception path. fatal=0 only for #BP. */
@@ -11,7 +12,7 @@ extern _Noreturn void panic_exception(regs_t *r);
 /* M3: ring-3 fault termination (kernel/process.c). */
 extern int handle_user_exception(regs_t *r);
 
-/* Stub entry points from isr.S, one per vector 0-47. */
+/* Stub entry points from isr.S, vectors 0-66 and 255. */
 #define ISR_EXTERN(n) extern void isr##n(void);
 ISR_EXTERN(0)  ISR_EXTERN(1)  ISR_EXTERN(2)  ISR_EXTERN(3)
 ISR_EXTERN(4)  ISR_EXTERN(5)  ISR_EXTERN(6)  ISR_EXTERN(7)
@@ -25,19 +26,28 @@ ISR_EXTERN(32) ISR_EXTERN(33) ISR_EXTERN(34) ISR_EXTERN(35)
 ISR_EXTERN(36) ISR_EXTERN(37) ISR_EXTERN(38) ISR_EXTERN(39)
 ISR_EXTERN(40) ISR_EXTERN(41) ISR_EXTERN(42) ISR_EXTERN(43)
 ISR_EXTERN(44) ISR_EXTERN(45) ISR_EXTERN(46) ISR_EXTERN(47)
+ISR_EXTERN(48) ISR_EXTERN(49) ISR_EXTERN(50) ISR_EXTERN(51)
+ISR_EXTERN(52) ISR_EXTERN(53) ISR_EXTERN(54) ISR_EXTERN(55)
+ISR_EXTERN(56) ISR_EXTERN(57) ISR_EXTERN(58) ISR_EXTERN(59)
+ISR_EXTERN(60) ISR_EXTERN(61) ISR_EXTERN(62) ISR_EXTERN(63)
+ISR_EXTERN(64) ISR_EXTERN(65) ISR_EXTERN(66) ISR_EXTERN(255)
 #undef ISR_EXTERN
 
-static void (*const g_stubs[48])(void) = {
+static void (*const g_stubs[67])(void) = {
     isr0,  isr1,  isr2,  isr3,  isr4,  isr5,  isr6,  isr7,
     isr8,  isr9,  isr10, isr11, isr12, isr13, isr14, isr15,
     isr16, isr17, isr18, isr19, isr20, isr21, isr22, isr23,
     isr24, isr25, isr26, isr27, isr28, isr29, isr30, isr31,
     isr32, isr33, isr34, isr35, isr36, isr37, isr38, isr39,
     isr40, isr41, isr42, isr43, isr44, isr45, isr46, isr47,
+    isr48, isr49, isr50, isr51, isr52, isr53, isr54, isr55,
+    isr56, isr57, isr58, isr59, isr60, isr61, isr62, isr63,
+    isr64, isr65, isr66,
 };
 
 static idt_gate g_idt[256] __attribute__((aligned(16)));
 static irq_handler_t g_irq_handlers[16];
+static irq_handler_t g_vector_handlers[256];
 
 struct __attribute__((packed)) idtr {
     uint16_t limit;
@@ -56,22 +66,8 @@ void idt_encode_gate(idt_gate *g, uint64_t handler, uint16_t selector,
     g->reserved = 0;
 }
 
-void idt_init(void)
+void idt_load(void)
 {
-    for (int i = 0; i < 256; i++) {
-        if (i < 48) {
-            /* Present interrupt gate (0x8E: P=1, DPL=0, type 0xE).
-             * #DF gets IST1: if the fault was caused by a bad stack,
-             * the handler still starts on a known-good one. */
-            uint8_t ist = (i == 8) ? 1 : 0;
-            idt_encode_gate(&g_idt[i],
-                            (uint64_t)(uintptr_t)g_stubs[i],
-                            GDT_KERNEL_CS, ist, 0x8E);
-        } else {
-            idt_encode_gate(&g_idt[i], 0, 0, 0, 0); /* not present */
-        }
-    }
-
     struct idtr idtr = {
         .limit = (uint16_t)(sizeof(g_idt) - 1),
         .base = (uint64_t)(uintptr_t)&g_idt[0],
@@ -79,10 +75,36 @@ void idt_init(void)
     __asm__ volatile("lidt %0" : : "m"(idtr) : "memory");
 }
 
+void idt_init(void)
+{
+    for (int i = 0; i < 256; i++) {
+        if (i < 67 || i == 255) {
+            /* Present interrupt gate (0x8E: P=1, DPL=0, type 0xE).
+             * #DF gets IST1: if the fault was caused by a bad stack,
+             * the handler still starts on a known-good one. */
+            uint8_t ist = (i == 8) ? 1 : 0;
+            uint64_t stub = (uint64_t)(uintptr_t)
+                (i == 255 ? isr255 : g_stubs[i]);
+            idt_encode_gate(&g_idt[i], stub,
+                            GDT_KERNEL_CS, ist, 0x8E);
+        } else {
+            idt_encode_gate(&g_idt[i], 0, 0, 0, 0); /* not present */
+        }
+    }
+
+    idt_load();
+}
+
 void irq_register(uint8_t irq, irq_handler_t fn)
 {
     if (irq < 16)
         g_irq_handlers[irq] = fn;
+}
+
+void vector_register(uint8_t vector, irq_handler_t fn)
+{
+    if (vector >= 48)
+        g_vector_handlers[vector] = fn;
 }
 
 void isr_dispatch(regs_t *r)
@@ -103,11 +125,12 @@ void isr_dispatch(regs_t *r)
     if (r->int_no < 48) {
         uint8_t irq = (uint8_t)(r->int_no - 32);
 
-        /* Spurious IRQ7/IRQ15: the PIC raised the line but has no
-         * in-service bit for it. Never EOI the PIC that glitched;
-         * for IRQ15 the master genuinely has the cascade in service,
-         * so it alone gets the EOI. */
-        if ((irq == 7 || irq == 15) && pic_is_spurious(irq)) {
+        /* Spurious IRQ7/IRQ15 (PIC mode only): the PIC raised the
+         * line but has no in-service bit for it. Never EOI the PIC
+         * that glitched; for IRQ15 the master genuinely has the
+         * cascade in service, so it alone gets the EOI. */
+        if (!apic_active() && (irq == 7 || irq == 15) &&
+            pic_is_spurious(irq)) {
             if (irq == 15)
                 hal_outb(0x20, 0x20); /* master command port, EOI */
             return;
@@ -115,7 +138,19 @@ void isr_dispatch(regs_t *r)
 
         if (g_irq_handlers[irq])
             g_irq_handlers[irq](r);
-        pic_eoi(irq);
+        if (apic_active())
+            apic_eoi();
+        else
+            pic_eoi(irq);
+        return;
     }
-    /* Vectors >= 48 have no gates and cannot reach here. */
+
+    /* Local APIC vectors (timer, IPIs). The spurious vector must
+     * NOT be EOI'd. */
+    if (r->int_no == APIC_VECTOR_SPURIOUS)
+        return;
+    if (r->int_no < 256 && g_vector_handlers[r->int_no])
+        g_vector_handlers[r->int_no](r);
+    if (apic_active())
+        apic_eoi();
 }

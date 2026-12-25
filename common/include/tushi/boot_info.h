@@ -17,6 +17,9 @@
                                               live/test image only */
 #define TUSHI_BOOT_FLAG_SLOT_B   (1u << 1) /* booted slot B */
 #define TUSHI_BOOT_FLAG_TRIAL    (1u << 2) /* unconfirmed trial boot */
+#define TUSHI_BOOT_FLAG_NOAPIC   (1u << 3) /* \NOAPIC on ESP: force
+                                              PIC+PIT fallback (test
+                                              and real-hw recovery) */
 #define TUSHI_BOOT_FLAG_TRIES_SHIFT 8      /* trial attempt count */
 #define TUSHI_BOOT_FLAG_TRIES_MASK  (0xffu << 8)
 

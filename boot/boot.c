@@ -269,6 +269,20 @@ efi_status efi_main(efi_handle image, efi_system_table *st)
         }
     }
 
+    /* \NOAPIC on the ESP forces the kernel PIC+PIT fallback
+     * (M11 fase 4): test hook and real-hardware recovery lever if
+     * a machine's MADT/APIC misbehaves. */
+    int noapic = 0;
+    {
+        efi_file *gate = NULL;
+        if (!EFI_ERROR(root->open(root, &gate, L"\\NOAPIC",
+                                  EFI_FILE_MODE_READ, 0))) {
+            noapic = 1;
+            gate->close(gate);
+            serial_puts("[boot] NOAPIC present (PIC+PIT forced)\n");
+        }
+    }
+
     /* Committed slot from \tushi.cfg (default A, strict parse). */
     int committed_b = 0;
     {
@@ -490,6 +504,7 @@ efi_status efi_main(efi_handle image, efi_system_table *st)
     info->kernel_size = alloc_pages * 4096;
     info->kernel_entry = entry;
     info->boot_flags = (selftest_gate ? TUSHI_BOOT_FLAG_SELFTEST : 0) |
+                       (noapic ? TUSHI_BOOT_FLAG_NOAPIC : 0) |
                        (loaded_slot_b ? TUSHI_BOOT_FLAG_SLOT_B : 0) |
                        (trial_active && loaded_slot_b == want_b
                             ? TUSHI_BOOT_FLAG_TRIAL |

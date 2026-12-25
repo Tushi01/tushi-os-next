@@ -457,14 +457,14 @@ void sched_tick(void)
     if (!g_current || g_current == g_idle) {
         /* Idle: switch away as soon as anything is runnable. */
         if (g_current == g_idle && pick_next() != g_idle) {
-            pic_eoi(0);
+            irq_eoi_tick();
             schedule();
         }
         return;
     }
     if (--g_quantum_left <= 0) {
         g_quantum_left = QUANTUM_TICKS;
-        pic_eoi(0); /* before switching; dispatcher EOI is then a no-op */
+        irq_eoi_tick(); /* before switching; dispatcher EOI is then a no-op */
         schedule();
     }
 }

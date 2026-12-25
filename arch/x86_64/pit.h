@@ -19,7 +19,12 @@ void pit_init(uint32_t hz);
  * increment (scheduler preemption hook, M3). Runs with IF=0. */
 void pit_set_tick_callback(void (*cb)(void));
 
-/* Ticks counted since pit_init(). Wraps after 2^64 ticks. */
+/* Advance the system tick (called by the PIT IRQ0 handler in PIC
+ * mode and by the BSP LAPIC timer handler in APIC mode). */
+void pit_tick_isr(void);
+
+/* System ticks since pit_init() (100 Hz; source is PIT or LAPIC
+ * timer depending on interrupt mode). Wraps after 2^64. */
 uint64_t pit_ticks(void);
 
 /* The rate requested in pit_init(), in Hz (0 before init). */
