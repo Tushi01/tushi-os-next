@@ -15,8 +15,11 @@ Fase 3 M11 li chiude come sotto; limiti residui dichiarati in fondo.
   installer/updater via `admin ...` con allowlist e validazione
   mittente) e `updater confirm` spawnato dal kernel.
 - Syscall privilegiate richiedono uid 0 o capability dichiarata:
-  raw disk (`CAP_DISK`), FB claim/input/shm (`CAP_DISPLAY`, non piu'
-  per nome processo), ICMP ping (`CAP_NET_RAW`). Spawn eredita
+  raw disk (`CAP_DISK`), FB claim/input (`CAP_DISPLAY`, non piu'
+  per nome processo; la creazione shm e' libera con quota per
+  processo, mappare la superficie di un client richiede FB owner
+  + `CAP_DISPLAY` + owner pid atteso), ICMP ping (`CAP_NET_RAW`).
+  Spawn eredita
   uid/gid senza capability; credenziali esplicite (`SPAWN_EX`) solo
   da root; setuid/setgid root-only, drop irreversibile.
 - Permessi file owner/group/other enforced (owner_uid+owner_gid).
@@ -87,7 +90,15 @@ pubblica in `crypto/update_key.h`): chiunque puo' firmare, quindi
 - Chiave update e Secure Boot sono **TEST** finche' non provisioni
   le tue; hardware reale e Secure Boot reale **NOT TESTED**.
 - Niente login/password: uid 1000 e' sessione di default, serviced
-  non e' sudo con password (accetta la sessione leader di init).
+  non e' sudo con password (accetta solo il session leader
+  spawnato da init: flag kernel, un orfano ripatentato a pid 1
+  non basta — review M11).
+- Anti-rollback fisico assente: chi puo' scrivere l'ESP puo'
+  rimettere un vecchio kernel **firmato**; la versione monotona
+  e' enforced dall'updater, non dal bootloader.
+- Kill da segnale fatale di un task bloccato dentro una syscall
+  (mutex/IPC) e' rinviata al ritorno dalla syscall: ucciderlo
+  con lock kernel tenuti wedgerebbe il sistema (review M11).
 - Niente **SMAP/SMEP** verificato, niente **KASLR/ASLR**, niente
   stack protector kernel, random non crittografico.
 - Verifica Ed25519 non constant-time (solo input pubblici; non
