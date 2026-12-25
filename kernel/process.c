@@ -2693,11 +2693,20 @@ int process_madvise(uint64_t addr, uint64_t len, uint64_t advice)
     task_t *t = task_current();
     if (!t->is_user)
         return -TUSHI_EPERM;
-    if (advice == 0 || advice == 1 || advice == 2 || advice == 3)
-        return 0; /* NORMAL/RANDOM/SEQUENTIAL/WILLNEED: advisory */
-    if (advice != 4) /* MADV_DONTNEED */
+    /* Validate addr/len/advice for EVERY advice, advisory ones
+     * included (review): unaligned addr, negative/huge len and
+     * ranges outside user space are EINVAL, never a fake ok. */
+    if (advice > 4)
         return -TUSHI_EINVAL;
-    if (len == 0 || (addr & (PAGE - 1)) != 0)
+    if ((addr & (PAGE - 1)) != 0 || (int64_t)len < 0)
+        return -TUSHI_EINVAL;
+    if (len > 0 && !tushi_user_range_ok(addr, len))
+        return -TUSHI_EINVAL;
+    if (advice != 4)
+        return 0; /* NORMAL/RANDOM/SEQUENTIAL/WILLNEED: advisory
+                     no-op on a validated range (declared: page
+                     presence is not checked for advisory) */
+    if (len == 0)
         return -TUSHI_EINVAL;
     if (addr < MMAP_BASE || addr >= MMAP_LIMIT ||
         len > MMAP_LIMIT - addr)

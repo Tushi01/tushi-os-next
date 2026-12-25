@@ -91,6 +91,9 @@ typedef struct task {
     void *proc; /* process_t when is_user */
     uint64_t syscall_count;
     uint64_t cpu_ticks; /* PIT ticks run (M7 task manager) */
+    uint64_t children_cpu_ticks; /* exited children's cpu_ticks,
+                                    accumulated at zombie time for
+                                    getrusage(RUSAGE_CHILDREN) */
     ipc_ring_t mailbox;
     struct task *ipc_send_waiters;
     struct task *ipc_recv_waiters;
@@ -184,6 +187,17 @@ void task_group_exit(task_t *t, int code);
  * but none is a zombie, -1 when there is no such child. */
 int task_wait_child(int parent_pid, int pid, int *child_pid,
                     int *code_out, int *signal_out);
+/* Claim variant (review): like task_wait_child but a zombie
+ * child is only claimed (TASK_REAPING), not reaped, so the
+ * caller can copy the status to user first; on copy failure
+ * task_wait_child_unclaim makes it waitable again (status not
+ * lost), on success task_wait_child_finish reaps it. Also
+ * reports the child's uid (waitid si_uid). */
+int task_wait_child_claim(int parent_pid, int pid, int *child_pid,
+                          int *code_out, int *signal_out,
+                          int *uid_out);
+void task_wait_child_unclaim(int child_pid);
+void task_wait_child_finish(int child_pid);
 /* Snapshot up to max tasks into out (M7 task manager). Returns
  * the number of entries written. */
 int sched_snapshot(tushi_proc_info_t *out, int max);
