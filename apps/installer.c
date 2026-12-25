@@ -124,6 +124,15 @@ static const char *const system_files[] = {
      * images, an installed system never needs them. */
 };
 
+/* Compat runtime libraries (review: user32/dynamic loader were
+ * live-only, so an installed system could not run win-gui or
+ * dynamically linked Linux apps at all). Test apps/fixtures
+ * (linux-posix, win-posix, testdll, ...) stay live-only. */
+static const char *const lib_files[] = {
+    "/lib/kernel32.dll", "/lib/user32.dll",
+    "/lib/ld-tushi.so.1", "/lib/libtushilinux.so.1", NULL
+};
+
 static int copy_to_tushifs(tushifs_t *fs, const char *path, int exec)
 {
     uint64_t len = 0;
@@ -221,10 +230,12 @@ int main(int argc, char **argv)
             return fail("preflight: system file missing");
         }
     }
-    {
+    for (int i = 0; lib_files[i]; i++) {
         tushi_stat_t st;
-        if (stat("/lib/kernel32.dll", &st) != 0)
-            return fail("preflight: kernel32.dll missing");
+        if (stat(lib_files[i], &st) != 0 || st.is_dir) {
+            printf("installer: preflight missing %s\n", lib_files[i]);
+            return fail("preflight: library missing");
+        }
     }
 
     if (write_gpt(index, info.sectors, root_sectors) != 0)
@@ -272,8 +283,9 @@ int main(int argc, char **argv)
     for (int i = 0; system_files[i]; i++)
         if (copy_to_tushifs(&fs, system_files[i], 1) != 0)
             return fail("system copy");
-    if (copy_to_tushifs(&fs, "/lib/kernel32.dll", 0) != 0)
-        return fail("kernel32 copy");
+    for (int i = 0; lib_files[i]; i++)
+        if (copy_to_tushifs(&fs, lib_files[i], 0) != 0)
+            return fail("library copy");
     /* Initial user + config. */
     char home[64];
     strcpy(home, "/home/");
@@ -284,6 +296,10 @@ int main(int argc, char **argv)
      * everything else stays root-owned. */
     tushifs_chown(&fs, "/home", 1000, 1000);
     tushifs_chown(&fs, home, 1000, 1000);
+    /* /update belongs to the user so they can deposit a package;
+     * authenticity comes from the Ed25519 signature, not from
+     * who could write the file (review). */
+    tushifs_chown(&fs, "/update", 1000, 1000);
     char path[96];
     strcpy(path, home);
     strcat(path, "/welcome.txt");

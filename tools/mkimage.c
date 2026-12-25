@@ -385,6 +385,14 @@ int main(int argc, char **argv)
         tushifs_chown(&fs, "/home/readme.txt", 1000, 1000) != 0 ||
         tushifs_chown(&fs, "/home/desktop.conf", 1000, 1000) != 0)
         die("chown /home", -1);
+    /* /update (when present) is user-owned so uid 1000 can
+     * deposit a signed package; the signature authenticates it. */
+    {
+        tushifs_stat_t st;
+        if (tushifs_stat(&fs, "/update", &st) == 0 &&
+            tushifs_chown(&fs, "/update", 1000, 1000) != 0)
+            die("chown /update", -1);
+    }
     write_file(&fs, "/etc/shell-script", SHELL_SCRIPT,
                strlen(SHELL_SCRIPT));
     /* Self-test gate (M11 F4): only disks built by mkimage
