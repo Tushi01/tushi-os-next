@@ -1,5 +1,25 @@
 # Changelog — Tushi OS NEXT
 
+## M13 Linux Runtime musl (2026-12-25)
+- musl reale: 7 app statiche nominate (exit 31-37: hello,
+  fileio, stress, time-signal, proc/posix_spawn, pthread,
+  syscall) e 4 dinamiche via ld-musl vero (41-44: hello,
+  libreria DT_NEEDED/RUNPATH ctor/dtor/TLS, dlopen, TLS
+  exe+.so) + static-PIE (45), in self-test M6 con exit code
+  assertiti e leak frame esatto.
+- PT_INTERP generalizzato via VFS (validazione path/permessi/
+  formato, negativi ENOENT/ENOEXEC/EACCES provati), auxv
+  completa (AT_SECURE/HWCAP/CLKTCK/FLAGS), log ENOSYS
+  rate-limited.
+- Kernel: MAP_FIXED/NOREPLACE, CLONE_FILES fd table condivisa,
+  clone posix_spawn, madvise MADV_FREE, prlimit set vero
+  (EMFILE), sched affinity CPU0, robust list, gettimeofday/
+  clock_getres/CPU-time, clock_nanosleep ABSTIME, alarm/
+  setitimer, membarrier QUERY=0, rseq/clone3 ENOSYS onesti.
+- Toolchain musl-tools (CI + locale), nessun blob musl nel
+  repo, licenza MIT in docs/THIRD-PARTY.md. glibc solo audit,
+  NOT TESTED. Baseline host 963, boot 162.
+
 ## M12 Linux Foundation (2026-12-25)
 - Fix CI boot run 51831626310 (156/2, sessione shell): driver
   marker/event-driven, F2/exit reinviati, timeout 180 s, assert

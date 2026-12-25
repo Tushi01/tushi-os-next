@@ -364,6 +364,7 @@ static int64_t sys_wait_nohang(uint64_t pid, uint64_t user_status)
 #define L_ENOTTY 25
 #define L_ETIMEDOUT 110
 #define L_ENAMETOOLONG 36
+#define L_EMFILE 24
 
 static int64_t linux_err(int64_t native_ret)
 {
@@ -392,6 +393,7 @@ static int64_t linux_err(int64_t native_ret)
     case TUSHI_EPIPE: return -L_EPIPE;
     case TUSHI_EINTR: return -L_EINTR;
     case TUSHI_ESPIPE: return -L_ESPIPE;
+    case TUSHI_EMFILE: return -L_EMFILE;
     default: return -L_EIO;
     }
 }
@@ -452,10 +454,15 @@ static int linux_resolve(task_t *t, int64_t dirfd, uint64_t user_path,
         int dfd = linux_fd_arg(t, (uint64_t)dirfd);
         if (dfd < 0)
             return dfd;
-        int v = t->fds[dfd];
-        if (FD_IS_CONSOLE(v) || FD_IS_PIPE(v))
+        int v = fd_pin(t, dfd, NULL);
+        if (v == FD_CLOSED)
+            return -L_EBADF;
+        if (v < 0) { /* console/pipe */
+            fd_unpin(v);
             return -L_ENOTDIR;
-        rc = vfs_fd_path(t, dfd, dirbase, sizeof(dirbase));
+        }
+        rc = vfs_fd_path_idx(v, dirbase, sizeof(dirbase));
+        fd_unpin(v);
         if (rc != 0)
             return (int)linux_err(rc);
         base = dirbase;
@@ -479,6 +486,20 @@ static int64_t linux_open_at(task_t *t, int64_t dirfd,
     if (lflags & 0400000ULL) /* O_NOFOLLOW: no symlinks exist,
                                 accepting is exact, not a fake */
         ;
+    /* Known-flag validation (M13): O_LARGEFILE (musl adds it),
+     * O_NOATIME (no atime stored: exact), O_SYNC/O_DSYNC/
+     * O_RSYNC (writes are write-through to the block device:
+     * declared) and O_NOCTTY (0400: no controlling terminal
+     * exists to acquire, so accepting is exact, declared) are
+     * accepted; O_DIRECT/O_ASYNC and unknown bits are EINVAL,
+     * never silently ignored. */
+    if (lflags & (040000ULL | 020000ULL)) /* DIRECT|ASYNC */
+        return -L_EINVAL;
+    if (lflags & ~(uint64_t)(03 | 0100 | 0200 | 0400 | 01000 | 02000 |
+                             04000 | 010000 | 0400000 | 0200000 |
+                             02000000 | 0100000 | 04010000 |
+                             01000000 | 020000000 | 010000000))
+        return -L_EINVAL;
     uint64_t flags = 0;
     switch (lflags & 3) {
     case 0: flags |= TUSHI_OPEN_READ_ONLY; break;
@@ -511,15 +532,17 @@ static int64_t linux_open_at(task_t *t, int64_t dirfd,
         if (!st.is_dir)
             return -L_ENOTDIR;
     }
+    /* CLOEXEC/NONBLOCK installed atomically with the slot
+     * under fd_mutex (review M13 H1), never written after. */
+    int fd_flags = 0;
+    if (lflags & 04000) /* O_NONBLOCK */
+        fd_flags |= FD_FLAG_NONBLOCK;
+    if (lflags & 02000000) /* O_CLOEXEC */
+        fd_flags |= FD_FLAG_CLOEXEC;
     int64_t fd = vfs_open_path(t, path, flags,
                                (lflags & 0100) ? (int)(mode & 0777)
-                                               : -1);
-    if (fd >= 0) {
-        if (lflags & 04000) /* O_NONBLOCK */
-            t->fd_flags[fd] |= FD_FLAG_NONBLOCK;
-        if (lflags & 02000000) /* O_CLOEXEC */
-            t->fd_flags[fd] |= FD_FLAG_CLOEXEC;
-    }
+                                               : -1,
+                               fd_flags);
     return linux_err(fd);
 }
 
@@ -558,8 +581,11 @@ static int64_t linux_stat_common(uint64_t user_path, uint64_t user_buf,
         if (fdi < 0)
             return fdi;
         fd = (uint64_t)fdi;
-        int v = t->fds[fdi];
+        int v = fd_pin(t, fdi, NULL);
+        if (v == FD_CLOSED)
+            return -L_EBADF;
         if (FD_IS_CONSOLE(v)) {
+            fd_unpin(v);
             st.perms = 0620;
             st.inode = fd + 1;
             st.owner_uid = (uint32_t)t->uid;
@@ -567,13 +593,15 @@ static int64_t linux_stat_common(uint64_t user_path, uint64_t user_buf,
             return linux_stat_fill(&st, 0020000u | 0620, user_buf);
         }
         if (FD_IS_PIPE(v)) {
+            fd_unpin(v);
             st.perms = 0600;
             st.inode = 1000 + (uint64_t)FD_PIPE_IDX(v);
             st.owner_uid = (uint32_t)t->uid;
             st.owner_gid = (uint32_t)t->gid;
             return linux_stat_fill(&st, 0010000u | 0600, user_buf);
         }
-        int rc = vfs_fstat_fd(t, (int)fd, &st);
+        int rc = vfs_fstat_idx(v, &st);
+        fd_unpin(v);
         if (rc != 0)
             return linux_err(rc);
     } else {
@@ -995,6 +1023,25 @@ static int64_t linux_statx_fill(const tushi_stat_t *st, uint64_t mode,
     return 0;
 }
 
+/* CLOCK_REALTIME from the RTC (seconds) + tick fraction.
+ * Shared by clock_gettime/gettimeofday/clock_nanosleep. */
+static void linux_realtime_ts(uint64_t ts[2])
+{
+    tushi_time_t tm;
+    sys_time_kernel(&tm);
+    /* days-from-civil (Howard Hinnant's algorithm) */
+    int64_t y = tm.year - (tm.month <= 2);
+    uint64_t era = (uint64_t)(y >= 0 ? y : y - 399) / 400;
+    uint64_t yoe = (uint64_t)y - era * 400;
+    uint64_t mp = (tm.month + 9) % 12;
+    uint64_t doy = (153 * mp + 2) / 5 + tm.day - 1;
+    uint64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    int64_t days = (int64_t)(era * 146097 + doe) - 719468;
+    ts[0] = (uint64_t)(days * 86400 + tm.hour * 3600 +
+                       tm.minute * 60 + tm.second);
+    ts[1] = (pit_ticks() % 100) * 10000000ULL;
+}
+
 static int64_t linux_dispatch(syscall_frame_t *f)
 {
     task_t *t = task_current();
@@ -1038,12 +1085,23 @@ static int64_t linux_dispatch(syscall_frame_t *f)
                       : linux_err(fd_seek(t, fd, (int64_t)a2,
                                           (int)a3));
     }
-    case 9: { /* mmap */
+    case 9: { /* mmap (M13: MAP_FIXED/NOREPLACE for ld-musl) */
         uint64_t len = a2, prot = a3, flags = a4;
-        if (flags & 0x01) /* MAP_SHARED: private copy only */
+        if (flags & 0x01) /* MAP_SHARED: no shared frame
+                             tracking yet, honest ENOSYS */
             return -L_ENOSYS;
-        if (flags & 0x10) /* MAP_FIXED */
-            return -L_ENOSYS;
+        if (!(flags & 0x02)) /* MAP_PRIVATE required */
+            return -L_EINVAL;
+        if (flags & ~(uint64_t)(0x02 | 0x10 | 0x20 | 0x4000 |
+                                0x8000 | 0x20000 | 0x100000))
+            return -L_EINVAL; /* unknown flag: PRIVATE/FIXED/
+                                 ANON/NORESERVE/POPULATE/STACK/
+                                 FIXED_NOREPLACE accepted;
+                                 NORESERVE/POPULATE/STACK are
+                                 advisory here (pages are always
+                                 committed present, declared) */
+        if (prot & ~(uint64_t)7)
+            return -L_EINVAL; /* PROT_GROWS* unsupported */
         uint64_t nprot = 0;
         if (prot & 1)
             nprot |= TUSHI_PROT_READ;
@@ -1051,16 +1109,30 @@ static int64_t linux_dispatch(syscall_frame_t *f)
             nprot |= TUSHI_PROT_WRITE;
         if (prot & 4)
             nprot |= TUSHI_PROT_EXEC;
-        int64_t r;
-        if (flags & 0x20) { /* MAP_ANONYMOUS */
-            r = process_mmap(len, nprot);
-        } else {
-            int fd = linux_fd_arg(t, a5);
-            if (fd < 0 || t->fds[fd] < 0)
+        int fd = -1;
+        if (!(flags & 0x20)) { /* file-backed private copy;
+                                   kind checked on the pinned
+                                   object in process.c (H1) */
+            fd = linux_fd_arg(t, a5);
+            if (fd < 0)
                 return -L_EBADF;
             if (a6 & 4095)
                 return -L_EINVAL;
-            r = process_mmap_file(fd, a6, len, nprot);
+        }
+        int64_t r = process_mmap_linux(a1, len, nprot,
+                                       (flags & 0x10) != 0,
+                                       (flags & 0x100000) != 0,
+                                       fd, a6);
+        if (r < 0) {
+            /* Rate-limited (review M13 LOW): a failing-mmap
+             * loop must not flood the serial console. */
+            static uint64_t mmap_fail_count;
+            uint64_t n = ++mmap_fail_count;
+            if (n <= 32 || (n & 1023) == 0)
+                klog(LOG_WARN, "linux",
+                     "mmap fail pid=%u addr=%x len=%u prot=%u "
+                     "flags=%x rc=%d (count=%u)",
+                     (uint64_t)t->id, a1, len, prot, flags, r, n);
         }
         return r < 0 ? linux_err(r) : r;
     }
@@ -1133,7 +1205,10 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         if (fd < 0)
             return fd;
         if (a2 == 0x5413) { /* TIOCGWINSZ: serial console 80x24 */
-            if (!FD_IS_CONSOLE(t->fds[fd]))
+            int v = fd_pin(t, fd, NULL);
+            int is_console = FD_IS_CONSOLE(v);
+            fd_unpin(v);
+            if (!is_console)
                 return -L_ENOTTY;
             uint16_t ws[4] = {24, 80, 0, 0};
             if (copy_to_user(a3, ws, sizeof(ws)) != 0)
@@ -1156,13 +1231,23 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         int fd = linux_fd_arg(t, a1);
         if (fd < 0)
             return fd; /* EBADF: not a valid fd at all */
-        if (t->fds[fd] < 0)
+        /* Pin once for the whole transfer (review M13 H1). */
+        int idx = fd_pin(t, fd, NULL);
+        if (idx == FD_CLOSED)
+            return -L_EBADF;
+        if (idx < 0) {
+            fd_unpin(idx);
             return -L_ESPIPE; /* console/pipe: not seekable */
-        if (a3 > TUSHI_SYSCALL_MAX_TRANSFER)
+        }
+        if (a3 > TUSHI_SYSCALL_MAX_TRANSFER) {
+            fd_unpin(idx);
             return -L_EINVAL;
+        }
         if (num == 17) {
-            if (!user_range_writable(a2, a3))
+            if (!user_range_writable(a2, a3)) {
+                fd_unpin(idx);
                 return -L_EFAULT;
+            }
             uint8_t buf[4096]; /* kernel stack (64 KiB): a static
                                   buffer here was shared unlocked
                                   across processes (review H1) */
@@ -1171,41 +1256,53 @@ static int64_t linux_dispatch(syscall_frame_t *f)
                 uint64_t chunk = a3 - done;
                 if (chunk > sizeof(buf))
                     chunk = sizeof(buf);
-                int64_t got = vfs_pread_kernel(t, fd, buf, chunk,
-                                               a4 + done);
-                if (got < 0)
+                int64_t got = vfs_pread_idx(idx, buf, chunk,
+                                            a4 + done);
+                if (got < 0) {
+                    fd_unpin(idx);
                     return done ? (int64_t)done : linux_err(got);
+                }
                 if (got == 0)
                     break;
-                if (copy_to_user(a2 + done, buf, (uint64_t)got) != 0)
+                if (copy_to_user(a2 + done, buf, (uint64_t)got) != 0) {
+                    fd_unpin(idx);
                     return done ? (int64_t)done : -L_EFAULT;
+                }
                 done += (uint64_t)got;
                 if ((uint64_t)got < chunk)
                     break;
             }
+            fd_unpin(idx);
             return (int64_t)done;
         }
         /* pwrite (M12): offset does not move. */
-        if ((int64_t)a4 < 0)
+        if ((int64_t)a4 < 0) {
+            fd_unpin(idx);
             return -L_EINVAL;
+        }
         uint8_t wbuf[4096]; /* kernel stack, see pread above */
         uint64_t done = 0;
         while (done < a3) {
             uint64_t chunk = a3 - done;
             if (chunk > sizeof(wbuf))
                 chunk = sizeof(wbuf);
-            if (copy_from_user(wbuf, a2 + done, chunk) != 0)
+            if (copy_from_user(wbuf, a2 + done, chunk) != 0) {
+                fd_unpin(idx);
                 return done ? (int64_t)done : -L_EFAULT;
-            int64_t got = vfs_pwrite_kernel(t, fd, wbuf, chunk,
-                                            a4 + done);
-            if (got < 0)
+            }
+            int64_t got = vfs_pwrite_idx(idx, wbuf, chunk,
+                                         a4 + done);
+            if (got < 0) {
+                fd_unpin(idx);
                 return done ? (int64_t)done : linux_err(got);
+            }
             if (got == 0)
                 break;
             done += (uint64_t)got;
             if ((uint64_t)got < chunk)
                 break;
         }
+        fd_unpin(idx);
         return (int64_t)done;
     }
     case 19: { /* readv */
@@ -1298,16 +1395,22 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         int fd = linux_fd_arg(t, a1);
         if (fd < 0)
             return fd;
-        if (a2 >= TASK_FD_MAX)
-            return -L_EINVAL;
+        if (a2 > 0x7fffffffULL)
+            return -L_EINVAL; /* hostile 64-bit newfd (M12 C1) */
+        if (a2 >= (uint64_t)process_fd_limit(t))
+            return -L_EBADF; /* RLIMIT_NOFILE (review M13 M1) */
         return linux_err(fd_dup(t, fd, (int)a2, 0, 0));
     }
     case 292: { /* dup3 */
         int fd = linux_fd_arg(t, a1);
         if (fd < 0)
             return fd;
-        if (a2 >= TASK_FD_MAX || a1 == a2)
+        if (a1 == a2)
             return -L_EINVAL;
+        if (a2 > 0x7fffffffULL)
+            return -L_EINVAL; /* hostile 64-bit newfd (M12 C1) */
+        if (a2 >= (uint64_t)process_fd_limit(t))
+            return -L_EBADF; /* RLIMIT_NOFILE (review M13 M1) */
         if (a3 & ~(uint64_t)02000000)
             return -L_EINVAL;
         return linux_err(fd_dup(t, fd, (int)a2, 0,
@@ -1318,23 +1421,69 @@ static int64_t linux_dispatch(syscall_frame_t *f)
             task_sleep(1);
         return -L_EINTR;
     case 35: /* nanosleep */
-    case 230: { /* clock_nanosleep (relative only) */
+    case 230: { /* clock_nanosleep, relative + TIMER_ABSTIME */
         uint64_t ts_ptr = num == 35 ? a1 : a3;
         uint64_t rem_ptr = num == 35 ? a2 : a4;
-        if (num == 230 && (a2 & 1)) /* TIMER_ABSTIME */
-            return -L_ENOSYS;
         uint64_t ts[2];
         if (copy_from_user(ts, ts_ptr, 16) != 0)
             return -L_EFAULT;
-        if (ts[1] >= 1000000000ULL)
+        if ((int64_t)ts[0] < 0 || ts[1] >= 1000000000ULL)
             return -L_EINVAL;
-        uint64_t ticks = ts[0] * 100 + ts[1] / 10000000ULL;
+        uint64_t ticks;
+        if (num == 230 && (a2 & 1)) { /* TIMER_ABSTIME */
+            if (a2 & ~1ULL)
+                return -L_EINVAL;
+            uint64_t now_sec, now_nsec;
+            if (a1 == 0 || a1 == 5) { /* REALTIME[_COARSE] */
+                uint64_t rt[2];
+                linux_realtime_ts(rt);
+                now_sec = rt[0];
+                now_nsec = rt[1];
+            } else if (a1 == 1 || a1 == 4 || a1 == 6 ||
+                       a1 == 7) { /* MONOTONIC/RAW/COARSE/BOOTTIME:
+                                     one tick clock, no suspend
+                                     exists to exclude */
+                uint64_t pt = pit_ticks();
+                now_sec = pt / 100;
+                now_nsec = (pt % 100) * 10000000ULL;
+            } else {
+                return -L_EINVAL;
+            }
+            if (ts[0] < now_sec ||
+                (ts[0] == now_sec && ts[1] <= now_nsec))
+                return 0; /* deadline already passed */
+            /* Saturate instead of overflowing (review LOW):
+             * a huge deadline is the declared 1000 s cap,
+             * never a wrapped small sleep. */
+            uint64_t delta_sec = ts[0] - now_sec;
+            ticks = delta_sec > 100000 ? 100001
+                                       : delta_sec * 100;
+            if (ticks <= 100000) {
+                if (ts[1] >= now_nsec)
+                    ticks += (ts[1] - now_nsec) / 10000000ULL;
+                else if (ticks >= 100)
+                    ticks -= (now_nsec - ts[1]) / 10000000ULL;
+            }
+        } else {
+            if (num == 230) {
+                if (!(a1 == 0 || a1 == 1 || a1 == 4 || a1 == 5 ||
+                      a1 == 6 || a1 == 7) || (a2 & ~1ULL))
+                    return -L_EINVAL;
+            }
+            ticks = ts[0] > 100000
+                        ? 100001 /* saturate, cap below */
+                        : ts[0] * 100 + ts[1] / 10000000ULL;
+            /* Sub-tick sleeps still yield at least one tick
+             * boundary check; zero means return at once. */
+            if (ticks == 0 && (ts[0] || ts[1]))
+                ticks = 1;
+        }
         if (ticks > 100000)
-            ticks = 100000;
+            ticks = 100000; /* 1000 s cap, declared */
         uint64_t deadline = pit_ticks() + ticks;
         while (pit_ticks() < deadline) {
             if (signal_deliverable(t)) {
-                if (rem_ptr) {
+                if (rem_ptr && !(num == 230 && (a2 & 1))) {
                     uint64_t left = deadline - pit_ticks();
                     uint64_t rem[2] = {left / 100,
                                        (left % 100) * 10000000ULL};
@@ -1347,30 +1496,127 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         }
         return 0;
     }
+    case 36:   /* getitimer */
+    case 38: { /* setitimer: ITIMER_REAL only, declared.
+                  Per-process state (review M13 M2). */
+        if (a1 != 0)
+            return -L_EINVAL; /* VIRTUAL/PROF not modelled */
+        process_t *proc = t->proc;
+        uint64_t in[4] = {0, 0, 0, 0};
+        uint64_t interval = 0, value = 0;
+        if (num == 38) {
+            if (!a2)
+                return -L_EFAULT;
+            if (copy_from_user(in, a2, sizeof(in)) != 0)
+                return -L_EFAULT;
+            /* Negative timeval fields are EINVAL (review LOW),
+             * checked before anything is written or armed. */
+            if ((int64_t)in[0] < 0 || (int64_t)in[2] < 0 ||
+                in[1] >= 1000000 || in[3] >= 1000000)
+                return -L_EINVAL;
+            /* Saturate absurd seconds instead of overflowing. */
+            interval = in[0] > (1ULL << 40) / 100
+                           ? (1ULL << 40)
+                           : in[0] * 100 + in[1] / 10000;
+            value = in[2] > (1ULL << 40) / 100
+                        ? (1ULL << 40)
+                        : in[2] * 100 + in[3] / 10000;
+            if ((in[2] || in[3]) && value == 0)
+                value = 1;
+        }
+        uint64_t old_ptr = num == 38 ? a3 : a2;
+        if (num == 36 || old_ptr) {
+            uint64_t out[4] = {0, 0, 0, 0};
+            if (proc->itimer_deadline) {
+                uint64_t left =
+                    proc->itimer_deadline > pit_ticks()
+                        ? proc->itimer_deadline - pit_ticks() : 0;
+                out[2] = left / 100;
+                out[3] = (left % 100) * 10000;
+            }
+            out[0] = proc->itimer_interval / 100;
+            out[1] = (proc->itimer_interval % 100) * 10000;
+            if (copy_to_user(old_ptr, out, sizeof(out)) != 0)
+                return -L_EFAULT;
+        }
+        if (num == 36)
+            return 0;
+        proc->itimer_interval = interval;
+        proc->itimer_deadline = value ? pit_ticks() + value : 0;
+        return 0;
+    }
+    case 37: { /* alarm: per-process ITIMER_REAL (M13 M2) */
+        process_t *proc = t->proc;
+        uint64_t prev = 0;
+        if (proc->itimer_deadline &&
+            proc->itimer_deadline > pit_ticks())
+            prev = (proc->itimer_deadline - pit_ticks() + 99) / 100;
+        proc->itimer_interval = 0;
+        uint64_t secs = a1 > (1ULL << 40) / 100
+                            ? (1ULL << 40) / 100 : a1;
+        proc->itimer_deadline = secs ? pit_ticks() + secs * 100 : 0;
+        return (int64_t)prev;
+    }
     case 39: /* getpid */
         return t->tgid;
     case 56: { /* clone */
         uint64_t flags = a1;
-        if (flags & 0x00000100ULL) { /* CLONE_VM: thread */
+        if ((flags & 0x00000100ULL) && /* CLONE_VM */
+            (flags & 0x00010000ULL)) { /* + CLONE_THREAD */
             uint64_t known = 0x00000100ULL | /* VM */
                              0x00000200ULL | /* FS */
+                             0x00000400ULL | /* FILES: shared
+                                                fd table (M13) */
                              0x00000800ULL | /* SIGHAND */
                              0x00010000ULL | /* THREAD */
+                             0x00040000ULL | /* SYSVSEM: no SysV
+                                                sem undo state
+                                                exists to share,
+                                                accepting is
+                                                exact */
                              0x00080000ULL | /* SETTLS */
                              0x00100000ULL | /* PARENT_SETTID */
                              0x00200000ULL | /* CHILD_CLEARTID */
+                             0x00400000ULL | /* DETACHED: no-op
+                                                in Linux, musl
+                                                pthread sets it */
                              0x01000000ULL;  /* CHILD_SETTID */
-            if (flags & 0x00000400ULL) /* CLONE_FILES: not shared */
+            if (flags & ~known & ~0xffULL) {
+                static uint64_t clone_bad_count;
+                uint64_t n = ++clone_bad_count;
+                if (n <= 32 || (n & 1023) == 0)
+                    klog(LOG_WARN, "linux",
+                         "clone thread flags=%x unsupported "
+                         "pid=%u (count=%u)",
+                         flags, (uint64_t)t->id, n);
                 return -L_ENOSYS;
-            if (flags & ~known & ~0xffULL)
-                return -L_ENOSYS;
+            }
             if (!a2)
                 return -L_EINVAL;
+            /* Pre-validate SETTID pointers (review LOW): a bad
+             * parent/child tid pointer is EFAULT with NO child
+             * created, never a live child plus EFAULT. A sibling
+             * munmap racing the later copy can still fault it;
+             * that residual is declared. */
+            if ((flags & 0x00100000ULL) &&
+                !user_range_writable(a3, 4))
+                return -L_EFAULT;
+            if ((flags & 0x01200000ULL) &&
+                !user_range_writable(a4, 4))
+                return -L_EFAULT;
             int pid = process_clone_thread(
                 f, a2, (flags & 0x00080000ULL) ? a5 : t->fs_base,
                 (flags & 0x00200000ULL) ? a4 : 0);
-            if (pid < 0)
+            if (pid < 0) {
+                static uint64_t clone_fail_count;
+                uint64_t n = ++clone_fail_count;
+                if (n <= 32 || (n & 1023) == 0)
+                    klog(LOG_WARN, "linux",
+                         "clone thread fail pid=%u flags=%x "
+                         "rc=%d (count=%u)",
+                         (uint64_t)t->id, flags, (int64_t)pid, n);
                 return linux_err(pid);
+            }
             if (flags & 0x00100000ULL) { /* PARENT_SETTID */
                 int32_t v = pid;
                 if (copy_to_user(a3, &v, 4) != 0)
@@ -1384,12 +1630,57 @@ static int64_t linux_dispatch(syscall_frame_t *f)
             }
             return pid;
         }
-        /* clone without CLONE_VM and no stack = fork. */
-        if (a2 != 0)
+        /* Fork-shaped clone: plain fork, fork with child stack,
+         * and the posix_spawn shape CLONE_VM|CLONE_VFORK|SIGCHLD
+         * (eager copy, parent not suspended: declared, same as
+         * the vfork syscall). CLONE_VM without VFORK/THREAD
+         * would share the address space with a non-thread:
+         * ENOSYS honest. */
+        uint64_t fork_known = 0x00004000ULL | /* VFORK */
+                              0x00100000ULL | /* PARENT_SETTID */
+                              0x00200000ULL | /* CHILD_CLEARTID */
+                              0x01000000ULL;  /* CHILD_SETTID */
+        if (flags & 0x00000100ULL) { /* VM */
+            if (!(flags & 0x00004000ULL)) /* without VFORK */
+                return -L_ENOSYS;
+            fork_known |= 0x00000100ULL;
+        }
+        if (flags & ~fork_known & ~0xffULL)
             return -L_ENOSYS;
-        if (flags & ~0xffULL)
-            return -L_ENOSYS;
-        return linux_err(process_fork(f));
+        /* SETTID pre-validation, as the thread shape above:
+         * EFAULT before any child exists (review LOW). The
+         * child address space is an eager copy, so writability
+         * in the parent is writability in the child. */
+        if ((flags & 0x00100000ULL) &&
+            !user_range_writable(a3, 4))
+            return -L_EFAULT;
+        if ((flags & 0x01200000ULL) &&
+            !user_range_writable(a4, 4))
+            return -L_EFAULT;
+        {
+            int pid = process_fork_stack(f, a2);
+            if (pid < 0)
+                return linux_err(pid);
+            if (flags & 0x00100000ULL) {
+                int32_t v = pid;
+                if (copy_to_user(a3, &v, 4) != 0)
+                    return -L_EFAULT;
+            }
+            if (flags & (0x01000000ULL | 0x00200000ULL)) {
+                /* Child-side tid word / clear_tid live in the
+                 * child's copied address space. */
+                task_t *ct = task_by_pid(pid);
+                if (ct) {
+                    if (flags & 0x00200000ULL)
+                        ct->clear_tid_addr = a4;
+                    if (flags & 0x01000000ULL) {
+                        int32_t v = pid;
+                        process_rw_other(ct, a4, &v, 4, 1);
+                    }
+                }
+            }
+            return pid;
+        }
     }
     case 57: /* fork */
     case 58: /* vfork: implemented as fork, parent not suspended */
@@ -1419,8 +1710,8 @@ static int64_t linux_dispatch(syscall_frame_t *f)
     case 63: { /* uname */
         char buf[6 * 65];
         memset(buf, 0, sizeof(buf));
-        const char *fields[6] = {"TushiOS", "tushi-next", "0.12.0",
-                                 "M12", "x86_64", ""};
+        const char *fields[6] = {"TushiOS", "tushi-next", "0.13.0",
+                                 "M13", "x86_64", ""};
         for (int i = 0; i < 6; i++) {
             uint64_t n = kstrlen(fields[i]);
             memcpy(buf + i * 65, fields[i], (size_t)n);
@@ -1435,46 +1726,64 @@ static int64_t linux_dispatch(syscall_frame_t *f)
             return fd;
         switch (a2) {
         case 0: /* F_DUPFD */
-            if (a3 >= TASK_FD_MAX)
-                return -L_EINVAL;
+            if (a3 >= (uint64_t)process_fd_limit(t))
+                return -L_EINVAL; /* RLIMIT_NOFILE (M13 M1) */
             return linux_err(fd_dup(t, fd, -1, (int)a3, 0));
         case 1030: /* F_DUPFD_CLOEXEC */
-            if (a3 >= TASK_FD_MAX)
+            if (a3 >= (uint64_t)process_fd_limit(t))
                 return -L_EINVAL;
             return linux_err(fd_dup(t, fd, -1, (int)a3, 1));
-        case 1: /* F_GETFD */
-            return (t->fd_flags[fd] & FD_FLAG_CLOEXEC) ? 1 : 0;
-        case 2: /* F_SETFD */
-            if (a3 & 1)
-                t->fd_flags[fd] |= FD_FLAG_CLOEXEC;
-            else
-                t->fd_flags[fd] &= ~FD_FLAG_CLOEXEC;
-            return 0;
-        case 3: { /* F_GETFL */
-            int64_t fl = 0;
+        case 1:   /* F_GETFD */
+        case 2:   /* F_SETFD */
+        case 3:   /* F_GETFL */
+        case 4: { /* F_SETFL: only O_NONBLOCK is changeable */
+            /* Check + flags in one fd_mutex section: a sibling
+             * close/reuse cannot make us read or write the
+             * flags of a different object (review M13 H1).
+             * F_GETFL's vfs_fd_info_idx takes g_fs_mutex:
+             * order fd_mutex -> g_fs_mutex, as declared. */
+            fd_lock(t);
             int v = t->fds[fd];
-            if (FD_IS_PIPE(v))
-                fl = FD_PIPE_END(v) == 0 ? 0 : 1;
-            else if (FD_IS_CONSOLE(v))
-                fl = v == FD_CONSOLE_BASE ? 0 : 1;
-            else {
-                int info = vfs_fd_info(t, fd);
-                if (info < 0)
-                    return -L_EBADF;
-                fl = (info & 3) == 3 ? 2 : (info & 2) ? 1 : 0;
-                if (info & 8)
-                    fl |= 02000; /* O_APPEND */
+            if (v == FD_CLOSED) {
+                fd_unlock(t);
+                return -L_EBADF;
             }
-            if (t->fd_flags[fd] & FD_FLAG_NONBLOCK)
-                fl |= 04000;
-            return fl;
+            int64_t rc = 0;
+            if (a2 == 1) {
+                rc = (t->fd_flags[fd] & FD_FLAG_CLOEXEC) ? 1 : 0;
+            } else if (a2 == 2) {
+                if (a3 & 1)
+                    t->fd_flags[fd] |= FD_FLAG_CLOEXEC;
+                else
+                    t->fd_flags[fd] &= ~FD_FLAG_CLOEXEC;
+            } else if (a2 == 4) {
+                if (a3 & 04000)
+                    t->fd_flags[fd] |= FD_FLAG_NONBLOCK;
+                else
+                    t->fd_flags[fd] &= ~FD_FLAG_NONBLOCK;
+            } else {
+                int64_t fl = 0;
+                if (FD_IS_PIPE(v))
+                    fl = FD_PIPE_END(v) == 0 ? 0 : 1;
+                else if (FD_IS_CONSOLE(v))
+                    fl = v == FD_CONSOLE_BASE ? 0 : 1;
+                else {
+                    int info = vfs_fd_info_idx(v);
+                    if (info < 0) {
+                        fd_unlock(t);
+                        return -L_EBADF;
+                    }
+                    fl = (info & 3) == 3 ? 2 : (info & 2) ? 1 : 0;
+                    if (info & 8)
+                        fl |= 02000; /* O_APPEND */
+                }
+                if (t->fd_flags[fd] & FD_FLAG_NONBLOCK)
+                    fl |= 04000;
+                rc = fl;
+            }
+            fd_unlock(t);
+            return rc;
         }
-        case 4: /* F_SETFL: only O_NONBLOCK is changeable */
-            if (a3 & 04000)
-                t->fd_flags[fd] |= FD_FLAG_NONBLOCK;
-            else
-                t->fd_flags[fd] &= ~FD_FLAG_NONBLOCK;
-            return 0;
         default:
             return -L_ENOSYS;
         }
@@ -1507,10 +1816,15 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         int fd = linux_fd_arg(t, a1);
         if (fd < 0)
             return fd;
-        int v = t->fds[fd];
-        if (FD_IS_CONSOLE(v) || FD_IS_PIPE(v))
+        int v = fd_pin(t, fd, NULL);
+        if (v == FD_CLOSED)
+            return -L_EBADF;
+        if (v < 0) {
+            fd_unpin(v);
             return -L_ENOTDIR;
-        int rc = vfs_fd_path(t, fd, path, sizeof(path));
+        }
+        int rc = vfs_fd_path_idx(v, path, sizeof(path));
+        fd_unpin(v);
         if (rc != 0)
             return linux_err(rc);
         return linux_err(vfs_cwd_set(t, path));
@@ -1565,20 +1879,36 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         int fd = linux_fd_arg(t, a1);
         if (fd < 0)
             return fd; /* EBADF; EINVAL is for dir/read-only fd */
-        if (t->fds[fd] < 0)
+        int idx = fd_pin(t, fd, NULL);
+        if (idx == FD_CLOSED)
+            return -L_EBADF;
+        if (idx < 0) {
+            fd_unpin(idx);
             return -L_EINVAL;
-        return linux_err(vfs_ftruncate(t, fd, a2));
+        }
+        int64_t rc = vfs_ftruncate_idx(idx, a2);
+        fd_unpin(idx);
+        return linux_err(rc);
     }
     case 74: /* fsync */
     case 75: { /* fdatasync (same flush: no separate metadata) */
         int fd = linux_fd_arg(t, a1);
         if (fd < 0)
             return fd;
-        if (FD_IS_PIPE(t->fds[fd]))
+        int idx = fd_pin(t, fd, NULL);
+        if (idx == FD_CLOSED)
+            return -L_EBADF;
+        if (FD_IS_PIPE(idx)) {
+            fd_unpin(idx);
             return -L_EINVAL;
-        if (FD_IS_CONSOLE(t->fds[fd]))
+        }
+        if (FD_IS_CONSOLE(idx)) {
+            fd_unpin(idx);
             return 0;
-        return linux_err(vfs_fsync(t, fd));
+        }
+        int64_t rc = vfs_fsync_idx(idx);
+        fd_unpin(idx);
+        return linux_err(rc);
     }
     case 95: { /* umask: shared by all threads (review M2) */
         int old = t->umask;
@@ -1628,10 +1958,15 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         int fd = linux_fd_arg(t, a1);
         if (fd < 0)
             return fd;
-        if (t->fds[fd] < 0)
+        int idx = fd_pin(t, fd, NULL);
+        if (idx == FD_CLOSED || idx < 0) {
+            if (idx != FD_CLOSED)
+                fd_unpin(idx);
             return -L_EBADF;
+        }
         char path[128];
-        int rc = vfs_fd_path_any(t, fd, path, sizeof(path));
+        int rc = vfs_fd_path_any_idx(idx, path, sizeof(path));
+        fd_unpin(idx);
         if (rc != 0)
             return linux_err(rc);
         return linux_err(vfs_chmod_path(t, path, (uint32_t)a2));
@@ -1743,7 +2078,9 @@ static int64_t linux_dispatch(syscall_frame_t *f)
                 uint64_t ts[2];
                 if (copy_from_user(ts, a4, 16) != 0)
                     return -L_EFAULT;
-                timeout = ts[0] * 100 + ts[1] / 10000000ULL;
+                timeout = ts[0] > (1ULL << 40) / 100
+                              ? (1ULL << 40)
+                              : ts[0] * 100 + ts[1] / 10000000ULL;
             }
             int64_t rc = futex_wait(a1, (uint32_t)a3, timeout);
             if (rc == 1)
@@ -1756,33 +2093,49 @@ static int64_t linux_dispatch(syscall_frame_t *f)
     }
     case 217: { /* getdents64 */
         int fd = linux_fd_arg(t, a1);
-        return fd < 0 ? fd
-                      : linux_err(vfs_getdents64(t, fd, a2, a3));
+        if (fd < 0)
+            return fd;
+        int idx = fd_pin(t, fd, NULL);
+        if (idx == FD_CLOSED)
+            return -L_EBADF;
+        if (idx < 0) {
+            fd_unpin(idx);
+            return -L_ENOTDIR;
+        }
+        int64_t rc = vfs_getdents64_idx(idx, a2, a3);
+        fd_unpin(idx);
+        return linux_err(rc);
     }
     case 218: /* set_tid_address */
         t->clear_tid_addr = a1;
         return t->id;
     case 228: { /* clock_gettime */
         uint64_t ts[2];
-        if (a1 == 0) { /* CLOCK_REALTIME from the RTC */
-            tushi_time_t tm;
-            /* Review: sys_time takes a USER pointer; passing a
-             * kernel stack address always failed validation, so
-             * CLOCK_REALTIME always returned EIO. */
-            sys_time_kernel(&tm);
-            /* days-from-civil (Howard Hinnant's algorithm) */
-            int64_t y = tm.year - (tm.month <= 2);
-            uint64_t era = (uint64_t)(y >= 0 ? y : y - 399) / 400;
-            uint64_t yoe = (uint64_t)y - era * 400;
-            uint64_t mp = (tm.month + 9) % 12;
-            uint64_t doy = (153 * mp + 2) / 5 + tm.day - 1;
-            uint64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-            int64_t days = (int64_t)(era * 146097 + doe) - 719468;
-            ts[0] = (uint64_t)(days * 86400 + tm.hour * 3600 +
-                               tm.minute * 60 + tm.second);
-            ts[1] = (pit_ticks() % 100) * 10000000ULL;
-        } else if (a1 == 1 || a1 == 4 || a1 == 5) {
+        if (a1 == 0 || a1 == 5) { /* REALTIME[_COARSE] from RTC;
+                                     coarse is the same 1 s RTC
+                                     reading, declared */
+            linux_realtime_ts(ts);
+            if (a1 == 5)
+                ts[1] = 0;
+        } else if (a1 == 1 || a1 == 4 || a1 == 6 || a1 == 7) {
+            /* MONOTONIC/RAW/COARSE/BOOTTIME: one PIT tick clock;
+             * no suspend exists, so BOOTTIME == MONOTONIC and
+             * COARSE has the same honest 10 ms grain. */
             uint64_t ticks = pit_ticks();
+            ts[0] = ticks / 100;
+            ts[1] = (ticks % 100) * 10000000ULL;
+        } else if (a1 == 2 || a1 == 3) {
+            /* PROCESS/THREAD CPU time from PIT accounting:
+             * thread = own ticks, process = sum over threads. */
+            uint64_t ticks = t->cpu_ticks;
+            if (a1 == 2) {
+                ticks = 0;
+                for (int i = 0; i < TASK_MAX; i++) {
+                    task_t *o = task_by_index(i);
+                    if (o && o->proc == t->proc)
+                        ticks += o->cpu_ticks;
+                }
+            }
             ts[0] = ticks / 100;
             ts[1] = (ticks % 100) * 10000000ULL;
         } else {
@@ -1790,6 +2143,34 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         }
         if (copy_to_user(a2, ts, 16) != 0)
             return -L_EFAULT;
+        return 0;
+    }
+    case 229: { /* clock_getres: honest resolutions */
+        if (a1 > 7)
+            return -L_EINVAL;
+        if (a2) {
+            /* REALTIME[_COARSE] is the 1 s RTC; the tick clocks
+             * and CPU-time accounting are 10 ms. */
+            uint64_t ts[2] = {a1 == 0 || a1 == 5 ? 1ULL : 0,
+                              a1 == 0 || a1 == 5 ? 0 : 10000000ULL};
+            if (copy_to_user(a2, ts, 16) != 0)
+                return -L_EFAULT;
+        }
+        return 0;
+    }
+    case 96: { /* gettimeofday */
+        if (a1) {
+            uint64_t ts[2];
+            linux_realtime_ts(ts);
+            uint64_t tv[2] = {ts[0], ts[1] / 1000};
+            if (copy_to_user(a1, tv, 16) != 0)
+                return -L_EFAULT;
+        }
+        if (a2) { /* obsolete tz: UTC, declared */
+            int32_t tz[2] = {0, 0};
+            if (copy_to_user(a2, tz, 8) != 0)
+                return -L_EFAULT;
+        }
         return 0;
     }
     case 231: { /* exit_group: every thread of the process */
@@ -1920,14 +2301,18 @@ static int64_t linux_dispatch(syscall_frame_t *f)
             int sfd = (a3 & 0x1000) ? linux_fd_arg(t, a1) : -1;
             if ((a3 & 0x1000) && sfd < 0)
                 return sfd;
-            if (sfd >= 0 && t->fds[sfd] >= 0) {
-                rc = vfs_fstat_fd(t, sfd, &st);
+            int sidx = sfd >= 0 ? fd_pin(t, sfd, NULL) : FD_CLOSED;
+            if (sidx >= 0) {
+                rc = vfs_fstat_idx(sidx, &st);
+                fd_unpin(sidx);
                 if (rc != 0)
                     return linux_err(rc);
                 uint64_t mode = (st.is_dir ? 0040000u : 0100000u) |
                                 (st.perms & 0777);
                 return linux_statx_fill(&st, mode, a5);
             }
+            if (sidx != FD_CLOSED)
+                fd_unpin(sidx);
             return -L_ENOENT;
         }
         if (rc != 0)
@@ -1949,33 +2334,145 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         }
         return linux_poll(t, a1, a2, timeout_ms, a4);
     }
-    case 273: /* set_robust_list: accepted, list never walked */
-        return 0;
-    case 302: { /* prlimit64: get real limits, set ENOSYS */
-        if (a1 > 0x7fffffffULL ||
-            (a1 != 0 && (int64_t)a1 != t->id))
-            return -L_ESRCH;
-        if (a3 != 0)
-            return -L_ENOSYS; /* setting limits: declared */
-        if (!a4)
-            return 0;
-        uint64_t lim = UINT64_MAX;
-        switch (a2) {
-        case 3: lim = 8 * 4096; break;  /* RLIMIT_STACK */
-        case 7: lim = TASK_FD_MAX; break; /* RLIMIT_NOFILE */
-        case 9: lim = 64ULL * 1024 * 1024; break; /* RLIMIT_AS */
-        case 0: case 1: case 2: case 4: case 5: case 6:
-        case 8: case 10: case 11: case 12: case 13: case 14:
-        case 15:
-            break; /* infinity, declared */
-        default:
+    case 273: { /* set_robust_list: stored, never walked */
+        if (a2 != 24) /* sizeof(struct robust_list_head) */
             return -L_EINVAL;
+        t->robust_list = a1;
+        t->robust_list_len = a2;
+        return 0;
+    }
+    case 274: { /* get_robust_list: own or another task's
+                   (review LOW). Same-uid (or root) reads the
+                   real stored head/len; a different uid is
+                   EPERM, a missing task ESRCH, like Linux. */
+        task_t *dst = t;
+        if (a1 != 0) {
+            if (a1 > 0x7fffffffULL)
+                return -L_ESRCH;
+            dst = task_by_pid((int)a1);
+            if (!dst || dst->state == TASK_ZOMBIE ||
+                dst->state == TASK_REAPING)
+                return -L_ESRCH;
+            if (t->uid != 0 && dst->uid != t->uid)
+                return -L_EPERM;
         }
-        uint64_t out[2] = {lim, lim};
-        if (copy_to_user(a4, out, sizeof(out)) != 0)
+        uint64_t head = dst->robust_list;
+        uint64_t len = dst->robust_list_len;
+        if (copy_to_user(a2, &head, 8) != 0 ||
+            copy_to_user(a3, &len, 8) != 0)
             return -L_EFAULT;
         return 0;
     }
+    case 97:   /* getrlimit */
+    case 160:  /* setrlimit */
+    case 302: { /* prlimit64 (M13: set is real, see process.h) */
+        uint64_t resource, new_ptr, old_ptr;
+        if (num == 302) {
+            if (a1 != 0 && (int64_t)a1 != t->id &&
+                (int64_t)a1 != t->tgid)
+                return -L_ESRCH; /* other processes: declared */
+            resource = a2;
+            new_ptr = a3;
+            old_ptr = a4;
+        } else {
+            resource = a1;
+            new_ptr = num == 160 ? a2 : 0;
+            old_ptr = num == 97 ? a2 : 0;
+        }
+        if (resource > 15)
+            return -L_EINVAL;
+        process_t *p = t->proc;
+        if (old_ptr) {
+            uint64_t out[2] = {p->rlim[resource][0],
+                               p->rlim[resource][1]};
+            if (copy_to_user(old_ptr, out, sizeof(out)) != 0)
+                return -L_EFAULT;
+        }
+        if (new_ptr) {
+            uint64_t in[2];
+            if (copy_from_user(in, new_ptr, sizeof(in)) != 0)
+                return -L_EFAULT;
+            if (in[0] > in[1])
+                return -L_EINVAL; /* soft above hard */
+            if (in[1] > p->rlim[resource][1] && t->uid != 0)
+                return -L_EPERM; /* raising hard needs root */
+            if (resource == 7 && in[1] > TASK_FD_MAX)
+                return -L_EINVAL; /* fd table size is the cap */
+            p->rlim[resource][0] = in[0];
+            p->rlim[resource][1] = in[1];
+        }
+        return 0;
+    }
+    case 203: { /* sched_setaffinity: tasks run on the BSP
+                   (SMP scheduler partial, declared); a mask
+                   without CPU 0 cannot be honoured */
+        if (a1 != 0 && (int64_t)a1 != t->id &&
+            (int64_t)a1 != t->tgid)
+            return -L_ESRCH;
+        if (a2 < 8)
+            return -L_EINVAL; /* smaller than one CPU word */
+        uint64_t mask = 0;
+        if (copy_from_user(&mask, a3, 8) != 0)
+            return -L_EFAULT;
+        if (mask != 1)
+            return -L_EINVAL; /* only CPU 0 exists for tasks;
+                                 any other bit (incl. CPU0+CPU1)
+                                 cannot be honoured, declared */
+        /* Bytes beyond the first word must be zero too: a mask
+         * naming CPU >= 64 is not silently truncated. Scan is
+         * capped at 128 bytes (1024 CPUs); a larger size with
+         * junk beyond that is the caller's declared limit. */
+        uint64_t scan = a2 > 128 ? 128 : a2;
+        for (uint64_t i = 8; i < scan; i++) {
+            uint8_t byte = 0;
+            if (copy_from_user(&byte, a3 + i, 1) != 0)
+                return -L_EFAULT;
+            if (byte != 0)
+                return -L_EINVAL;
+        }
+        return 0;
+    }
+    case 204: { /* sched_getaffinity: CPU 0 only, honest */
+        if (a1 != 0 && (int64_t)a1 != t->id &&
+            (int64_t)a1 != t->tgid)
+            return -L_ESRCH;
+        if (a2 < 8)
+            return -L_EINVAL;
+        uint64_t mask = 1;
+        if (copy_to_user(a3, &mask, 8) != 0)
+            return -L_EFAULT;
+        /* Zero the rest of the caller's mask (capped 128 B) so
+         * CPU_COUNT over a full cpu_set_t is exact. */
+        uint64_t zero = 0;
+        uint64_t scan = a2 > 128 ? 128 : a2;
+        for (uint64_t i = 8; i + 8 <= scan; i += 8)
+            if (copy_to_user(a3 + i, &zero, 8) != 0)
+                return -L_EFAULT;
+        return 8;
+    }
+    case 309: { /* getcpu: BSP, node 0 (declared) */
+        if (a3)
+            return -L_EINVAL; /* tcache must be NULL (Linux) */
+        uint32_t zero = 0;
+        if (a1 && copy_to_user(a1, &zero, 4) != 0)
+            return -L_EFAULT;
+        if (a2 && copy_to_user(a2, &zero, 4) != 0)
+            return -L_EFAULT;
+        return 0;
+    }
+    case 324: { /* membarrier: QUERY reports no expedited
+                   commands supported (honest); anything else
+                   EINVAL like Linux for unsupported cmds.
+                   musl does not require it; glibc falls back. */
+        if (a1 == 0 && a2 == 0)
+            return 0;
+        return -L_EINVAL;
+    }
+    case 334: /* rseq: not implemented, honest ENOSYS.
+                 musl does not use it; glibc falls back. */
+    case 435: /* clone3: not implemented, honest ENOSYS;
+                 callers fall back to clone. */
+        return -L_ENOSYS;
     case 25: /* mremap */
         return linux_err(process_mremap(a1, a2, a3, a4));
     case 28: /* madvise */
@@ -2029,10 +2526,25 @@ static int64_t linux_dispatch(syscall_frame_t *f)
     case 280: /* utimensat: TushiFS stores no timestamps */
     case 348: /* futimens */
         return -L_ENOSYS;
-    case 318: /* getrandom */
+    case 318: /* getrandom: flags validated; the generator is
+                 non-cryptographic (declared), GRND_RANDOM is
+                 accepted with the same source */
+        if (a3 & ~(uint64_t)7)
+            return -L_EINVAL;
         return linux_getrandom(a1, a2);
-    default:
+    default: {
+        /* ENOSYS discovery log (M13): which numbers real libc
+         * code probes for, rate-limited so a probing loop
+         * cannot flood the serial console. First 32, then one
+         * in 1024. */
+        static uint64_t enosys_count;
+        uint64_t n = ++enosys_count;
+        if (n <= 32 || (n & 1023) == 0)
+            klog(LOG_WARN, "linux",
+                 "ENOSYS nr=%u pid=%u comm=%s (count=%u)",
+                 num, (uint64_t)t->id, t->name, n);
         return -L_ENOSYS;
+    }
     }
 }
 

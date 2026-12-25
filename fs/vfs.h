@@ -11,10 +11,14 @@
 #include "tushi/syscall.h" /* tushi_stat_t */
 
 int64_t vfs_open(task_t *t, uint64_t user_path, uint64_t flags);
-int64_t vfs_read(task_t *t, int fd, uint64_t user_buf, uint64_t len);
-int64_t vfs_write(task_t *t, int fd, uint64_t user_buf, uint64_t len);
-int64_t vfs_close(task_t *t, int fd);
-int64_t vfs_seek(task_t *t, int fd, int64_t offset, int whence);
+/* Open-file operations by pinned index (review M13 H1): the
+ * caller holds a reference taken with fd_pin()/vfs_fd_ref(), so
+ * the object cannot be freed or aliased by a sibling close.
+ * There is deliberately no (task, fd) variant: re-looking-up a
+ * slot another thread may have closed and reused is the bug. */
+int64_t vfs_read_idx(int idx, uint64_t user_buf, uint64_t len);
+int64_t vfs_write_idx(int idx, uint64_t user_buf, uint64_t len);
+int64_t vfs_seek_idx(int idx, int64_t offset, int whence);
 int64_t vfs_stat(task_t *t, uint64_t user_path, uint64_t user_buf);
 int64_t vfs_listdir(task_t *t, uint64_t user_path, uint64_t user_buf,
                     uint64_t len);
@@ -50,32 +54,34 @@ uint64_t vfs_root_esp_lba(void);     /* 0 = no ESP on root disk */
 uint64_t vfs_root_esp_sectors(void);
 uint64_t vfs_root_part_lba(void); /* 0 = whole-disk root */
 int vfs_read_only(void);
-void vfs_close_all(task_t *t);
 /* M11 fase 5 fd-object helpers: open files are refcounted so
  * dup/fork share one offset. vfs_fd_ref/unref take the encoded
  * slot value (>= 0). */
 void vfs_fd_ref(int idx);
 void vfs_fd_unref(int idx);
-/* fstat by fd; 0 ok, negative TUSHI_E*. */
-int vfs_fstat_fd(task_t *t, int fd, tushi_stat_t *out);
-/* Access mode / kind of an open fd: bit0 can_read, bit1
- * can_write, bit2 is_dir, bit3 append. -1 when not a file fd. */
-int vfs_fd_info(task_t *t, int fd);
+/* fstat by pinned index; 0 ok, negative TUSHI_E*. */
+int vfs_fstat_idx(int idx, tushi_stat_t *out);
+/* Access mode / kind of an open file: bit0 can_read, bit1
+ * can_write, bit2 is_dir, bit3 append. -1 when not open. */
+int vfs_fd_info_idx(int idx);
 /* pread into a kernel buffer (mmap file-backed, getdents):
  * does not move the fd offset. Returns bytes or negative. */
-int64_t vfs_pread_kernel(task_t *t, int fd, void *buf, uint64_t len,
-                         uint64_t offset);
+int64_t vfs_pread_idx(int idx, void *buf, uint64_t len,
+                      uint64_t offset);
 /* Linux getdents64 records for a directory fd, using the fd
  * offset as the entry cookie. Writes linux_dirent64 records
  * {u64 ino, i64 off, u16 reclen, u8 type, char name[]} to user
  * memory. Returns bytes written (0 = end) or negative. */
-int64_t vfs_getdents64(task_t *t, int fd, uint64_t user_buf,
-                       uint64_t len);
+int64_t vfs_getdents64_idx(int idx, uint64_t user_buf,
+                           uint64_t len);
 /* M12 kernel-path operations (absolute normalized paths) and
  * fd helpers for the Linux layer: cwd/dirfd resolution, rename,
  * truncate, fsync, access with real permission checks. */
+/* fd_flags (FD_FLAG_*) are installed atomically with the slot
+ * under the per-process fd_mutex (review M13 H1: no post-open
+ * flag write on a slot a sibling may have reused). */
 int64_t vfs_open_path(task_t *t, const char *path, uint64_t flags,
-                      int mode);
+                      int mode, int fd_flags);
 int vfs_stat_path(task_t *t, const char *path, tushi_stat_t *out);
 int64_t vfs_access_path(task_t *t, const char *path, uint32_t need);
 int64_t vfs_mkdir_path(task_t *t, const char *path, int mode);
@@ -83,12 +89,12 @@ int64_t vfs_unlink_path(task_t *t, const char *path, int want_dir);
 int64_t vfs_rename_path(task_t *t, const char *old_path,
                         const char *new_path);
 int64_t vfs_truncate_path(task_t *t, const char *path, uint64_t len);
-int64_t vfs_ftruncate(task_t *t, int fd, uint64_t len);
-int64_t vfs_fsync(task_t *t, int fd);
-int vfs_fd_path(task_t *t, int fd, char *out, int cap);
-int vfs_fd_path_any(task_t *t, int fd, char *out, int cap);
-int64_t vfs_pwrite_kernel(task_t *t, int fd, const void *buf,
-                          uint64_t len, uint64_t offset);
+int64_t vfs_ftruncate_idx(int idx, uint64_t len);
+int64_t vfs_fsync_idx(int idx);
+int vfs_fd_path_idx(int idx, char *out, int cap);
+int vfs_fd_path_any_idx(int idx, char *out, int cap);
+int64_t vfs_pwrite_idx(int idx, const void *buf, uint64_t len,
+                       uint64_t offset);
 int64_t vfs_chmod_path(task_t *t, const char *path, uint32_t perms);
 /* cwd with identity (review M2): vfs_cwd_set validates path is
  * a searchable directory, captures inode+generation and updates

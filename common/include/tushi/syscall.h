@@ -133,6 +133,7 @@ typedef struct {
 #define TUSHI_EPIPE 20
 #define TUSHI_EINTR 21
 #define TUSHI_ESPIPE 22
+#define TUSHI_EMFILE 23 /* fd table / RLIMIT_NOFILE full (M13) */
 
 #define TUSHI_IPC_DATA_MAX 56
 #define TUSHI_IPC_MSG_SIZE 64

@@ -951,6 +951,28 @@ def main():
               "COMPAT-LINUX-CAPS-EXEC-OK"])
           and "M12-FAIL" not in serial,
           serial.strip()[-300:])
+    check("m13 musl static: named apps markers",
+          all(m in serial for m in ["MUSL-HELLO-OK",
+              "MUSL-FILEIO-OK", "MUSL-STRESS-OK",
+              "MUSL-TIME-SIGNAL-OK", "MUSL-PROC-OK",
+              "MUSL-PTHREAD-OK", "MUSL-SYSCALL-OK",
+              "COMPAT-MUSL-STATIC-OK"])
+          and "MUSL-FAIL" not in serial,
+          serial.strip()[-300:])
+    check("m13 musl dynamic: ld-musl/lib/dlopen/tls markers",
+          all(m in serial for m in ["MUSL-DYN-HELLO-OK",
+              "MUSL-LIB-CTOR-OK", "MUSL-EXE-CTOR-OK",
+              "MUSL-DYN-LIB-OK", "MUSL-LIB-DTOR-OK",
+              "MUSL-DLOPEN-OK", "MUSL-DYN-TLS-OK", "MUSL-STATIC-PIE-OK",
+              "COMPAT-MUSL-DYNAMIC-OK"])
+          and "MUSL-FAIL" not in serial
+          and "Error relocating" not in serial
+          and "Error loading" not in serial,
+          serial.strip()[-300:])
+    check("m13 interp negatives: foreign/malformed/nonexec/relative",
+          "COMPAT-MUSL-INTERP-NEG-OK" in serial
+          and "M6-SELFTEST-FAIL" not in serial,
+          serial.strip()[-300:])
     check("m11 fase5 compat: posix/dynamic/win32 markers",
           all(m in serial for m in ["LINUX-SIGNAL-OK",
               "LINUX-PIPE-OK", "LINUX-SIGPIPE-OK", "LINUX-FORK-OK",

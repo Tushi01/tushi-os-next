@@ -7,6 +7,17 @@ Audit e finding: `docs/M11-AUDIT.md` (F1 uid0, F2 catena fiducia,
 F3 trial-boot, F4 self-test produzione, F5 FB claim per nome).
 Fase 3 M11 li chiude come sotto; limiti residui dichiarati in fondo.
 
+## Randomness non crittografica (dichiarata)
+
+`getrandom` e i byte `AT_RANDOM` dell'auxv sono generati da un
+xorshift seedato con tick/pid/TSC: **non sono crittografici** e
+non devono essere usati per chiavi, token o nonce. Sono presenti
+perche' le libc li richiedono (stack canary, hash seed), con la
+stessa dichiarazione in docs/LINUX_RUNTIME.md e
+docs/COMPAT-LINUX.md. Nessuna sorgente di entropia hardware
+(RDRAND/virtio-rng) e' ancora collegata: NOT TESTED/assente,
+non un successo finto.
+
 ## Confine di privilegio (ADR-010)
 
 - Sessione utente **uid/gid 1000** (utente tushi): desktop, shell,

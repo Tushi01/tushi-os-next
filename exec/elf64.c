@@ -273,3 +273,55 @@ int elf64_parse(const uint8_t *buf, uint64_t size, elf64_info_t *info,
     *seg_count = nseg;
     return 0;
 }
+
+int elf64_interp_path_ok(const char *path)
+{
+    if (!path || path[0] != '/' || path[1] == '\0')
+        return 0;
+    uint64_t len = 0;
+    while (path[len]) {
+        char c = path[len];
+        int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                 (c >= '0' && c <= '9') || c == '/' || c == '.' ||
+                 c == '_' || c == '+' || c == '-';
+        if (!ok)
+            return 0;
+        len++;
+        if (len > 63)
+            return 0;
+    }
+    if (path[len - 1] == '/')
+        return 0;
+    /* Component scan: no empty, "." or ".." components. */
+    uint64_t i = 1;
+    while (i < len) {
+        uint64_t j = i;
+        while (j < len && path[j] != '/')
+            j++;
+        uint64_t clen = j - i;
+        if (clen == 0)
+            return 0;
+        if (clen == 1 && path[i] == '.')
+            return 0;
+        if (clen == 2 && path[i] == '.' && path[i + 1] == '.')
+            return 0;
+        i = j + 1;
+    }
+    return 1;
+}
+
+int elf64_page_ranges_overlap(uint64_t a_lo, uint64_t a_hi,
+                              uint64_t b_lo, uint64_t b_hi)
+{
+    if (a_lo >= a_hi || b_lo >= b_hi)
+        return 0;
+    if (a_hi < a_lo || b_hi < b_lo)
+        return 1; /* wrapped range: refuse placement */
+    uint64_t a0 = a_lo & ~0xfffULL;
+    uint64_t b0 = b_lo & ~0xfffULL;
+    uint64_t a1 = (a_hi + 0xfffULL) & ~0xfffULL;
+    uint64_t b1 = (b_hi + 0xfffULL) & ~0xfffULL;
+    if (a1 < a0 || b1 < b0)
+        return 1; /* rounding wrapped */
+    return a0 < b1 && b0 < a1;
+}

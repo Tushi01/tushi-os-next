@@ -60,6 +60,29 @@ typedef struct {
     int valid;
 } user_frame_t;
 
+typedef struct task task_t;
+/* --- spinlock (IRQ-safe) --- */
+typedef struct { volatile uint32_t locked; } spinlock_t;
+uint64_t spin_lock_irqsave(spinlock_t *l);
+void spin_unlock_irqrestore(spinlock_t *l, uint64_t flags);
+
+/* --- blocking mutex / semaphore (task context only) --- */
+typedef struct {
+    task_t *owner;
+    task_t *wait_head, *wait_tail;
+} mutex_t;
+void mutex_init(mutex_t *m);
+void mutex_lock(mutex_t *m);
+void mutex_unlock(mutex_t *m);
+
+typedef struct {
+    int count;
+    task_t *wait_head, *wait_tail;
+} sem_t;
+void sem_init(sem_t *s, int count);
+void sem_wait(sem_t *s);
+void sem_post(sem_t *s);
+
 typedef struct task {
     int id; /* pid, >0 when in use */
     char name[TASK_NAME_MAX];
@@ -97,14 +120,32 @@ typedef struct task {
     ipc_ring_t mailbox;
     struct task *ipc_send_waiters;
     struct task *ipc_recv_waiters;
-    int fds[TASK_FD_MAX]; /* encoded fd objects, see above */
-    int fd_flags[TASK_FD_MAX]; /* FD_FLAG_* per slot (compat.h) */
+    /* fd table (M13): pointers, so threads of one process share
+     * the process_t table (CLONE_FILES semantics, always on for
+     * threads like CLONE_FS/SIGHAND). Kernel tasks and tasks
+     * before proc attach use their own storage. */
+    int *fds;
+    int *fd_flags;
+    int fds_own[TASK_FD_MAX];
+    int fd_flags_own[TASK_FD_MAX];
+    /* Per-process fd-table mutex (review M13 H1): threads point
+     * at process_t.fd_mutex, kernel tasks at fd_mutex_own.
+     * Lock order, declared: fd_mutex -> g_fs_mutex (vfs.c) and
+     * fd_mutex -> pipe cli sections; never the reverse. No code
+     * holding g_fs_mutex may take an fd_mutex. */
+    mutex_t *fd_mutex;
+    mutex_t fd_mutex_own;
     int tgid;              /* thread-group leader pid (= id if leader) */
     int is_thread;         /* shares process_t with the leader */
     int exit_signal;       /* signal that killed it, 0 = exited */
     uint64_t pending_signals;  /* bit (sig-1), Linux personality */
     uint64_t blocked_signals;  /* sigprocmask */
     uint64_t clear_tid_addr;   /* CLONE_CHILD_CLEARTID / set_tid_address */
+    uint64_t robust_list;      /* set_robust_list head (M13):
+                                  stored/reported, never walked
+                                  (declared: robust mutex owner
+                                  death is not recovered) */
+    uint64_t robust_list_len;
     int group_exit_code;       /* exit_group propagation to threads */
     int group_exit_pending;
     char cwd[128];         /* cwd, absolute normalized (M12).
@@ -133,28 +174,6 @@ typedef struct task {
     user_frame_t resume; /* fork/clone/thread entry frame */
     uint8_t fxsave[512] __attribute__((aligned(16)));
 } task_t;
-
-/* --- spinlock (IRQ-safe) --- */
-typedef struct { volatile uint32_t locked; } spinlock_t;
-uint64_t spin_lock_irqsave(spinlock_t *l);
-void spin_unlock_irqrestore(spinlock_t *l, uint64_t flags);
-
-/* --- blocking mutex / semaphore (task context only) --- */
-typedef struct {
-    task_t *owner;
-    task_t *wait_head, *wait_tail;
-} mutex_t;
-void mutex_init(mutex_t *m);
-void mutex_lock(mutex_t *m);
-void mutex_unlock(mutex_t *m);
-
-typedef struct {
-    int count;
-    task_t *wait_head, *wait_tail;
-} sem_t;
-void sem_init(sem_t *s, int count);
-void sem_wait(sem_t *s);
-void sem_post(sem_t *s);
 
 /* --- scheduler core --- */
 /* Turn the current context into the init task and create the idle

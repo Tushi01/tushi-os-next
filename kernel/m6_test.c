@@ -154,6 +154,89 @@ int m6_selftest(int level)
     klog(LOG_INFO, "m6", "frames after COMPAT-LINUX-DYNAMIC-OK: %u",
          frames_free_count());
 
+    /* M13 musl runtime: real musl apps, static then dynamic
+     * through the real ld-musl. Each named app asserts its own
+     * checks and exits with its documented code. */
+    {
+        static const struct { const char *path; int code; }
+        musl_static[] = {
+            {"/bin/musl-hello", 31},
+            {"/bin/musl-fileio", 32},
+            {"/bin/musl-stress", 33},
+            {"/bin/musl-time-signal", 34},
+            {"/bin/musl-proc", 35},
+            {"/bin/musl-pthread", 36},
+            {"/bin/musl-syscall", 37},
+            {"/bin/musl-review", 38},
+        };
+        for (unsigned i = 0;
+             i < sizeof(musl_static) / sizeof(musl_static[0]);
+             i++) {
+            if (spawn_wait(musl_static[i].path,
+                           musl_static[i].path + 5, 0,
+                           &code) != 0 ||
+                code != musl_static[i].code) {
+                klog(LOG_ERROR, "m6", "%s failed code=%d",
+                     musl_static[i].path, (int64_t)code);
+                serial_puts("M6-SELFTEST-FAIL\n");
+                return level;
+            }
+        }
+    }
+    serial_puts("COMPAT-MUSL-STATIC-OK\n");
+    {
+        static const struct { const char *path; int code; }
+        musl_dyn[] = {
+            {"/bin/musl-dyn-hello", 41},
+            {"/bin/musl-dyn-lib", 42},
+            {"/bin/musl-dlopen", 43},
+            {"/bin/musl-dyn-tls", 44},
+            {"/bin/musl-static-pie", 45},
+            /* Interp with load_min != 0: AT_BASE == bias (M4). */
+            {"/bin/musl-dyn-loadmin", 47},
+        };
+        for (unsigned i = 0;
+             i < sizeof(musl_dyn) / sizeof(musl_dyn[0]); i++) {
+            if (spawn_wait(musl_dyn[i].path,
+                           musl_dyn[i].path + 5, 0, &code) != 0 ||
+                code != musl_dyn[i].code) {
+                klog(LOG_ERROR, "m6", "%s failed code=%d",
+                     musl_dyn[i].path, (int64_t)code);
+                serial_puts("M6-SELFTEST-FAIL\n");
+                return level;
+            }
+        }
+    }
+    serial_puts("COMPAT-MUSL-DYNAMIC-OK\n");
+    /* Negative PT_INTERP: foreign (missing) ENOENT, malformed
+     * ENOEXEC, non-executable EACCES, relative ENOEXEC. */
+    {
+        static const struct { const char *path; int err; }
+        badinterp[] = {
+            {"/bin/musl-badinterp-foreign", -TUSHI_ENOENT},
+            {"/bin/musl-badinterp-malformed", -TUSHI_ENOEXEC},
+            {"/bin/musl-badinterp-nonexec", -TUSHI_EACCES},
+            {"/bin/musl-badinterp-relative", -TUSHI_ENOEXEC},
+            {"/bin/musl-badinterp-etexec", -TUSHI_ENOEXEC},
+            {"/bin/musl-badinterp-selfinterp", -TUSHI_ENOEXEC},
+        };
+        for (unsigned i = 0;
+             i < sizeof(badinterp) / sizeof(badinterp[0]); i++) {
+            int rc = spawn_wait(badinterp[i].path,
+                                badinterp[i].path + 5, 0, &code);
+            if (rc != badinterp[i].err) {
+                klog(LOG_ERROR, "m6",
+                     "%s spawn rc=%d expected %d",
+                     badinterp[i].path, (int64_t)rc,
+                     (int64_t)badinterp[i].err);
+                serial_puts("M6-SELFTEST-FAIL\n");
+                return level;
+            }
+        }
+    }
+    serial_puts("COMPAT-MUSL-INTERP-NEG-OK\n");
+    task_sleep(2);
+
     /* LoadLibrary/TLS/CreateThread app. */
     if (spawn_wait("/bin/win-posix.exe", "win-posix", 0, &code) != 0 ||
         code != 21) {

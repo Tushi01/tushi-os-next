@@ -85,6 +85,26 @@ typedef struct process {
                        refuse EAGAIN while exec_busy, so a thread
                        can never be created into (or copy) an
                        image being replaced (review H3) */
+    /* Shared fd table (M13, CLONE_FILES): every thread's
+     * task_t.fds points here; closed when refcount reaches 0.
+     * Fork copies it (refcounts++), execve moves it. */
+    int fds[TASK_FD_MAX];
+    int fd_flags[TASK_FD_MAX];
+    /* Serializes every fd-table mutation of this process
+     * (open/dup/close/pipe/fork-copy/exec-CLOEXEC/fcntl flags),
+     * review M13 H1. Lock order: fd_mutex -> g_fs_mutex. */
+    mutex_t fd_mutex;
+    /* ITIMER_REAL/alarm (review M13 M2): per-process, not
+     * per-task. Disarmed on execve, not inherited by fork,
+     * shared by threads; expiry is delivered to a thread of
+     * the group that does not block SIGALRM. */
+    uint64_t itimer_deadline; /* tick, 0 = disarmed */
+    uint64_t itimer_interval; /* repeat ticks, 0 = once */
+    /* Resource limits (M13): [resource][soft,hard], Linux
+     * RLIMIT_* numbering 0..15. NOFILE enforced in fd alloc,
+     * AS enforced per-mmap, STACK stored/reported (main stack
+     * is fixed, declared). Inherited fork, preserved execve. */
+    uint64_t rlim[16][2];
     sigaction_t sigactions[PROCESS_MAX_SIGNALS];
     uint64_t sig_restorer_va; /* kernel-provided rt_sigreturn stub */
     win_module_t win_modules[PROCESS_MAX_WIN_MODULES];
@@ -191,6 +211,20 @@ int process_mprotect(uint64_t addr, uint64_t len, uint64_t prot);
  * current task. Returns VA or negative TUSHI_E*. */
 int64_t process_mmap_file(int fd, uint64_t offset, uint64_t len,
                           uint64_t prot);
+/* Linux mmap (M13): anon or file-private, optional MAP_FIXED /
+ * MAP_FIXED_NOREPLACE inside the mmap arena (ld-musl segment
+ * mapping). addr is the fixed target or an ignored hint.
+ * fd < 0 means anonymous. Returns VA or negative TUSHI_E*. */
+int64_t process_mmap_linux(uint64_t addr, uint64_t len, uint64_t prot,
+                           int fixed, int noreplace, int fd,
+                           uint64_t offset);
+/* Fork with an explicit child stack (clone CLONE_VFORK /
+ * posix_spawn shape): eager copy like process_fork, child
+ * resumes at child_stack when non-zero. */
+int process_fork_stack(struct syscall_frame *frame,
+                       uint64_t child_stack);
+/* Current RLIMIT_NOFILE soft limit capped to the fd table. */
+int process_fd_limit(task_t *t);
 /* Read/write bytes in the current process address space through
  * page-table walks (validates USER pages; write needs WRITE).
  * Used for clear_tid, TLS setup and module registry parsing. */
@@ -203,6 +237,10 @@ int process_madvise(uint64_t addr, uint64_t len, uint64_t advice);
 int64_t process_mremap(uint64_t addr, uint64_t old_len,
                        uint64_t new_len, uint64_t flags);
 int process_rw_current(uint64_t va, void *buf, uint64_t len, int write);
+/* Read/write another task's address space (clone CHILD_SETTID
+ * in the forked child). 0 ok, -1 fault. */
+int process_rw_other(task_t *t, uint64_t va, void *buf, uint64_t len,
+                     int write);
 /* Windows module registry runtime (LoadLibrary & friends):
  * implemented in process.c next to the PE loader. All return
  * negative TUSHI_E* on failure. */

@@ -97,4 +97,20 @@ typedef struct {
 int elf64_parse(const uint8_t *buf, uint64_t size, elf64_info_t *info,
                 elf64_segment_t *segs, int *seg_count);
 
+/* PT_INTERP policy (M13): the interpreter path must be absolute,
+ * 2..63 bytes, with no empty, "." or ".." components, no trailing
+ * slash and only [A-Za-z0-9/._+-] characters. Anything else is a
+ * malformed interpreter reference (loader: ENOEXEC), never a path
+ * the VFS is asked to resolve creatively. Pure, host-tested. */
+int elf64_interp_path_ok(const char *path);
+
+/* Page-granularity range overlap (review M13 M4): mapping rounds
+ * [lo,hi) out to whole 4 KiB pages, so ranges that merely share
+ * a page collide even when the byte ranges are disjoint. Empty
+ * ranges never overlap; a range that wraps overlaps everything.
+ * Pure, host-tested; the loader uses it for interp-vs-main and
+ * interp-vs-brk placement. */
+int elf64_page_ranges_overlap(uint64_t a_lo, uint64_t a_hi,
+                              uint64_t b_lo, uint64_t b_hi);
+
 #endif /* TUSHI_EXEC_ELF64_H */

@@ -1,6 +1,6 @@
-# Compatibilita' Linux — copertura (M12 Linux Foundation, verificata)
+# Compatibilita' Linux — copertura (M13 Linux Runtime musl, verificata)
 
-> Stati aggiornati **dopo** i test QEMU M12 (2026-12-25).
+> Stati aggiornati **dopo** i test QEMU M13 (2026-12-25).
 > Tabella syscall completa: docs/LINUX_SYSCALL_STATUS.md;
 > stato generale: docs/LINUX_COMPATIBILITY_STATUS.md.
 > `SUPPORTATA+TESTATA` = esercitata da un'app nominata qui sotto
@@ -18,19 +18,26 @@
 | `linux-dynamic` (`/bin/linux-dynamic`) | ET_DYN, `PT_INTERP=/lib/ld-tushi.so.1`, linkata a `libtushilinux.so.1` (nostra) | `LD-TUSHI-OK`, `LINUX-DYNAMIC-OK`, exit 12 |
 | `linux-m12` (`/bin/linux-m12`) | ELF64 statico nostdlib, syscall grezze | Marker `M12-EXEC-*/FS/PRCTL/MEM/SIGNAL/THREAD/APP-OK`, exit 13; check numerati, `M12-FAIL n` |
 
-Nessun binario con libc vera (glibc/musl) e' stato eseguito:
-**musl/glibc NOT TESTED**. L'interp accettato e' solo il nostro
-`/lib/ld-tushi.so.1`; un `PT_INTERP` straniero e' rifiutato con
-`ENOEXEC` onesto. Static-PIE (`PT_DYNAMIC` senza interp) rifiutato
-`ENOEXEC`.
+| musl statiche (8 app) | musl-gcc -static, sorgenti tests/compat/linux/musl/ | MUSL-HELLO/FILEIO/STRESS/TIME-SIGNAL/PROC/PTHREAD/SYSCALL/REVIEW-OK, exit 31-38 |
+| musl dinamiche (4 app + static-PIE + interp load_min) | PT_INTERP=/lib/ld-musl-x86_64.so.1 reale, DT_NEEDED libc.so/libmusltest.so, dlopen, TLS; fixture interp-loadmin con load_min=0x20000 (AT_BASE=bias) | MUSL-DYN-*/DLOPEN/STATIC-PIE/INTERP-LOADMIN-OK, exit 41-45,47 |
+
+Dettaglio per app: docs/LINUX_APPLICATION_MATRIX.md. **glibc
+NOT TESTED** (solo audit in LINUX_RUNTIME.md). PT_INTERP e' un
+path VFS generalizzato (ld-tushi, ld-musl, qualsiasi interp
+valido): mancante ENOENT, non eseguibile EACCES, malformato
+ENOEXEC, negativi provati. Static-PIE ET_DYN gira.
 
 ## Riconoscimento e stack
 
 ELF64 x86-64 ET_EXEC/ET_DYN senza nota nativa Tushi = personality
 Linux; errori = errno negativo. Stack iniziale SysV con auxv
 (`AT_PHDR/PHENT/PHNUM/PAGESZ=4096/ENTRY/UID/EUID/GID/EGID/RANDOM/
-BASE/EXECFN`). Per le app dinamiche `AT_BASE` = base di ld-tushi,
+BASE/EXECFN/FLAGS/HWCAP vero/CLKTCK=100/SECURE=0`). Per le app
+dinamiche `AT_BASE` = load bias dell'interp (0x30000000,
+anche con load_min != 0: provato da musl-dyn-loadmin),
 `AT_PHDR/AT_ENTRY` quelli del programma principale.
+`AT_RANDOM`/`getrandom` sono xorshift da tick/pid/TSC:
+**non crittografici**, dichiarati (SECURITY.md).
 
 ## Dynamic linking (ld-tushi, nostro)
 
@@ -43,6 +50,9 @@ le relocazioni, salto all'entry con stack originale. Niente TLS
 dinamico, IFUNC (`IRELATIVE` = `LD-FAIL` + exit 127), dlopen.
 Provato da `linux-dynamic` + `libtushilinux.so.1` (funzione via
 PLT, dato esportato via GLOB_DAT, contatore mutato dalla lib).
+Il vero ld-musl (M13) fa ricerca RUNPATH/default, reloc
+RELA/GOT/PLT, GNU hash, TLS dinamico, dlopen, ctor/dtor:
+provato dalle app musl dinamiche nominate.
 
 ## Processi, thread, segnali, pipe (fase 5)
 
@@ -51,11 +61,12 @@ PLT, dato esportato via GLOB_DAT, contatore mutato dalla lib).
   (open-file refcounted), disposizioni segnali e maschera
   ereditate, pending non ereditati. Fork con framebuffer/shm
   mappati = `ENOSYS` dichiarato.
-- **clone thread**: `CLONE_VM|FS|SIGHAND|THREAD|SETTLS|
-  PARENT_SETTID|CHILD_SETTID|CHILD_CLEARTID`; stesso address
-  space, FS TLS per-thread, clear_tid azzerato + wake futex
-  all'uscita (join stile pthread). `CLONE_FILES` = `ENOSYS`
-  (fd table copiata, non condivisa). Flag sconosciuti = `ENOSYS`.
+- **clone thread**: `CLONE_VM|FS|FILES|SIGHAND|THREAD|SYSVSEM|
+  SETTLS|PARENT_SETTID|CHILD_SETTID|CHILD_CLEARTID|DETACHED`;
+  stesso address space, FS TLS per-thread, clear_tid azzerato +
+  wake futex all'uscita (join stile pthread), fd table davvero
+  condivisa (M13). Shape posix_spawn `CLONE_VM|VFORK` = fork
+  eager dichiarato. Flag sconosciuti = `ENOSYS`.
 - **futex** wait/wake (anche bitset), timeout, `EINTR`; chiave
   (processo, indirizzo): semantica privata dichiarata, wake con
   granularita' 1 tick (10 ms).
@@ -75,13 +86,22 @@ PLT, dato esportato via GLOB_DAT, contatore mutato dalla lib).
 - **fd**: slot 0-31 unificati (console/pipe/file), `dup/dup2/
   dup3`, `fcntl` F_DUPFD(_CLOEXEC)/F_GETFD/F_SETFD/F_GETFL/
   F_SETFL (solo O_NONBLOCK cambiabile), `O_APPEND/O_CLOEXEC/
-  O_NONBLOCK/O_DIRECTORY/O_EXCL|O_CREAT`; `O_PATH/O_TMPFILE` =
-  `ENOSYS`. `fstat` reale per file, FIFO per pipe, char device
-  per console. `getdents64` (max 64 entry per listing, dichiarato).
-- **mmap** anonima e file-backed privata (copia, niente
-  write-back; `MAP_SHARED` = `ENOSYS`), **mprotect** reale
-  incl. `PROT_NONE` e ritorno a RW (W+X rifiutata),
-  **madvise** DONTNEED reale, **mremap** arena.
+  O_NONBLOCK/O_DIRECTORY/O_EXCL|O_CREAT/O_NOCTTY` (no-op esatto:
+  nessuna controlling terminal esiste, dichiarato);
+  `O_PATH/O_TMPFILE` = `ENOSYS`. Tabella condivisa tra thread
+  serializzata da mutex fd per-processo (ordine dichiarato
+  fd_mutex -> g_fs_mutex); ogni operazione su oggetto pinna il
+  refcount, cosi' close+reuse di un fratello non aliasa mai
+  (regressione musl-review: churn 4 thread + fork durante churn
+  + leak round). `fstat` reale per file, FIFO per pipe, char
+  device per console. `getdents64` (max 64 entry, dichiarato).
+- **mmap** anonima e file-backed privata (copia pinata sul
+  refcount, niente write-back; `MAP_SHARED` = `ENOSYS`
+  dichiarato), `MAP_FIXED`/`MAP_FIXED_NOREPLACE` in arena e
+  finestra brk (M13; fixed alto non avvelena il bump: plain
+  mmap fa hole-search, musl-review), **mprotect** reale incl.
+  `PROT_NONE` (W+X rifiutata), **madvise** DONTNEED/FREE reali,
+  **mremap** arena con RLIMIT_AS su grow (anche brk).
 - **execve vera (M12)**: rollback su errore, argv/envp/auxv,
   PT_INTERP, CLOEXEC, handler reset/SIG_IGN, caps azzerate,
   de-exec thread con gate clone/fork.
@@ -102,16 +122,16 @@ PLT, dato esportato via GLOB_DAT, contatore mutato dalla lib).
 | 9/10/11/12 | mmap/mprotect/munmap/brk | SUPPORTATA+TESTATA | vedi sopra |
 | 13/14/15/127/130 | rt_sig* | SUPPORTATA+TESTATA | sigsuspend testata linux-m12 |
 | 16 | ioctl | SUPPORTATA+TESTATA | TIOCGWINSZ 80x24 su console, FIONREAD; resto ENOTTY |
-| 17/18/19/20 | pread/pwrite/readv/writev | SUPPORTATA+TESTATA (pread/pwrite) | readv/writev implementati non testati; fd ostile EBADF, pipe ESPIPE |
+| 17/18/19/20 | pread/pwrite/readv/writev | SUPPORTATA+TESTATA | readv/writev esatti su pipe in musl-review; fd ostile EBADF, pipe ESPIPE |
 | 21/269/439 | access/faccessat/faccessat2 | SUPPORTATA+TESTATA | mode verificato, dirfd |
 | 22/293 | pipe/pipe2 | SUPPORTATA+TESTATA | |
 | 24 | sched_yield | IMPLEMENTATA NON TESTATA | |
 | 32/33/292 | dup/dup2/dup3 | SUPPORTATA+TESTATA | |
 | 34 | pause | SUPPORTATA+TESTATA | interrotto da segnale |
-| 35/230 | nanosleep/clock_nanosleep | SUPPORTATA+TESTATA | EINTR provato; solo relativo |
+| 35/230 | nanosleep/clock_nanosleep | SUPPORTATA+TESTATA | EINTR, relativo + TIMER_ABSTIME (M13) |
 | 39/110/186 | getpid/getppid/gettid | SUPPORTATA+TESTATA | getpid = tgid |
 | 41 | socket | NON IMPLEMENTATA | ENOSYS provato da linux-posix |
-| 56 | clone | SUPPORTATA+TESTATA | thread; senza VM+stack = fork |
+| 56 | clone | SUPPORTATA+TESTATA | thread FILES condivisa; posix_spawn VM|VFORK = fork eager |
 | 57/58 | fork/vfork | SUPPORTATA+TESTATA | vfork = fork, padre non sospeso (linux-m12); durante exec EAGAIN |
 | 59 | execve | SUPPORTATA+TESTATA | rollback/CLOEXEC/de-exec, linux-m12 |
 | 60/231 | exit/exit_group | SUPPORTATA+TESTATA | exit = solo thread |
@@ -127,9 +147,14 @@ PLT, dato esportato via GLOB_DAT, contatore mutato dalla lib).
 | 217 | getdents64 | SUPPORTATA+TESTATA | /bin elencato |
 | 218 | set_tid_address | SUPPORTATA+TESTATA | linux-m12 |
 | 228 | clock_gettime | SUPPORTATA+TESTATA | realtime da RTC, monotonic da tick |
-| 273 | set_robust_list | IMPLEMENTATA NON TESTATA | no-op dichiarato |
-| 302 | prlimit64 | SUPPORTATA+TESTATA (get) | limiti reali, set ENOSYS dichiarato |
-| 318 | getrandom | SUPPORTATA+TESTATA | **non crittografico**, dichiarato |
+| 273/274 | set/get_robust_list | SUPPORTATA+TESTATA | memorizzata, mai percorsa (dichiarato); get di altro task stesso uid reale, uid diverso EPERM, azzerata a execve (musl-review) |
+| 97/160/302 | get/setrlimit, prlimit64 | SUPPORTATA+TESTATA | get+set veri, NOFILE EMFILE (M13) |
+| 96/229 | gettimeofday/clock_getres | SUPPORTATA+TESTATA | RTC+tick, res 10 ms onesta |
+| 36/37/38 | getitimer/alarm/setitimer | SUPPORTATA+TESTATA | solo ITIMER_REAL, per-processo: disarmato a execve e nel figlio fork, delivery a thread che non blocca SIGALRM, tv negativo EINVAL (musl-review) |
+| 203/204/309 | affinity/getcpu | SUPPORTATA+TESTATA | solo CPU 0 dichiarato; mask con altre CPU o size<8 EINVAL, getcpu tcache non-NULL EINVAL (musl-review) |
+| 324 | membarrier | SUPPORTATA+TESTATA | QUERY=0 onesto, resto EINVAL |
+| 334/435 | rseq/clone3 | NON IMPLEMENTATA | ENOSYS onesto, fallback caller |
+| 318 | getrandom | SUPPORTATA+TESTATA | **non crittografico** (xorshift tick/pid/TSC, come AT_RANDOM), dichiarato in SECURITY.md |
 | altro | — | NON IMPLEMENTATA | `-ENOSYS` (provato con 999) |
 
 Path relativi/cwd/dirfd TushiFS; niente `/proc`, `/dev`, symlink. Socket

@@ -1,33 +1,34 @@
 # Development status
 
-Checkpoint M12 Linux Foundation (2026-12-25), branch
-`feat/m12-linux-foundation` da main M11 `1479350`, commit locali,
+Checkpoint M13 Linux Runtime (2026-12-25), branch
+`feat/m13-linux-runtime` da main M12 `4a2cd0f`, commit locali,
 niente push/PR senza Tushi.
 
 ## Stato
 
-- M11: host 857, boot locale 158/0/0; CI post-merge run
-  51831626310 boot FAIL 156/2 (sessione shell) — causa e fix in
-  LINUX_COMPATIBILITY_STATUS.md, assert invariati.
-- M12: execve, cwd/dirfd, rename/truncate/fsync/umask/statx/
-  readlink/waitid/prctl/madvise/mremap implementati e provati da
-  app nominata linux-m12 (exit 13) + host test path/rename.
-  Baseline nuove: host 949 PASS (886 + 63 fault-injection/
-  NOSPC rename dalla revisione avversaria M12), boot 159/0/0
-  (da confermare a fine suite completa, vedi TESTING.md).
-- Revisione avversaria M12 (2026-12-25): fd 64-bit validati
-  ovunque, buffer bounce su stack, de-exec con gate clone/fork
-  e senza timeout falso, caps azzerate a exec, cwd con identita
-  inode+generation condivisa tra thread, rename replace
-  in-place, docs syscall declassate dove sovra-dichiaravano,
-  driver shell CI con resend contati/boundati e commenti veri.
-  Regressioni permanenti in linux-m12 + host TushiFS.
+- M12 mergiata (PR #2, remoto main `6ca22ff`, CI push+PR verde,
+  host 949, boot 159/0/0).
+- M13: musl reale statica (8 app nominate exit 31-38) e
+  dinamica via ld-musl (4 app 41-44 + static-PIE 45 + interp
+  load_min 47, libreria
+  propria, dlopen, TLS), PT_INTERP generalizzato con negativi
+  provati, MAP_FIXED/NOREPLACE, CLONE_FILES condivisa, clone
+  posix_spawn, prlimit set, affinity/robust/membarrier/rseq/
+  clone3 onesti, alarm/setitimer, auxv completa. Dettaglio:
+  LINUX_COMPATIBILITY_STATUS.md, matrice app in
+  LINUX_APPLICATION_MATRIX.md, glibc solo audit.
+- Baseline nuove: host 969 PASS, boot 162/0/0, confermate da
+  `make clean && make test` rc=0 (2026-12-25, TESTING.md).
+  CI installa musl-tools in tutti i job; assenza toolchain =
+  failure rumoroso, mai skip. Nessun blob musl nel repo.
 
-## Prossimo gap: M13 Runtime
+## Prossimo gap: M14 Userspace
 
-musl statica vera, poi musl dinamica (interp musl: TLS, auxv
-completa, syscall di startup), glibc solo audit. Prerequisiti
-M12 chiusi: execve, cwd/dirfd, FS syscall, segnali/thread.
-Gap noti verso musl: MAP_SHARED anonimo, set_tid_address/
-robust list gia' presenti, prlimit set, clock_gettime vDSO
-assente (syscall diretta ok), getrandom ok non crypto.
+FHS layout (/bin /lib /etc /home gia' presenti; mancano /dev
+/dev/null/console, /proc minimo self/exe+maps se serve a ldso/
+glibc, /tmp), shell POSIX-ish o BusyBox musl statico come app
+nominata terza, coreutils musl nominate una a una, getdents
+oltre 64 entry, fd oltre 32 se BusyBox lo richiede, MAP_SHARED
+anonimo se process-shared richiesto, socket Linux solo se
+prioritizzato. Prerequisiti M13 chiusi: runtime musl completo
+statico/dinamico, execve, thread/segnali, FS POSIX.

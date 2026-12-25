@@ -39,9 +39,11 @@ static pipe_t *pipe_of(int encoded)
     return &g_pipes[idx];
 }
 
+/* Caller holds t->fd_mutex (review M13 H1). */
 static int fd_alloc_slot(task_t *t, int min_fd)
 {
-    for (int i = min_fd; i < TASK_FD_MAX; i++)
+    int limit = process_fd_limit(t);
+    for (int i = min_fd; i < limit; i++)
         if (t->fds[i] == FD_CLOSED)
             return i;
     return -1;
@@ -49,20 +51,31 @@ static int fd_alloc_slot(task_t *t, int min_fd)
 
 int fd_is_valid(task_t *t, int fd)
 {
+    /* Advisory snapshot only: callers that act on the object
+     * must fd_pin() it; a sibling may close/reuse the slot the
+     * instant this returns. */
     return fd >= 0 && fd < TASK_FD_MAX && t->fds[fd] != FD_CLOSED;
 }
 
+void fd_lock(task_t *t) { mutex_lock(t->fd_mutex); }
+void fd_unlock(task_t *t) { mutex_unlock(t->fd_mutex); }
+
 int64_t pipe_create(task_t *t, int flags, int fds_out[2])
 {
+    /* Whole allocation under fd_mutex: a sibling open/dup/pipe
+     * cannot take either slot (review M13 H1). */
+    fd_lock(t);
     int rslot = fd_alloc_slot(t, 0);
-    if (rslot < 0)
-        return -TUSHI_ENOMEM;
-    /* Reserve the read slot so the write slot search skips it. */
-    t->fds[rslot] = FD_CONSOLE_BASE - 10; /* placeholder, not console */
-    int wslot = fd_alloc_slot(t, 0);
-    if (wslot < 0) {
-        t->fds[rslot] = FD_CLOSED;
-        return -TUSHI_ENOMEM;
+    int wslot = -1;
+    if (rslot >= 0) {
+        t->fds[rslot] = FD_CONSOLE_BASE - 10; /* reserve */
+        wslot = fd_alloc_slot(t, 0);
+        if (wslot < 0)
+            t->fds[rslot] = FD_CLOSED;
+    }
+    if (rslot < 0 || wslot < 0) {
+        fd_unlock(t);
+        return -TUSHI_EMFILE;
     }
     uint64_t fl = hal_read_rflags();
     hal_cli();
@@ -72,25 +85,27 @@ int64_t pipe_create(task_t *t, int flags, int fds_out[2])
             idx = i;
             break;
         }
-    if (idx < 0) {
-        if (fl & (1ULL << 9))
-            hal_sti();
-        t->fds[rslot] = FD_CLOSED;
-        return -TUSHI_ENOMEM;
+    if (idx >= 0) {
+        pipe_t *pp = &g_pipes[idx];
+        memset(pp, 0, sizeof(*pp));
+        pp->used = 1;
+        pp->readers = 1;
+        pp->writers = 1;
     }
-    pipe_t *p = &g_pipes[idx];
-    memset(p, 0, sizeof(*p));
-    p->used = 1;
-    p->readers = 1;
-    p->writers = 1;
     if (fl & (1ULL << 9))
         hal_sti();
+    if (idx < 0) {
+        t->fds[rslot] = FD_CLOSED;
+        fd_unlock(t);
+        return -TUSHI_ENOMEM;
+    }
     t->fds[rslot] = FD_PIPE_ENCODE(idx, 0);
     t->fds[wslot] = FD_PIPE_ENCODE(idx, 1);
     t->fd_flags[rslot] = flags;
     t->fd_flags[wslot] = flags;
     fds_out[0] = rslot;
     fds_out[1] = wslot;
+    fd_unlock(t);
     return 0;
 }
 
@@ -126,7 +141,7 @@ static void pipe_unref(int encoded)
         hal_sti();
 }
 
-static int64_t pipe_read(task_t *t, int fd, pipe_t *p,
+static int64_t pipe_read(task_t *t, int fd_flags, pipe_t *p,
                          uint64_t user_buf, uint64_t len)
 {
     if (len == 0)
@@ -157,7 +172,7 @@ static int64_t pipe_read(task_t *t, int fd, pipe_t *p,
         }
         if (eof)
             return 0;
-        if (t->fd_flags[fd] & FD_FLAG_NONBLOCK)
+        if (fd_flags & FD_FLAG_NONBLOCK)
             return -TUSHI_EAGAIN;
         if (signal_deliverable(t))
             return -TUSHI_EINTR;
@@ -165,7 +180,7 @@ static int64_t pipe_read(task_t *t, int fd, pipe_t *p,
     }
 }
 
-static int64_t pipe_write(task_t *t, int fd, pipe_t *p,
+static int64_t pipe_write(task_t *t, int fd_flags, pipe_t *p,
                           uint64_t user_buf, uint64_t len)
 {
     if (len == 0)
@@ -200,7 +215,7 @@ static int64_t pipe_write(task_t *t, int fd, pipe_t *p,
         if (must_wait) {
             if (fl & (1ULL << 9))
                 hal_sti();
-            if (t->fd_flags[fd] & FD_FLAG_NONBLOCK)
+            if (fd_flags & FD_FLAG_NONBLOCK)
                 return done ? (int64_t)done : -TUSHI_EAGAIN;
             if (signal_deliverable(t))
                 return done ? (int64_t)done : -TUSHI_EINTR;
@@ -281,49 +296,20 @@ static int64_t console_write_fd(uint64_t user_buf, uint64_t len)
 
 /* ---------------- fd routing ---------------- */
 
-int64_t fd_read(task_t *t, int fd, uint64_t user_buf, uint64_t len)
+int fd_pin(task_t *t, int fd, int *flags_out)
 {
-    if (!fd_is_valid(t, fd))
-        return -TUSHI_EBADF;
-    if (len > TUSHI_SYSCALL_MAX_TRANSFER)
-        return -TUSHI_EINVAL;
+    if (fd < 0 || fd >= TASK_FD_MAX)
+        return FD_CLOSED;
+    fd_lock(t);
     int v = t->fds[fd];
-    if (FD_IS_CONSOLE(v)) {
-        if (v != FD_CONSOLE_BASE) /* stdout/stderr not readable */
-            return -TUSHI_EBADF;
-        if ((t->fd_flags[fd] & FD_FLAG_NONBLOCK) &&
-            !serial_rx_available())
-            return -TUSHI_EAGAIN;
-        return console_read_fd(t, user_buf, len);
-    }
-    if (FD_IS_PIPE(v)) {
-        if (FD_PIPE_END(v) != 0)
-            return -TUSHI_EBADF;
-        pipe_t *p = pipe_of(v);
-        return p ? pipe_read(t, fd, p, user_buf, len) : -TUSHI_EBADF;
-    }
-    return vfs_read(t, fd, user_buf, len);
-}
-
-int64_t fd_write(task_t *t, int fd, uint64_t user_buf, uint64_t len)
-{
-    if (!fd_is_valid(t, fd))
-        return -TUSHI_EBADF;
-    if (len > TUSHI_SYSCALL_MAX_TRANSFER)
-        return -TUSHI_EINVAL;
-    int v = t->fds[fd];
-    if (FD_IS_CONSOLE(v)) {
-        if (v == FD_CONSOLE_BASE) /* stdin not writable */
-            return -TUSHI_EBADF;
-        return console_write_fd(user_buf, len);
-    }
-    if (FD_IS_PIPE(v)) {
-        if (FD_PIPE_END(v) != 1)
-            return -TUSHI_EBADF;
-        pipe_t *p = pipe_of(v);
-        return p ? pipe_write(t, fd, p, user_buf, len) : -TUSHI_EBADF;
-    }
-    return vfs_write(t, fd, user_buf, len);
+    if (flags_out)
+        *flags_out = v == FD_CLOSED ? 0 : t->fd_flags[fd];
+    if (v >= 0)
+        vfs_fd_ref(v); /* fd_mutex -> g_fs_mutex (declared) */
+    else if (FD_IS_PIPE(v))
+        pipe_ref(v);
+    fd_unlock(t);
+    return v;
 }
 
 static void fd_unref_value(int v)
@@ -335,66 +321,169 @@ static void fd_unref_value(int v)
     /* console: nothing to release */
 }
 
-int64_t fd_close(task_t *t, int fd)
+void fd_unpin(int encoded) { fd_unref_value(encoded); }
+
+int64_t fd_read(task_t *t, int fd, uint64_t user_buf, uint64_t len)
 {
-    if (!fd_is_valid(t, fd))
+    if (len > TUSHI_SYSCALL_MAX_TRANSFER)
+        return -TUSHI_EINVAL;
+    int flags = 0;
+    int v = fd_pin(t, fd, &flags);
+    if (v == FD_CLOSED)
+        return -TUSHI_EBADF;
+    int64_t rc;
+    if (FD_IS_CONSOLE(v)) {
+        if (v != FD_CONSOLE_BASE) /* stdout/stderr not readable */
+            rc = -TUSHI_EBADF;
+        else if ((flags & FD_FLAG_NONBLOCK) &&
+                 !serial_rx_available())
+            rc = -TUSHI_EAGAIN;
+        else
+            rc = console_read_fd(t, user_buf, len);
+    } else if (FD_IS_PIPE(v)) {
+        if (FD_PIPE_END(v) != 0)
+            rc = -TUSHI_EBADF;
+        else {
+            pipe_t *pp = pipe_of(v);
+            rc = pp ? pipe_read(t, flags, pp, user_buf, len)
+                    : -TUSHI_EBADF;
+        }
+    } else {
+        rc = vfs_read_idx(v, user_buf, len);
+    }
+    fd_unpin(v);
+    return rc;
+}
+
+int64_t fd_write(task_t *t, int fd, uint64_t user_buf, uint64_t len)
+{
+    if (len > TUSHI_SYSCALL_MAX_TRANSFER)
+        return -TUSHI_EINVAL;
+    int flags = 0;
+    int v = fd_pin(t, fd, &flags);
+    if (v == FD_CLOSED)
+        return -TUSHI_EBADF;
+    int64_t rc;
+    if (FD_IS_CONSOLE(v)) {
+        if (v == FD_CONSOLE_BASE) /* stdin not writable */
+            rc = -TUSHI_EBADF;
+        else
+            rc = console_write_fd(user_buf, len);
+    } else if (FD_IS_PIPE(v)) {
+        if (FD_PIPE_END(v) != 1)
+            rc = -TUSHI_EBADF;
+        else {
+            pipe_t *pp = pipe_of(v);
+            rc = pp ? pipe_write(t, flags, pp, user_buf, len)
+                    : -TUSHI_EBADF;
+        }
+    } else {
+        rc = vfs_write_idx(v, user_buf, len);
+    }
+    fd_unpin(v);
+    return rc;
+}
+
+/* Caller holds fd_mutex. */
+static int64_t fd_close_locked(task_t *t, int fd)
+{
+    if (fd < 0 || fd >= TASK_FD_MAX || t->fds[fd] == FD_CLOSED)
         return -TUSHI_EBADF;
     int v = t->fds[fd];
     t->fds[fd] = FD_CLOSED;
     t->fd_flags[fd] = 0;
-    fd_unref_value(v);
+    fd_unref_value(v); /* fd_mutex -> g_fs_mutex (declared) */
     return 0;
+}
+
+int64_t fd_close(task_t *t, int fd)
+{
+    fd_lock(t);
+    int64_t rc = fd_close_locked(t, fd);
+    fd_unlock(t);
+    return rc;
 }
 
 void fd_close_all(task_t *t)
 {
-    for (int i = 0; i < TASK_FD_MAX; i++) {
-        int v = t->fds[i];
-        if (v == FD_CLOSED)
-            continue;
-        t->fds[i] = FD_CLOSED;
-        t->fd_flags[i] = 0;
-        fd_unref_value(v);
-    }
+    fd_lock(t);
+    for (int i = 0; i < TASK_FD_MAX; i++)
+        if (t->fds[i] != FD_CLOSED)
+            fd_close_locked(t, i);
+    fd_unlock(t);
 }
 
 int64_t fd_seek(task_t *t, int fd, int64_t offset, int whence)
 {
-    if (!fd_is_valid(t, fd))
+    int v = fd_pin(t, fd, NULL);
+    if (v == FD_CLOSED)
         return -TUSHI_EBADF;
-    if (t->fds[fd] < 0)
-        return -TUSHI_ESPIPE;
-    return vfs_seek(t, fd, offset, whence);
+    int64_t rc = v < 0 ? -TUSHI_ESPIPE
+                       : vfs_seek_idx(v, offset, whence);
+    fd_unpin(v);
+    return rc;
 }
 
-int64_t fd_dup(task_t *t, int oldfd, int newfd, int min_fd, int cloexec)
+int64_t fd_dup(task_t *t, int oldfd, int newfd, int min_fd,
+               int cloexec)
 {
-    if (!fd_is_valid(t, oldfd))
-        return -TUSHI_EBADF;
-    if (newfd >= 0) {
-        if (newfd >= TASK_FD_MAX)
-            return -TUSHI_EINVAL;
-        if (newfd == oldfd)
-            return newfd;
-    } else {
-        newfd = fd_alloc_slot(t, min_fd);
-        if (newfd < 0)
-            return -TUSHI_ENOMEM;
+    /* Whole operation under fd_mutex (review M13 H1): the old
+     * object, the target slot and the flags cannot be torn by
+     * a sibling open/close/dup2, including while the refcount
+     * helpers park on g_fs_mutex. RLIMIT_NOFILE (review M1):
+     * an explicit newfd at/above the soft limit is EBADF, a
+     * F_DUPFD floor at/above it is EINVAL, like Linux. */
+    fd_lock(t);
+    int64_t rc;
+    int limit = process_fd_limit(t);
+    if (oldfd < 0 || oldfd >= TASK_FD_MAX ||
+        t->fds[oldfd] == FD_CLOSED) {
+        rc = -TUSHI_EBADF;
+        goto out;
     }
-    int v = t->fds[oldfd];
-    if (v >= 0)
-        vfs_fd_ref(v);
-    else if (FD_IS_PIPE(v))
-        pipe_ref(v);
-    if (t->fds[newfd] != FD_CLOSED)
-        fd_close(t, newfd);
-    t->fds[newfd] = v;
-    t->fd_flags[newfd] = cloexec ? FD_FLAG_CLOEXEC : 0;
-    return newfd;
+    if (newfd >= 0) {
+        if (newfd >= limit) {
+            rc = -TUSHI_EBADF;
+            goto out;
+        }
+        if (newfd == oldfd) {
+            rc = newfd;
+            goto out;
+        }
+    } else {
+        if (min_fd < 0 || min_fd >= limit) {
+            rc = -TUSHI_EINVAL;
+            goto out;
+        }
+        newfd = fd_alloc_slot(t, min_fd);
+        if (newfd < 0) {
+            rc = -TUSHI_EMFILE;
+            goto out;
+        }
+    }
+    {
+        int v = t->fds[oldfd];
+        if (v >= 0)
+            vfs_fd_ref(v);
+        else if (FD_IS_PIPE(v))
+            pipe_ref(v);
+        if (t->fds[newfd] != FD_CLOSED)
+            fd_close_locked(t, newfd);
+        t->fds[newfd] = v;
+        t->fd_flags[newfd] = cloexec ? FD_FLAG_CLOEXEC : 0;
+        rc = newfd;
+    }
+out:
+    fd_unlock(t);
+    return rc;
 }
 
 void fd_table_copy(task_t *dst, task_t *src)
 {
+    /* Snapshot under the source fd_mutex (review M13 H1): a
+     * sibling churning open/close/dup cannot tear the copy or
+     * skew refcounts. dst is a fresh, unpublished process. */
+    fd_lock(src);
     for (int i = 0; i < TASK_FD_MAX; i++) {
         int v = src->fds[i];
         dst->fds[i] = v;
@@ -404,6 +493,7 @@ void fd_table_copy(task_t *dst, task_t *src)
         else if (FD_IS_PIPE(v))
             pipe_ref(v);
     }
+    fd_unlock(src);
 }
 
 #define POLLIN_ 1
@@ -415,56 +505,61 @@ void fd_table_copy(task_t *dst, task_t *src)
 int fd_poll(task_t *t, int fd, int events)
 {
     (void)events;
-    if (!fd_is_valid(t, fd))
+    int v = fd_pin(t, fd, NULL);
+    if (v == FD_CLOSED)
         return POLLNVAL_;
-    int v = t->fds[fd];
+    int r;
     if (FD_IS_CONSOLE(v)) {
-        if (v == FD_CONSOLE_BASE)
-            return serial_rx_available() ? POLLIN_ : 0;
-        return POLLOUT_;
-    }
-    if (FD_IS_PIPE(v)) {
-        pipe_t *p = pipe_of(v);
-        if (!p)
-            return POLLERR_;
-        if (FD_PIPE_END(v) == 0) {
-            int r = 0;
-            if (p->len > 0)
+        r = v == FD_CONSOLE_BASE
+                ? (serial_rx_available() ? POLLIN_ : 0)
+                : POLLOUT_;
+    } else if (FD_IS_PIPE(v)) {
+        pipe_t *pp = pipe_of(v);
+        if (!pp)
+            r = POLLERR_;
+        else if (FD_PIPE_END(v) == 0) {
+            r = 0;
+            if (pp->len > 0)
                 r |= POLLIN_;
-            if (p->writers <= 0)
-                r |= POLLHUP_ | (p->len > 0 ? POLLIN_ : 0);
-            return r;
+            if (pp->writers <= 0)
+                r |= POLLHUP_ | (pp->len > 0 ? POLLIN_ : 0);
+        } else {
+            r = 0;
+            if (pp->readers <= 0)
+                r = POLLERR_ | POLLHUP_;
+            else if (pp->len < PIPE_CAP)
+                r = POLLOUT_;
         }
-        int r = 0;
-        if (p->readers <= 0)
-            r |= POLLERR_ | POLLHUP_;
-        else if (p->len < PIPE_CAP)
-            r |= POLLOUT_;
-        return r;
+    } else {
+        int info = vfs_fd_info_idx(v);
+        if (info < 0)
+            r = POLLNVAL_;
+        else {
+            r = 0;
+            if (info & 1)
+                r |= POLLIN_;
+            if (info & 2)
+                r |= POLLOUT_;
+        }
     }
-    int info = vfs_fd_info(t, fd);
-    if (info < 0)
-        return POLLNVAL_;
-    int r = 0;
-    if (info & 1)
-        r |= POLLIN_;
-    if (info & 2)
-        r |= POLLOUT_;
+    fd_unpin(v);
     return r;
 }
 
 int64_t fd_readable(task_t *t, int fd)
 {
-    if (!fd_is_valid(t, fd))
+    int v = fd_pin(t, fd, NULL);
+    if (v == FD_CLOSED)
         return -1;
-    int v = t->fds[fd];
+    int64_t r = -1;
     if (FD_IS_PIPE(v) && FD_PIPE_END(v) == 0) {
-        pipe_t *p = pipe_of(v);
-        return p ? p->len : -1;
+        pipe_t *pp = pipe_of(v);
+        r = pp ? pp->len : -1;
+    } else if (FD_IS_CONSOLE(v) && v == FD_CONSOLE_BASE) {
+        r = serial_rx_available() ? 1 : 0;
     }
-    if (FD_IS_CONSOLE(v) && v == FD_CONSOLE_BASE)
-        return serial_rx_available() ? 1 : 0;
-    return -1;
+    fd_unpin(v);
+    return r;
 }
 
 /* ---------------- signals ---------------- */
@@ -755,6 +850,39 @@ void signal_tick(task_t *t, int is_current)
     }
     if (t->personality != PERSONALITY_LINUX)
         return;
+    /* ITIMER_REAL is per-process (review M13 M2): the first
+     * thread of the group scanned after expiry rearms/disarms
+     * it and queues SIGALRM on a thread that does not block it
+     * (the leader if every thread blocks it, so it stays
+     * pending process-wide until unblocked). */
+    {
+        process_t *proc = task_proc(t);
+        if (proc && proc->itimer_deadline &&
+            pit_ticks() >= proc->itimer_deadline) {
+            proc->itimer_deadline = proc->itimer_interval
+                ? pit_ticks() + proc->itimer_interval : 0;
+            task_t *target = NULL;
+            for (int i = 0; i < TASK_MAX; i++) {
+                task_t *o = task_by_index(i);
+                if (!o || o->proc != proc || !o->is_user ||
+                    o->state == TASK_ZOMBIE ||
+                    o->state == TASK_REAPING)
+                    continue;
+                if (!target)
+                    target = o;
+                if (!(o->blocked_signals & (1ULL << (14 - 1)))) {
+                    target = o;
+                    break;
+                }
+            }
+            if (target) {
+                target->pending_signals |= 1ULL << (14 - 1);
+                if (target->state == TASK_SLEEPING &&
+                    signal_deliverable(target))
+                    target->state = TASK_RUNNABLE;
+            }
+        }
+    }
     uint64_t pending = t->pending_signals & ~t->blocked_signals;
     pending |= t->pending_signals & SIG_UNBLOCKABLE;
     for (int sig = 1; sig <= 31; sig++) {

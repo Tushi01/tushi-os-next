@@ -226,6 +226,50 @@ int main(void)
     phdr(2, 1, 6, 0x1800, 0x401800, 0x80, 0x100);
     CHECK("page-overlap", parse() == ELF64_ERR_OVERLAP);
 
+    /* --- M13 PT_INTERP path policy --- */
+    CHECK("interp-path-ld-tushi",
+          elf64_interp_path_ok("/lib/ld-tushi.so.1"));
+    CHECK("interp-path-ld-musl",
+          elf64_interp_path_ok("/lib/ld-musl-x86_64.so.1"));
+    CHECK("interp-path-ld-linux",
+          elf64_interp_path_ok("/lib64/ld-linux-x86-64.so.2"));
+    CHECK("interp-path-relative",
+          !elf64_interp_path_ok("lib/ld.so"));
+    CHECK("interp-path-root-only", !elf64_interp_path_ok("/"));
+    CHECK("interp-path-empty", !elf64_interp_path_ok(""));
+    CHECK("interp-path-null", !elf64_interp_path_ok(NULL));
+    CHECK("interp-path-dotdot",
+          !elf64_interp_path_ok("/lib/../etc/ld.so"));
+    CHECK("interp-path-dot",
+          !elf64_interp_path_ok("/lib/./ld.so"));
+    CHECK("interp-path-double-slash",
+          !elf64_interp_path_ok("/lib//ld.so"));
+    CHECK("interp-path-trailing-slash",
+          !elf64_interp_path_ok("/lib/ld.so/"));
+    CHECK("interp-path-space",
+          !elf64_interp_path_ok("/lib/ld so"));
+    CHECK("interp-path-control",
+          !elf64_interp_path_ok("/lib/ld\x01so"));
+    CHECK("interp-path-too-long",
+          !elf64_interp_path_ok("/lib/aaaaaaaaaaaaaaaaaaaaaaaa"
+                                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                                "aaaa.so"));
+
+    /* Page-granularity overlap (review M13 M4). */
+    CHECK("page-overlap-disjoint-pages",
+          !elf64_page_ranges_overlap(0x1000, 0x2000, 0x2000, 0x3000));
+    CHECK("page-overlap-shared-page",
+          elf64_page_ranges_overlap(0x1800, 0x1900, 0x1f00, 0x2000));
+    CHECK("page-overlap-byte-disjoint-same-page",
+          elf64_page_ranges_overlap(0x1000, 0x1100, 0x1f00, 0x2000));
+    CHECK("page-overlap-adjacent-unaligned",
+          elf64_page_ranges_overlap(0x1001, 0x1fff, 0x2000, 0x2001) == 0);
+    CHECK("page-overlap-empty",
+          !elf64_page_ranges_overlap(0x1000, 0x1000, 0x1000, 0x2000));
+    CHECK("page-overlap-loadmin-offset",
+          !elf64_page_ranges_overlap(0x30020000ULL, 0x30024000ULL,
+                                     0x10000000ULL, 0x10030000ULL));
+
     printf("ELF64-HOST PASS=%d FAIL=%d\n", passed, failed);
     return failed ? 1 : 0;
 }
