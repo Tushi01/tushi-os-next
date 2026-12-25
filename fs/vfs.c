@@ -10,6 +10,7 @@
 #include "pci.h"
 #include "virtio_blk.h"
 #include "ahci.h"
+#include "nvme.h"
 #include "tushifs.h"
 #include "gpt.h"
 #include "tushi/syscall.h"
@@ -32,6 +33,7 @@ typedef struct {
 #define VFS_DISK_MAX 6
 static virtio_blk_t g_disks[VFS_DISK_MAX];
 static blockdev_t g_ahci_devs[4];
+static blockdev_t g_nvme_dev;
 static blockdev_t *g_disk_devs[VFS_DISK_MAX];
 static int g_disk_ro[VFS_DISK_MAX];
 static int g_disk_count;
@@ -280,6 +282,17 @@ int vfs_init(void)
         klog(LOG_INFO, "vfs", "disk%u ahci model=%s capacity=%u sectors",
              (uint64_t)g_disk_count, ahci_model_nth(nth),
              ahci_sectors_nth(nth));
+        g_disk_count++;
+    }
+    /* NVMe joins the registry too (M11 fase 4): installer target
+     * and GPT root work through the same path; blank auto-format
+     * stays virtio-only. */
+    if (g_disk_count < VFS_DISK_MAX &&
+        nvme_init(&g_nvme_dev) == 0) {
+        g_disk_devs[g_disk_count] = &g_nvme_dev;
+        g_disk_ro[g_disk_count] = 0;
+        klog(LOG_INFO, "vfs", "disk%u nvme model=%s capacity=%u sectors",
+             (uint64_t)g_disk_count, nvme_model(), nvme_sectors());
         g_disk_count++;
     }
     if (g_disk_count == 0) {

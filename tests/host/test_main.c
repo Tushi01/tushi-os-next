@@ -23,6 +23,8 @@ _Noreturn void panic_exception(regs_t *r) { (void)r; abort(); }
 void pic_eoi(uint8_t irq) { (void)irq; }
 int handle_user_exception(regs_t *r) { (void)r; return 0; }
 int pic_is_spurious(uint8_t irq) { (void)irq; return 0; }
+int apic_active(void) { return 0; }
+void apic_eoi(void) { }
 #define ISR_STUB(n) void isr##n(void) { }
 ISR_STUB(0) ISR_STUB(1) ISR_STUB(2) ISR_STUB(3) ISR_STUB(4) ISR_STUB(5)
 ISR_STUB(6) ISR_STUB(7) ISR_STUB(8) ISR_STUB(9) ISR_STUB(10) ISR_STUB(11)
@@ -34,6 +36,10 @@ ISR_STUB(32) ISR_STUB(33) ISR_STUB(34) ISR_STUB(35) ISR_STUB(36)
 ISR_STUB(37) ISR_STUB(38) ISR_STUB(39) ISR_STUB(40) ISR_STUB(41)
 ISR_STUB(42) ISR_STUB(43) ISR_STUB(44) ISR_STUB(45) ISR_STUB(46)
 ISR_STUB(47)
+ISR_STUB(48) ISR_STUB(49) ISR_STUB(50) ISR_STUB(51) ISR_STUB(52)
+ISR_STUB(53) ISR_STUB(54) ISR_STUB(55) ISR_STUB(56) ISR_STUB(57)
+ISR_STUB(58) ISR_STUB(59) ISR_STUB(60) ISR_STUB(61) ISR_STUB(62)
+ISR_STUB(63) ISR_STUB(64) ISR_STUB(65) ISR_STUB(66) ISR_STUB(255)
 
 static int passed, failed;
 #define CHECK(name, cond) do { \

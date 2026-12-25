@@ -465,7 +465,7 @@ def analyse_wav(path):
 
 
 def m9_boot(check, build, find_ovmf, esp, disk, ahci_img, wav_path,
-            name, expect_persist):
+            name, expect_persist, nvme_img=None):
     peer = NetPeer(12345)
     peer.start()
     peer.ready.wait(5)
@@ -484,6 +484,9 @@ def m9_boot(check, build, find_ovmf, esp, disk, ahci_img, wav_path,
         "-netdev", "socket,id=net0,connect=127.0.0.1:12345",
         "-device", "virtio-net-pci,netdev=net0,disable-modern=on",
     ]
+    if nvme_img:
+        args += ["-drive", f"if=none,format=raw,file={nvme_img},id=nv0",
+                 "-device", "nvme,drive=nv0,serial=tushi-nvme0"]
     q = Qemu(build, find_ovmf, name, args)
     try:
         usb_ready = q.wait("USB-READY", 60)
@@ -499,6 +502,7 @@ def m9_boot(check, build, find_ovmf, esp, disk, ahci_img, wav_path,
         serial = q.serial()
         check(f"{name}: M9-OK all devices", ok, serial[-800:])
         for marker in ["ACPI-OK", "AHCI-OK", "AHCI-TUSHIFS-OK",
+                       "NVME-OK", "NVME-TUSHIFS-OK",
                        "USB-HID-OK", "AUDIO-OK", "DHCP-OK", "PING-OK",
                        "DNS-OK", "TCP-OK", "NET-OK",
                        "TUSHI-NEXT-BOOT-OK"]:
@@ -508,6 +512,8 @@ def m9_boot(check, build, find_ovmf, esp, disk, ahci_img, wav_path,
         if expect_persist:
             check(f"{name}: ahci pattern persisted",
                   "AHCI-PERSIST-OK" in serial)
+            check(f"{name}: nvme pattern persisted",
+                  "NVME-PERSIST-OK" in serial)
         check(f"{name}: no panic", "TUSHI-NEXT-PANIC" not in serial)
         shot = q.screendump(name)
         check(f"{name}: screendump", shot is not None)
@@ -525,8 +531,11 @@ def run_m9_m10(check, build, find_ovmf, read_ppm, esp, disk):
     wav_path = os.path.join(build, "m9-audio.wav")
     if os.path.exists(wav_path):
         os.unlink(wav_path)
+    nvme_img = os.path.join(build, "nvme-disk.img")
+    with open(nvme_img, "wb") as f:
+        f.truncate(64 * 1024 * 1024)
     m9_boot(check, build, find_ovmf, esp, disk, ahci_img, wav_path,
-            "m9", expect_persist=False)
+            "m9", expect_persist=False, nvme_img=nvme_img)
     if os.path.exists(wav_path) and os.path.getsize(wav_path) > 1000:
         rms, freq = analyse_wav(wav_path)
         check("m9: audio wav non-silent ~440Hz",
@@ -535,7 +544,7 @@ def run_m9_m10(check, build, find_ovmf, read_ppm, esp, disk):
     else:
         check("m9: audio wav exists", False, wav_path)
     m9_boot(check, build, find_ovmf, esp, disk, ahci_img, wav_path,
-            "m9b", expect_persist=True)
+            "m9b", expect_persist=True, nvme_img=nvme_img)
 
     # ---------- M10: GPT image boot ----------
     gpt_img = os.path.join(build, "tushi-gpt.img")

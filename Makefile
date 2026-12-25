@@ -35,7 +35,7 @@ KERN_SRCS := kernel/main.c kernel/log.c kernel/sched.c \
              kernel/smp.c kernel/hwinfo.c \
              exec/elf64.c exec/pe32.c \
              drivers/serial.c drivers/ps2.c drivers/pci.c drivers/virtio_blk.c \
-             drivers/ahci.c drivers/uhci.c drivers/ac97.c \
+             drivers/ahci.c drivers/nvme.c drivers/uhci.c drivers/ac97.c \
              drivers/virtio_net.c \
              fs/vfs.c fs/tushifs.c fs/gpt.c fs/fat32.c \
              arch/x86_64/gdt.c arch/x86_64/idt.c arch/x86_64/pic.c \
@@ -430,6 +430,11 @@ test-host: | $(BUILD)
 	    tests/host/test_ahci.c drivers/ahci.c \
 	    -o $(BUILD)/host-tests-ahci
 	./$(BUILD)/host-tests-ahci
+	$(HOST_CC) -std=c11 $(WARN) -fsanitize=address,undefined \
+	    $(COMMON_INC) -Ikernel -Iarch/x86_64 -Imm -Idrivers \
+	    tests/host/test_nvme.c drivers/nvme.c \
+	    -o $(BUILD)/host-tests-nvme
+	./$(BUILD)/host-tests-nvme
 	$(HOST_CC) -std=c11 $(WARN) -fsanitize=address,undefined \
 	    $(COMMON_INC) -Ikernel -Iarch/x86_64 -Imm -Idrivers \
 	    tests/host/test_uhci.c \
