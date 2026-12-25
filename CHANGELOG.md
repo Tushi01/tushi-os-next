@@ -1,5 +1,25 @@
 # Changelog — Tushi OS NEXT
 
+## M6 — Prime app Linux e Windows (2026-12-25)
+- Layer syscall Linux x86-64 nel dispatcher: linux_hello statico
+  nostdlib da TushiFS stampa, legge /etc/motd, crea/scrive/rilegge
+  file, brk/mmap/munmap, clock/uname/getpid/getrandom, syscall
+  sconosciuta = ENOSYS controllato, exit 7.
+- PE32+ win_hello con kernel32.dll nostra clean-room: import
+  resolution + IAT, relocazioni DIR64 (run a base forzata),
+  PEB/TEB via GS, heap/VirtualAlloc/CreateFileA/ReadFile, exit 9.
+  PE con DLL assente rifiutato pulito.
+- Tabelle docs/COMPAT-LINUX.md / COMPAT-WINDOWS.md verificate dai
+  test; screenshot docs/m6-boot.png.
+
+## M5 — Userspace e fondamenta compat (2026-12-25)
+- Exec da TushiFS con personality nativa/Linux/Windows (ADR-008),
+  argv/envp/auxv, spawn/wait exit code, mmap/munmap anonima,
+  stdin seriale bloccante, permessi enforced, SDK nativa,
+  shell ring 3 interattiva respawnata da init, mkimage host.
+- Parser ELF64/PE32+ puri con host test ostili (48 + 57).
+  Screenshot docs/m5-boot.png.
+
 ## M4 — Storage e filesystem (2026-12-25)
 - PCI scan legacy + BAR decode, VirtIO block transitional con
   virtqueue split, polling, bounce DMA, flush; PMM contiguous.

@@ -55,18 +55,32 @@ inode con checksum, indiretto, directory), VFS con fd per-processo
 collegati alle syscall. Persistenza provata su due boot stessa
 immagine, immagine corrotta rifiutata. Screenshot docs/m4-boot.png,
 dettagli docs/STORAGE.md.
-Limiti: niente journaling, permessi non enforced, niente
+Limiti: niente journaling, permessi enforced da M5, niente
 AHCI/NVMe/USB, hardware reale NOT TESTED.
 
-## M5 — Userspace e fondamenta compat — PIANIFICATO
-Loader nativo + ELF64 + PE32+, strutture di processo (PEB/TEB lato
-Windows, auxv lato Linux), syscall ABI nativa, design POSIX e Win32,
-suite di compatibilita' iniziali.
+## M5 — Userspace e fondamenta compat — IMPLEMENTATO + TESTATO
+Exec da TushiFS (ELF64 nativo con nota Tushi / Linux / PE32+,
+personality per-processo ADR-008), argv/envp/auxv SysV, spawn/wait/
+mmap/munmap/ticks/chmod/mkdir/unlink/getuid/setuid, stdin seriale
+bloccante IRQ4, permessi single-owner other-bit enforced, SDK
+nativa (crt0/libtushi/linker script), shell ring 3 da disco
+(interattiva + --selftest), mkimage host per popolare il disco,
+parser ELF/PE puri con host test ostili, PEB/TEB con GS base.
+Screenshot docs/m5-boot.png, dettagli docs/USERSPACE.md.
+Limiti: dynamic linking rifiutato (NOT TESTED), un thread/processo,
+niente segnali/fork, heap kernel arena 1 MiB.
 
-## M6 — Supporto app Linux e Windows — PIANIFICATO
-Syscall Linux, POSIX, dynamic linking; esecuzione PE, Win32 API, DLL
-loading. Avanzamento misurato solo su applicazioni reali testate,
-mai claim generici di compatibilita'.
+## M6 — Prime app Linux e Windows reali — IMPLEMENTATO + TESTATO
+Layer syscall Linux x86-64 (read/write/openat/close/brk/mmap/
+munmap/clock_gettime/uname/getpid/getrandom/exit_group testate da
+linux_hello statico nostdlib; ENOSYS onesto altrove) e PE32+
+console win_hello con la nostra kernel32.dll (import resolution,
+IAT patching, relocazioni DIR64 provate a base forzata, PEB/TEB,
+heap/VirtualAlloc/file). Tabelle verificate docs/COMPAT-LINUX.md
+e docs/COMPAT-WINDOWS.md; screenshot docs/m6-boot.png.
+Limiti dichiarati: nessuna app di terzi, niente libc/CRT veri,
+dynamic linking/DllMain/SEH/TLS/thread NOT TESTED, getrandom non
+crittografico, futex minimo single-thread.
 
 ## M7 — Grafica e desktop — PIANIFICATO
 Rendering software, display server, compositor, window manager, input,

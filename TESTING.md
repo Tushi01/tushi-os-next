@@ -149,6 +149,41 @@ EROFS, slot open riservato prima delle mutazioni, dirent con nomi
 illegali rifiutate, seek overflow, fd troncati, BAR PCI tipo 01,
 INTx-disable in polling, used.len VirtIO validata.
 
+## Risultati M5+M6 (2026-12-25)
+
+Host: parser ELF64 ostile 48, parser PE32+ ostile 57 (troncati,
+overlap, overflow, entry fuori sezione, W+X, import/export/reloc
+malformati), oltre a regressioni M1-M4. Boot QEMU disco popolato
+da mkimage: hello da /bin con argv/env/auxv/mmap exit 42
+(`EXEC-FS-OK`), shell --selftest (`SHELL-OK`) e shell interattiva
+via socket seriale con input UART reale (help/ls/cat/echo/run/
+exit + respawn), permtest uid 1000 negato (`PERM-DENIED-OK`),
+ELF troncato e PE con DLL assente rifiutati (`EXEC-REJECT-OK`,
+`PE-REJECT-OK`), linux_hello statico (`LINUX-APP-OK`, exit 7),
+win_hello PE con kernel32 nostra (`WINDOWS-APP-OK` x2 incl.
+base forzata con relocazioni `PE-RELOC-OK`, exit 9), accounting
+frame esatto attorno alle app compat (`COMPAT-REAP-OK`), boot
+M5-only senza app compat (M6 skip dichiarato), boot senza disco
+e corrotto degradati senza M5/M6 OK.
+
+Run `make test` (2026-12-25, QEMU/OVMF q35):
+
+- Host: 103 + 35 + 115 + `ELF64-HOST PASS=48` + `PE32-HOST PASS=57`
+- Boot: `BOOT-TESTS PASS=67 FAIL=0 SKIP=0` (regressioni M1-M4
+  incluse)
+- Screendump: `docs/m5-boot.png`, `docs/m6-boot.png`
+
+Revisione avversaria indipendente M5+M6 (parser fuzzati host
+800k mutazioni ASAN/UBSAN senza crash): corretti FS/GS base
+riscritti incondizionatamente a ogni switch, zombie orfani
+reparentati e reapati da idle, ET_DYN con PT_DYNAMIC rifiutato
+ENOEXEC, owner uid + generation negli inode (bit owner, chmod
+owner, fd non rediretto da unlink+recreate), execute sugli
+antenati, race buffer listdir, PROT_NONE non-presente, rollback
+mmap/brk esatto, cap reloc/thunk, TLS nella DLL rifiutato,
+ReadFile console a una read, prlimit64 ENOSYS onesto, drain IRQ
+seriale limitato. Regressioni host: dynamic-reported, page-overlap.
+
 ## CI
 
 `.github/workflows/ci.yml`: build + host test. Il boot test QEMU in CI
@@ -159,4 +194,6 @@ e' **NOT TESTED** finche' una run CI reale non lo esegue verde.
 Hardware reale, Secure Boot, SMP/APIC, risoluzioni GOP diverse da
 quella di default OVMF/QEMU, dischi fisici/AHCI/NVMe, durabilità
 power-loss (persistenza provata solo su restart QEMU pulito),
-boot QEMU in CI. Vedi ROADMAP per quando arrivano.
+boot QEMU in CI, dynamic linking ELF/PE, app Linux/Windows di
+terzi o con libc/CRT veri, DllMain/SEH/TLS, thread/fork/segnali.
+Vedi ROADMAP per quando arrivano.

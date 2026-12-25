@@ -16,10 +16,10 @@ Windows e non e' una simulazione web.
 | M0 — Fondazione (repo, docs, build, CI) | IMPLEMENTATO |
 | M1 — Primo boot UEFI in QEMU | IMPLEMENTATO + TESTATO (prove in TESTING.md, screenshot docs/first-boot.png) |
 | M2 — Kernel foundation (GDT/IDT/PMM/VMM/heap/timer) | IMPLEMENTATO + TESTATO |
-| M3 — Multitasking | PIANIFICATO |
-| M4 — Storage + TushiFS | PIANIFICATO |
-| M5 — Userspace + fondamenta compat | PIANIFICATO |
-| M6 — App Linux/Windows | PIANIFICATO |
+| M3 — Multitasking | IMPLEMENTATO + TESTATO |
+| M4 — Storage + TushiFS | IMPLEMENTATO + TESTATO |
+| M5 — Userspace + fondamenta compat | IMPLEMENTATO + TESTATO |
+| M6 — App Linux/Windows | IMPLEMENTATO + TESTATO (prime app nominate in docs/COMPAT-*.md) |
 | M7 — Grafica + Tushi Desktop | PIANIFICATO |
 | M8 — App native | PIANIFICATO |
 | M9 — Hardware + networking | PIANIFICATO |
@@ -32,7 +32,7 @@ Dettagli: `ROADMAP.md`. Architettura: `ARCHITECTURE.md`.
 
 ```sh
 # dipendenze: clang, lld, make, python3, mtools, qemu-system-x86, ovmf
-make          # bootloader + kernel + immagine ESP in build/
+make          # bootloader + kernel + ESP + dischi TushiFS popolati in build/
 make test     # unit test host + boot test QEMU
 make run      # boot in QEMU, seriale su stdio (Ctrl-A X per uscire)
 ```

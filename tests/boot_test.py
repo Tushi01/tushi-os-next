@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""QEMU boot tests for Tushi OS NEXT (Milestones 1-4).
+"""QEMU boot tests for Tushi OS NEXT (Milestones 1-6).
 
 1. Positive boot: ESP with BOOTX64.EFI + kernel.elf must emit the exact
    serial markers and draw a non-blank identity screen (screendump PPM
@@ -137,6 +137,98 @@ def read_ppm(path):
     return w, h, data[i:i + w * h * 3]
 
 
+
+def run_qemu_shell(esp_img, disk_img, timeout=90):
+    """Boot with serial on a unix socket, drive the interactive
+    native shell with real UART input, return the transcript."""
+    code, vars_src = find_ovmf()
+    vars_copy = os.path.join(BUILD, "OVMF_VARS.shell.fd")
+    shutil.copy(vars_src, vars_copy)
+    ser_path = os.path.join(BUILD, "serial-shell.sock")
+    mon_path = os.path.join(BUILD, "monitor-shell.sock")
+    for p in (ser_path, mon_path):
+        if os.path.exists(p):
+            os.unlink(p)
+    cmd = [
+        "qemu-system-x86_64", "-machine", "q35", "-m", "256",
+        "-cpu", "qemu64",
+        "-drive", f"if=pflash,format=raw,readonly=on,file={code}",
+        "-drive", f"if=pflash,format=raw,file={vars_copy}",
+        "-drive", f"format=raw,file={esp_img}",
+        "-drive", f"if=none,format=raw,file={disk_img},id=vd0",
+        "-device", "virtio-blk-pci,drive=vd0",
+        "-serial", f"unix:{ser_path},server,nowait",
+        "-display", "none", "-no-reboot",
+        "-monitor", f"unix:{mon_path},server,nowait",
+    ]
+    proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL)
+    transcript = b""
+    sock = None
+    deadline = time.time() + timeout
+    commands = [b"help\n", b"ls /bin\n", b"cat /etc/motd\n",
+                b"echo ciao-shell\n", b"run /bin/hello world\n",
+                b"exit\n"]
+    sent = 0
+    prompts_seen = 0
+    try:
+        while time.time() < deadline:
+            if sock is None:
+                if os.path.exists(ser_path):
+                    sock = socket.socket(socket.AF_UNIX)
+                    sock.settimeout(0.5)
+                    try:
+                        sock.connect(ser_path)
+                    except OSError:
+                        sock.close()
+                        sock = None
+                        time.sleep(0.25)
+                        continue
+                else:
+                    time.sleep(0.25)
+                    continue
+            try:
+                data = sock.recv(65536)
+                if data:
+                    transcript += data
+            except socket.timeout:
+                pass
+            except OSError:
+                break
+            text = transcript.decode("utf-8", "replace")
+            # Send the next command each time a fresh prompt
+            # appears after the previous command's output.
+            prompts = text.count("tushi> ")
+            if sent < len(commands) and prompts > prompts_seen:
+                prompts_seen = prompts
+                sock.sendall(commands[sent])
+                sent += 1
+                time.sleep(0.3)
+            if sent >= len(commands) and "SHELL-RESPAWN" in text \
+                    and text.count("tushi> ") >= 2:
+                # Give the respawned shell a moment to prompt.
+                time.sleep(1.0)
+                try:
+                    data = sock.recv(65536)
+                    if data:
+                        transcript += data
+                except OSError:
+                    pass
+                break
+            if proc.poll() is not None:
+                break
+    finally:
+        if sock is not None:
+            sock.close()
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+    return transcript.decode("utf-8", "replace")
+
+
 def main():
     global skipped
     if not shutil.which("qemu-system-x86_64") or not find_ovmf()[0]:
@@ -183,6 +275,10 @@ def main():
           f"total={mt.group(1) if mt else '?'} free={mf.group(1) if mf else '?'}")
     check("no disk: M4 skipped cleanly", "M4-SKIP-NODISK" in serial
           and "TUSHI-NEXT-M4-OK" not in serial)
+    check("no disk: M5/M6 skipped cleanly",
+          "M5-SKIP-NODISK" in serial and "M6-SKIP-NOFILES" in serial
+          and "TUSHI-NEXT-M5-OK" not in serial
+          and "TUSHI-NEXT-M6-OK" not in serial)
     check("user hello from ring3", serial.count("USER-HELLO pid=") >= 2)
     check("hostile syscall args rejected", "HOSTILE-OK" in serial)
     check("ipc ping-pong verified in user", "IPC-PINGPONG-OK" in serial)
@@ -296,21 +392,42 @@ def main():
                   and err_pred(int(me.group(1), 16)),
                   f"cr2={mc.group(1) if mc else '?'} err={me.group(1) if me else '?'}")
 
-    # M4: virtio-blk disk, persistence across two boots + corrupt.
+    # M4-M6: populated TushiFS disk (mkimage), persistence across
+    # two boots, M5 userspace + M6 Linux/Windows apps, corrupt.
     disk = os.path.join(BUILD, "test-disk.img")
-    with open(disk, "wb") as f:
-        f.truncate(16 * 1024 * 1024)
+    shutil.copy(os.path.join(BUILD, "disk.img"), disk)
     serial = run_qemu(esp, os.path.join(BUILD, "serial-disk1.log"),
                       wait_marker="TUSHI-NEXT-M4-OK", timeout=40,
                       disk_img=disk)
-    check("disk boot1: pci+virtio+format+persist wrote",
+    check("disk boot1: pci+virtio+persist wrote",
           all(m in serial for m in ["PCI-OK", "VIRTIO-BLK-OK",
               "PERSIST-WROTE", "TUSHIFS-OK", "VFS-OK",
               "FILE-RING3-OK", "TUSHI-NEXT-M4-OK",
               "TUSHI-NEXT-BOOT-OK"])
           and "TUSHI-NEXT-PANIC" not in serial,
           serial.strip()[-300:])
-    ppm4 = os.path.join(BUILD, "m4-boot.ppm")
+    check("disk boot1: M5 userspace markers",
+          all(m in serial for m in ["HELLO-OK", "MMAP-OK",
+              "EXEC-FS-OK", "SHELL-OK", "PERM-DENIED-OK",
+              "EXEC-REJECT-OK", "PE-REJECT-OK",
+              "TUSHI-NEXT-M5-OK"])
+          and "M5-SELFTEST-FAIL" not in serial
+          and "WIN-BAD-RAN" not in serial,
+          serial.strip()[-300:])
+    check("disk boot1: M6 linux+windows app markers",
+          all(m in serial for m in ["LINUX-HELLO", "LINUX-AUXV-OK",
+              "LINUX-FILE-OK", "LINUX-BRK-OK", "LINUX-MMAP-OK",
+              "LINUX-ENOSYS-OK", "LINUX-APP-OK", "WIN-HELLO",
+              "WIN-TICK-OK", "WIN-HEAP-OK", "WIN-FILE-OK",
+              "WIN-VALLOC-OK", "WINDOWS-APP-OK", "PE-RELOC-OK",
+              "COMPAT-REAP-OK", "TUSHI-NEXT-M6-OK"])
+          and serial.count("WINDOWS-APP-OK") == 2
+          and serial.count("LINUX-APP-OK") == 1
+          and "M6-SELFTEST-FAIL" not in serial
+          and "LINUX-FAIL" not in serial
+          and "WIN-FAIL" not in serial,
+          serial.strip()[-300:])
+    ppm4 = os.path.join(BUILD, "m6-boot.ppm")
     if os.path.exists(ppm4):
         os.unlink(ppm4)
     serial = run_qemu(esp, os.path.join(BUILD, "serial-disk2.log"),
@@ -324,19 +441,19 @@ def main():
     if os.path.exists(ppm4):
         w, h, px = read_ppm(ppm4)
         ci = ((h // 2) * w + w // 2) * 3
-        check("m4 screendump panel", w >= 640
+        check("m6 screendump panel", w >= 640
               and abs(px[ci] - 0x10) < 24 and abs(px[ci + 2] - 0x3f) < 32,
               f"{w}x{h} rgb=({px[ci]},{px[ci+1]},{px[ci+2]})")
         try:
             from PIL import Image
             Image.frombytes("RGB", (w, h), px).save(
-                os.path.join(BUILD, "m4-boot.png"))
-            print("saved build/m4-boot.png")
+                os.path.join(BUILD, "m6-boot.png"))
+            print("saved build/m6-boot.png")
         except ImportError:
             skipped += 1
-            print("SKIP m4 png export (PIL not installed); PPM kept")
+            print("SKIP m6 png export (PIL not installed); PPM kept")
     else:
-        check("m4 screendump exists", False, ppm4)
+        check("m6 screendump exists", False, ppm4)
 
     corrupt = os.path.join(BUILD, "corrupt-disk.img")
     with open(corrupt, "wb") as f:
@@ -349,8 +466,54 @@ def main():
           "TUSHIFS-CORRUPT-REJECTED" in serial
           and "TUSHI-NEXT-BOOT-OK" in serial
           and "TUSHI-NEXT-M4-OK" not in serial
+          and "TUSHI-NEXT-M5-OK" not in serial
+          and "TUSHI-NEXT-M6-OK" not in serial
           and "TUSHI-NEXT-PANIC" not in serial,
           serial.strip()[-300:])
+
+    # M5-only disk (no compat apps): M5 screen + M6 skip.
+    disk5 = os.path.join(BUILD, "test-disk-m5.img")
+    shutil.copy(os.path.join(BUILD, "disk-m5.img"), disk5)
+    ppm5 = os.path.join(BUILD, "m5-boot.ppm")
+    if os.path.exists(ppm5):
+        os.unlink(ppm5)
+    serial = run_qemu(esp, os.path.join(BUILD, "serial-disk-m5.log"),
+                      screendump=ppm5, wait_marker="TUSHI-NEXT-M5-OK",
+                      timeout=60, disk_img=disk5)
+    check("m5 disk: M5 ok, M6 skipped, shell prompt",
+          "TUSHI-NEXT-M5-OK" in serial
+          and "M6-SKIP-NOFILES" in serial
+          and "TUSHI-NEXT-M6-OK" not in serial
+          and "SHELL-OK" in serial
+          and "tushi> " in serial
+          and "TUSHI-NEXT-PANIC" not in serial,
+          serial.strip()[-300:])
+    if os.path.exists(ppm5):
+        w, h, px = read_ppm(ppm5)
+        ci = ((h // 2) * w + w // 2) * 3
+        check("m5 screendump panel", w >= 640
+              and abs(px[ci] - 0x10) < 24 and abs(px[ci + 2] - 0x3f) < 32,
+              f"{w}x{h} rgb=({px[ci]},{px[ci+1]},{px[ci+2]})")
+        try:
+            from PIL import Image
+            Image.frombytes("RGB", (w, h), px).save(
+                os.path.join(BUILD, "m5-boot.png"))
+            print("saved build/m5-boot.png")
+        except ImportError:
+            skipped += 1
+            print("SKIP m5 png export (PIL not installed); PPM kept")
+    else:
+        check("m5 screendump exists", False, ppm5)
+
+    # Interactive shell over the serial socket (real UART input).
+    serial = run_qemu_shell(esp, disk)
+    check("interactive shell: help/ls/cat/echo/run/exit+respawn",
+          all(m in serial for m in ["comandi:", "linux-hello",
+              "Benvenuto su Tushi OS NEXT", "ciao-shell",
+              "HELLO-OK", "[exit 42]", "SHELL-RESPAWN"])
+          and serial.count("tushi> ") >= 2
+          and "TUSHI-NEXT-PANIC" not in serial,
+          serial.strip()[-400:])
 
     print(f"BOOT-TESTS PASS={passed} FAIL={failed} SKIP={skipped}")
     return 1 if failed else 0
