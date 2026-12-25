@@ -208,7 +208,10 @@ static inline int update_pkg_verify(const uint8_t *pkg, uint64_t pkg_len,
     int rc = update_pkg_parse(pkg, pkg_len, &hdr);
     if (rc != UPDATE_PKG_OK)
         return rc;
-    if (pkg_len != UPDATE_PKG_HEADER_LEN + hdr.payload_len)
+    /* Review: payload_len near 2^64 wraps the sum back to a small
+     * pkg_len; bound it before any digest/signature reads. */
+    if (hdr.payload_len > pkg_len - UPDATE_PKG_HEADER_LEN ||
+        pkg_len != UPDATE_PKG_HEADER_LEN + hdr.payload_len)
         return UPDATE_PKG_ERR_SIZE;
     if (!update_pkg_str_equal(hdr.key_id, expected_key_id))
         return UPDATE_PKG_ERR_KEY_ID;

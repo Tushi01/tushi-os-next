@@ -151,6 +151,28 @@ static void test_ed25519(void)
     uint8_t identity[32] = {1};
     CHECK(ed25519_verify(identity, RFC_SIG, NULL, 0) != 0,
           "small-order key rejected");
+    /* review hostile encodings: small-order R, order-2 key,
+     * non-canonical y >= p, x=0 with sign bit set */
+    memcpy(bad, RFC_SIG, 64);
+    memset(bad, 0, 32); bad[0] = 1; /* R = identity */
+    CHECK(ed25519_verify(RFC_PK, bad, NULL, 0) != 0,
+          "small-order R rejected");
+    uint8_t order2[32];
+    memset(order2, 0xff, 32); order2[0] = 0xec; order2[31] = 0x7f;
+    CHECK(ed25519_verify(order2, RFC_SIG, NULL, 0) != 0,
+          "order-2 key rejected");
+    uint8_t noncanon[32];
+    memset(noncanon, 0xff, 32); noncanon[0] = 0xed; noncanon[31] = 0x7f;
+    CHECK(ed25519_verify(noncanon, RFC_SIG, NULL, 0) != 0,
+          "non-canonical y=p key rejected");
+    memcpy(bad, RFC_SIG, 64);
+    memcpy(bad, noncanon, 32);
+    CHECK(ed25519_verify(RFC_PK, bad, NULL, 0) != 0,
+          "non-canonical R rejected");
+    uint8_t x0sign[32] = {1};
+    x0sign[31] = 0x80;
+    CHECK(ed25519_verify(x0sign, RFC_SIG, NULL, 0) != 0,
+          "x=0 sign-bit key rejected");
 }
 
 /* Signed by tools/update_pkg.py, test seed 00..1f, payload
@@ -202,6 +224,42 @@ static void test_update_pkg(void)
                             TUSHI_UPDATE_PUBKEY, TUSHI_UPDATE_KEY_ID,
                             NULL) == UPDATE_PKG_ERR_LEGACY,
           "legacy refused");
+
+    /* review hostile headers: payload_len wrap, truncation,
+     * trailing byte, nonzero flags, unterminated target */
+    memcpy(buf, PKG_FIXTURE, sizeof(buf));
+    {
+        uint64_t wrap = UINT64_MAX - UPDATE_PKG_HEADER_LEN + 1 +
+                        sizeof(buf);
+        for (int i = 0; i < 8; i++)
+            buf[UPDATE_PKG_OFF_PAYLOAD_LEN + i] =
+                (uint8_t)(wrap >> (8 * i));
+    }
+    CHECK(update_pkg_verify(buf, sizeof(buf), TUSHI_UPDATE_PUBKEY,
+                            TUSHI_UPDATE_KEY_ID, NULL) ==
+          UPDATE_PKG_ERR_SIZE, "pkg payload_len wrap rejected");
+    CHECK(update_pkg_verify(PKG_FIXTURE, sizeof(PKG_FIXTURE) - 1,
+                            TUSHI_UPDATE_PUBKEY, TUSHI_UPDATE_KEY_ID,
+                            NULL) == UPDATE_PKG_ERR_SIZE,
+          "pkg truncated rejected");
+    {
+        uint8_t big[sizeof(PKG_FIXTURE) + 1];
+        memcpy(big, PKG_FIXTURE, sizeof(PKG_FIXTURE));
+        big[sizeof(PKG_FIXTURE)] = 0;
+        CHECK(update_pkg_verify(big, sizeof(big), TUSHI_UPDATE_PUBKEY,
+                                TUSHI_UPDATE_KEY_ID, NULL) ==
+              UPDATE_PKG_ERR_SIZE, "pkg trailing byte rejected");
+    }
+    memcpy(buf, PKG_FIXTURE, sizeof(buf));
+    buf[UPDATE_PKG_OFF_FLAGS] = 1;
+    CHECK(update_pkg_verify(buf, sizeof(buf), TUSHI_UPDATE_PUBKEY,
+                            TUSHI_UPDATE_KEY_ID, NULL) != UPDATE_PKG_OK,
+          "pkg nonzero flags rejected");
+    memcpy(buf, PKG_FIXTURE, sizeof(buf));
+    memset(buf + UPDATE_PKG_OFF_TARGET, 'A', UPDATE_PKG_TARGET_MAX);
+    CHECK(update_pkg_verify(buf, sizeof(buf), TUSHI_UPDATE_PUBKEY,
+                            TUSHI_UPDATE_KEY_ID, NULL) != UPDATE_PKG_OK,
+          "pkg unterminated target rejected");
 
     /* detached kernel signature from the fixture payload */
     CHECK(kernel_sig_verify(TUSHI_UPDATE_PUBKEY, hdr.kernel_sig,
