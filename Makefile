@@ -37,7 +37,7 @@ KERN_SRCS := kernel/main.c kernel/log.c kernel/sched.c \
              drivers/serial.c drivers/ps2.c drivers/pci.c drivers/virtio_blk.c \
              drivers/ahci.c drivers/nvme.c drivers/uhci.c drivers/ac97.c \
              drivers/virtio_net.c \
-             fs/vfs.c fs/tushifs.c fs/gpt.c fs/fat32.c \
+             fs/vfs.c fs/procfs.c fs/tushifs.c fs/gpt.c fs/fat32.c \
              arch/x86_64/gdt.c arch/x86_64/idt.c arch/x86_64/pic.c \
              arch/x86_64/apic.c \
              arch/x86_64/pit.c mm/pmm.c mm/vmm.c mm/heap.c

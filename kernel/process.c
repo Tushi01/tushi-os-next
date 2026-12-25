@@ -1655,6 +1655,30 @@ static int load_program_image(process_t *p, const char *path,
         return rc;
     if (st.is_dir)
         return -TUSHI_EACCES; /* Linux execve on a directory */
+    /* /proc cmdline (M14): record argv as loaded. On execve
+     * this is the staging image, committed only on success;
+     * on spawn failure the process is discarded. */
+    {
+        uint32_t n = 0;
+        if (argc > 0 && argv) {
+            for (int i = 0; i < argc && argv[i]; i++) {
+                uint64_t l = kstrlen(argv[i]) + 1;
+                if (n + l > sizeof(p->cmdline))
+                    l = sizeof(p->cmdline) - n;
+                memcpy(p->cmdline + n, argv[i], (size_t)l);
+                n += (uint32_t)l;
+                if (n >= sizeof(p->cmdline))
+                    break;
+            }
+        } else {
+            uint64_t l = kstrlen(path) + 1;
+            if (l > sizeof(p->cmdline))
+                l = sizeof(p->cmdline);
+            memcpy(p->cmdline, path, (size_t)l);
+            n = (uint32_t)l;
+        }
+        p->cmdline_len = n;
+    }
     if (!vfs_exec_allowed(p->task->uid, p->task->gid, st.perms,
                           st.owner_uid, st.owner_gid))
         return -TUSHI_EACCES;
@@ -2645,6 +2669,8 @@ int process_fork_stack(syscall_frame_t *frame, uint64_t child_stack)
     memcpy(child->rlim, pp->rlim, sizeof(child->rlim));
     memcpy(child->sigactions, pp->sigactions, sizeof(pp->sigactions));
     memcpy(child->win_modules, pp->win_modules, sizeof(pp->win_modules));
+    memcpy(child->cmdline, pp->cmdline, sizeof(child->cmdline));
+    child->cmdline_len = pp->cmdline_len;
     fd_table_copy(ct, parent);
     int rc = fork_copy_level(child, pp->pml4_phys, 4, 0);
     if (rc != 0) {

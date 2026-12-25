@@ -594,15 +594,16 @@ int m12_main(long *sp)
     CHECK(S6(LX_SYS_UNLINKAT, dfd, (long)"sub", LX_AT_REMOVEDIR, 0,
              0, 0) == 0,
           57);
-    /* readlink/symlink honest errors */
+    /* readlink errors; symlink is real since M14 */
     CHECK(S6(LX_SYS_READLINKAT, dfd, (long)"f2", (long)buf, 64, 0,
              0) == -LX_EINVAL,
           58);
     CHECK(S6(LX_SYS_READLINK, (long)"/non-esiste", (long)buf, 64, 0,
              0, 0) == -LX_ENOENT,
           59);
-    CHECK(S(LX_SYS_SYMLINK, (long)"f2", (long)"link", 0) == -LX_EPERM,
+    CHECK(S(LX_SYS_SYMLINK, (long)"f2", (long)"link", 0) == 0,
           60);
+    CHECK(S(LX_SYS_UNLINK, (long)"link", 0, 0) == 0, 183);
     /* access/faccessat with real mode check */
     CHECK(S(LX_SYS_CHMOD, (long)"f2", 0000, 0) == 0, 61);
     CHECK(S(LX_SYS_ACCESS, (long)"f2", 4, 0) == -LX_EACCES, 62);
@@ -623,8 +624,8 @@ int m12_main(long *sp)
               (unsigned short)(0100000 | 0644),
           68);
     CHECK(*(long *)(stx + 40) == 3, 69); /* stx_size */
-    /* lstat (= stat, no symlinks), fchmod/fchmodat, renameat2,
-     * linkat/symlinkat honest EPERM (review M4: really tested) */
+    /* lstat, fchmod/fchmodat, renameat2, linkat EPERM,
+     * symlinkat real since M14 */
     CHECK(S(LX_SYS_LSTAT, (long)"f2", (long)&st, 0) == 0 &&
               st.st_size == 3,
           170);
@@ -653,9 +654,11 @@ int m12_main(long *sp)
     CHECK(S6(265, dfd, (long)"f2", dfd, (long)"link1", 0, 0) ==
               -LX_EPERM,
           180); /* linkat */
-    CHECK(S6(266, (long)"f2", dfd, (long)"link2", 0, 0, 0) ==
-              -LX_EPERM,
+    CHECK(S6(266, (long)"f2", dfd, (long)"link2", 0, 0, 0) == 0,
           181); /* symlinkat */
+    CHECK(S6(LX_SYS_UNLINKAT, dfd, (long)"link2", 0, 0, 0, 0) ==
+              0,
+          184);
     CHECK(S(86, (long)"f2", (long)"link3", 0) == -LX_EPERM, 182);
     /* fchdir */
     CHECK(S(LX_SYS_CHDIR, (long)"/", 0, 0) == 0, 70);

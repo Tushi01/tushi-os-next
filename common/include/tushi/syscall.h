@@ -134,6 +134,7 @@ typedef struct {
 #define TUSHI_EINTR 21
 #define TUSHI_ESPIPE 22
 #define TUSHI_EMFILE 23 /* fd table / RLIMIT_NOFILE full (M13) */
+#define TUSHI_ELOOP  24 /* symlink loop (M14) */
 
 #define TUSHI_IPC_DATA_MAX 56
 #define TUSHI_IPC_MSG_SIZE 64
@@ -152,6 +153,7 @@ typedef struct {
 #define TUSHI_OPEN_WRITE_ONLY 4
 #define TUSHI_OPEN_READ_ONLY  8
 #define TUSHI_OPEN_APPEND     16 /* seek-to-end on every write */
+#define TUSHI_OPEN_NOFOLLOW   32 /* final symlink: ELOOP (M14) */
 
 /* mmap protection bits (M5). W+X together is refused (W^X). */
 #define TUSHI_PROT_READ  1
@@ -168,13 +170,20 @@ typedef struct {
 #define TUSHI_SEEK_CUR 1
 #define TUSHI_SEEK_END 2
 
+/* File types (M14): regular/dir/symlink/char device. */
+#define TUSHI_TYPE_REG  1u
+#define TUSHI_TYPE_DIR  2u
+#define TUSHI_TYPE_LINK 3u
+#define TUSHI_TYPE_CHAR 4u
 typedef struct {
     uint64_t size;
     uint64_t inode;
     uint32_t is_dir;
-    uint32_t perms;
+    uint32_t perms; /* low 12 bits incl. sticky (M14) */
     uint32_t owner_uid;
     uint32_t owner_gid;
+    uint32_t type;  /* TUSHI_TYPE_* (M14) */
+    uint32_t rdev;  /* makedev(major,minor) for char devs, else 0 */
 } tushi_stat_t;
 
 /* ---- M7 display / input / shared memory ---- */

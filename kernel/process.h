@@ -111,6 +111,12 @@ typedef struct process {
     int win_tls_next;         /* next implicit TLS index */
     uint64_t win_tls_slots_va; /* TEB ThreadLocalStoragePointer array */
     uint64_t win_stub_va;     /* DllMain/TLS callback stub page */
+    /* /proc/<pid>/cmdline (M14): argv joined by NUL bytes as
+     * loaded (truncated at 255), inherited by fork, replaced
+     * by execve's new image. cmdline_len excludes any final
+     * padding; each argument keeps its terminating NUL. */
+    char cmdline[256];
+    uint32_t cmdline_len;
 } process_t;
 
 /* Create a process from an in-memory ELF64 image (M3 embedded test
