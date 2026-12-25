@@ -167,6 +167,7 @@ int m6_selftest(int level)
             {"/bin/musl-proc", 35},
             {"/bin/musl-pthread", 36},
             {"/bin/musl-syscall", 37},
+            {"/bin/musl-review", 38},
         };
         for (unsigned i = 0;
              i < sizeof(musl_static) / sizeof(musl_static[0]);
@@ -191,6 +192,8 @@ int m6_selftest(int level)
             {"/bin/musl-dlopen", 43},
             {"/bin/musl-dyn-tls", 44},
             {"/bin/musl-static-pie", 45},
+            /* Interp with load_min != 0: AT_BASE == bias (M4). */
+            {"/bin/musl-dyn-loadmin", 47},
         };
         for (unsigned i = 0;
              i < sizeof(musl_dyn) / sizeof(musl_dyn[0]); i++) {

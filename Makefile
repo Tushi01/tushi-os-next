@@ -316,12 +316,20 @@ $(BUILD)/compat/linux-dynamic: tests/compat/linux/linux_dyn.c \
 # never a silent skip (CI installs musl-tools the same way).
 MUSL_CC   ?= musl-gcc
 MUSL_LIBC ?= /usr/lib/x86_64-linux-musl/libc.so
+# Toolchain files as real prerequisites (review M13 LOW): a
+# musl-tools upgrade must rebuild the apps and refresh the
+# ld-musl/libc.so copies, never ship stale bytes. When the
+# toolchain is absent these expand empty and the
+# musl-toolchain-check order-only prerequisite fails loudly.
+MUSL_CC_PATH := $(shell command -v $(MUSL_CC) 2>/dev/null)
+MUSL_TOOLCHAIN_DEPS := $(MUSL_CC_PATH) $(wildcard $(MUSL_LIBC))
 MUSL_SRC  := tests/compat/linux/musl
 MUSL_CFLAGS := -O2 -Wall -Wextra -Werror
 MUSL_STATIC := musl-hello musl-fileio musl-stress \
-    musl-time-signal musl-proc musl-pthread musl-syscall
+    musl-time-signal musl-proc musl-pthread musl-syscall \
+    musl-review
 MUSL_DYN := musl-dyn-hello musl-dyn-lib musl-dlopen musl-dyn-tls \
-    musl-static-pie
+    musl-static-pie musl-dyn-loadmin
 MUSL_BADINTERP := musl-badinterp-foreign musl-badinterp-malformed \
     musl-badinterp-nonexec musl-badinterp-relative \
     musl-badinterp-etexec musl-badinterp-selfinterp
@@ -345,7 +353,7 @@ musl-toolchain-check:
 
 define MUSL_STATIC_RULE
 $(BUILD)/compat/$(1): $(MUSL_SRC)/$(2).c $(MUSL_SRC)/musl_common.h \
-    | musl-toolchain-check $(BUILD)
+    $(MUSL_TOOLCHAIN_DEPS) | musl-toolchain-check $(BUILD)
 	mkdir -p $$(dir $$@)
 	$(MUSL_CC) $(MUSL_CFLAGS) -static -o $$@ $(MUSL_SRC)/$(2).c
 endef
@@ -356,29 +364,30 @@ $(eval $(call MUSL_STATIC_RULE,musl-time-signal,musl_time_signal))
 $(eval $(call MUSL_STATIC_RULE,musl-proc,musl_proc))
 $(eval $(call MUSL_STATIC_RULE,musl-pthread,musl_pthread))
 $(eval $(call MUSL_STATIC_RULE,musl-syscall,musl_syscall))
+$(eval $(call MUSL_STATIC_RULE,musl-review,musl_review))
 
 $(BUILD)/compat/libmusltest.so: $(MUSL_SRC)/libmusltest.c \
-    | musl-toolchain-check $(BUILD)
+    $(MUSL_TOOLCHAIN_DEPS) | musl-toolchain-check $(BUILD)
 	mkdir -p $(dir $@)
 	$(MUSL_CC) $(MUSL_CFLAGS) -shared -fPIC \
 	    -Wl,-soname,libmusltest.so -o $@ $(MUSL_SRC)/libmusltest.c
 $(BUILD)/compat/musl-dyn-hello: $(MUSL_SRC)/musl_dyn_hello.c \
-    $(MUSL_SRC)/musl_common.h | musl-toolchain-check $(BUILD)
+    $(MUSL_SRC)/musl_common.h $(MUSL_TOOLCHAIN_DEPS) | musl-toolchain-check $(BUILD)
 	mkdir -p $(dir $@)
 	$(MUSL_CC) $(MUSL_CFLAGS) -o $@ $(MUSL_SRC)/musl_dyn_hello.c
 $(BUILD)/compat/musl-dyn-lib: $(MUSL_SRC)/musl_dyn_lib.c \
     $(MUSL_SRC)/musl_common.h $(BUILD)/compat/libmusltest.so \
-    | musl-toolchain-check $(BUILD)
+    $(MUSL_TOOLCHAIN_DEPS) | musl-toolchain-check $(BUILD)
 	mkdir -p $(dir $@)
 	$(MUSL_CC) $(MUSL_CFLAGS) -o $@ $(MUSL_SRC)/musl_dyn_lib.c \
 	    -L$(BUILD)/compat -lmusltest -Wl,-rpath,/lib
 $(BUILD)/compat/musl-dlopen: $(MUSL_SRC)/musl_dlopen.c \
-    $(MUSL_SRC)/musl_common.h | musl-toolchain-check $(BUILD)
+    $(MUSL_SRC)/musl_common.h $(MUSL_TOOLCHAIN_DEPS) | musl-toolchain-check $(BUILD)
 	mkdir -p $(dir $@)
 	$(MUSL_CC) $(MUSL_CFLAGS) -o $@ $(MUSL_SRC)/musl_dlopen.c
 $(BUILD)/compat/musl-dyn-tls: $(MUSL_SRC)/musl_dyn_tls.c \
     $(MUSL_SRC)/musl_common.h $(BUILD)/compat/libmusltest.so \
-    | musl-toolchain-check $(BUILD)
+    $(MUSL_TOOLCHAIN_DEPS) | musl-toolchain-check $(BUILD)
 	mkdir -p $(dir $@)
 	$(MUSL_CC) $(MUSL_CFLAGS) -o $@ $(MUSL_SRC)/musl_dyn_tls.c \
 	    -L$(BUILD)/compat -lmusltest -Wl,-rpath,/lib
@@ -387,7 +396,7 @@ $(BUILD)/compat/musl-dyn-tls: $(MUSL_SRC)/musl_dyn_tls.c \
 # EACCES/ENOEXEC in the M6 self-test, never run.
 define MUSL_BADINTERP_RULE
 $(BUILD)/compat/$(1): $(MUSL_SRC)/musl_dyn_hello.c \
-    $(MUSL_SRC)/musl_common.h | musl-toolchain-check $(BUILD)
+    $(MUSL_SRC)/musl_common.h $(MUSL_TOOLCHAIN_DEPS) | musl-toolchain-check $(BUILD)
 	mkdir -p $$(dir $$@)
 	$(MUSL_CC) $(MUSL_CFLAGS) -o $$@ $(MUSL_SRC)/musl_dyn_hello.c \
 	    -Wl,--dynamic-linker,$(2)
@@ -399,18 +408,47 @@ $(eval $(call MUSL_BADINTERP_RULE,musl-badinterp-relative,lib/ld.so))
 $(eval $(call MUSL_BADINTERP_RULE,musl-badinterp-etexec,/bin/musl-hello))
 $(eval $(call MUSL_BADINTERP_RULE,musl-badinterp-selfinterp,/bin/musl-dyn-hello))
 $(BUILD)/compat/musl-static-pie: $(MUSL_SRC)/musl_static_pie.c \
-    $(MUSL_SRC)/musl_common.h | musl-toolchain-check $(BUILD)
+    $(MUSL_SRC)/musl_common.h $(MUSL_TOOLCHAIN_DEPS) | musl-toolchain-check $(BUILD)
 	mkdir -p $(dir $@)
 	$(MUSL_CC) $(MUSL_CFLAGS) -static-pie -o $@ \
 	    $(MUSL_SRC)/musl_static_pie.c
 # Real ld-musl + libc.so from the toolchain (same bytes: the
 # interpreter IS libc; DT_NEEDED of dynamic apps is libc.so).
-$(BUILD)/compat/ld-musl-x86_64.so.1: | musl-toolchain-check $(BUILD)
+$(BUILD)/compat/ld-musl-x86_64.so.1: $(wildcard $(MUSL_LIBC)) \
+    | musl-toolchain-check $(BUILD)
 	mkdir -p $(dir $@)
 	cp "$(MUSL_LIBC)" $@
-$(BUILD)/compat/libc.so: | musl-toolchain-check $(BUILD)
+$(BUILD)/compat/libc.so: $(wildcard $(MUSL_LIBC)) \
+    | musl-toolchain-check $(BUILD)
 	mkdir -p $(dir $@)
 	cp "$(MUSL_LIBC)" $@
+# Interp fixture with load_min != 0 (review M13 M4): PT_LOADs at
+# vaddr 0x20000; checks AT_BASE == load bias at runtime.
+$(BUILD)/compat/interp-loadmin.so.1: \
+    tests/compat/linux/interp_loadmin.c \
+    tests/compat/linux/linux_sys.h | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CLANG) $(LINUX_CFLAGS) -fPIC -shared -fvisibility=hidden \
+	    -fno-plt -Wl,-e,_start -Wl,-Ttext-segment=0x20000 \
+	    -Wl,--hash-style=sysv -Wl,-z,norelro \
+	    -Wl,--build-id=none -o $@ \
+	    tests/compat/linux/interp_loadmin.c
+$(BUILD)/compat/musl-dyn-loadmin: $(MUSL_SRC)/musl_dyn_hello.c \
+    $(MUSL_SRC)/musl_common.h $(MUSL_TOOLCHAIN_DEPS) \
+    | musl-toolchain-check $(BUILD)
+	mkdir -p $(dir $@)
+	$(MUSL_CC) $(MUSL_CFLAGS) -o $@ $(MUSL_SRC)/musl_dyn_hello.c \
+	    -Wl,--dynamic-linker,/lib/interp-loadmin.so.1
+# Build-time verification (review M13 LOW): ELF class/machine,
+# PT_INTERP of every dynamic binary, and ld-musl/libc.so copies
+# byte-identical to the toolchain (not stale).
+.PHONY: musl-verify
+musl-verify: $(MUSL_APPS) $(BUILD)/compat/ld-musl-x86_64.so.1 \
+    $(BUILD)/compat/libc.so $(BUILD)/compat/libmusltest.so \
+    $(BUILD)/compat/interp-loadmin.so.1 \
+    tools/verify_musl.py | musl-toolchain-check
+	$(PYTHON) tools/verify_musl.py --build-dir $(BUILD)/compat \
+	    --musl-libc "$(MUSL_LIBC)"
 
 $(BUILD)/compat/user32.obj: compat/windows/user32.c \
     compat/windows/user32.h compat/windows/win32.h | $(BUILD)
@@ -527,7 +565,8 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(BUILD)/compat/user32.dll $(BUILD)/compat/testdll.dll \
     $(BUILD)/compat/bad-elf $(MUSL_APPS) \
     $(BUILD)/compat/ld-musl-x86_64.so.1 \
-    $(BUILD)/compat/libc.so $(BUILD)/compat/libmusltest.so
+    $(BUILD)/compat/libc.so $(BUILD)/compat/libmusltest.so \
+    $(BUILD)/compat/interp-loadmin.so.1 musl-verify
 	./$(BUILD)/mkimage $@ \
 	    $(BUILD)/apps/hello:/bin/hello \
 	    $(BUILD)/apps/sh:/bin/sh \
@@ -553,6 +592,9 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(BUILD)/compat/musl-proc:/bin/musl-proc \
     $(BUILD)/compat/musl-pthread:/bin/musl-pthread \
     $(BUILD)/compat/musl-syscall:/bin/musl-syscall \
+    $(BUILD)/compat/musl-review:/bin/musl-review \
+    $(BUILD)/compat/musl-dyn-loadmin:/bin/musl-dyn-loadmin \
+    $(BUILD)/compat/interp-loadmin.so.1:/lib/interp-loadmin.so.1 \
     $(BUILD)/compat/musl-dyn-hello:/bin/musl-dyn-hello \
     $(BUILD)/compat/musl-dyn-lib:/bin/musl-dyn-lib \
     $(BUILD)/compat/musl-dlopen:/bin/musl-dlopen \
@@ -703,6 +745,8 @@ release: $(BUILD)/tushi-gpt.img $(ESP) $(BUILD)/disk.img
 	cp $(ESP) $(BUILD)/release/tushi-os-next-0.1.0-rc1-esp.img
 	cp $(BUILD)/disk.img $(BUILD)/release/tushi-os-next-0.1.0-rc1-system.img
 	cp docs/RELEASE-NOTES-0.1.0-rc1.md $(BUILD)/release/
+	cp docs/THIRD-PARTY.md $(BUILD)/release/
+	cp LICENSE $(BUILD)/release/
 	cd $(BUILD)/release && sha256sum *.img *.md > SHA256SUMS && cat SHA256SUMS
 
 clean:

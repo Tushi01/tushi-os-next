@@ -255,6 +255,21 @@ int main(void)
                                 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                                 "aaaa.so"));
 
+    /* Page-granularity overlap (review M13 M4). */
+    CHECK("page-overlap-disjoint-pages",
+          !elf64_page_ranges_overlap(0x1000, 0x2000, 0x2000, 0x3000));
+    CHECK("page-overlap-shared-page",
+          elf64_page_ranges_overlap(0x1800, 0x1900, 0x1f00, 0x2000));
+    CHECK("page-overlap-byte-disjoint-same-page",
+          elf64_page_ranges_overlap(0x1000, 0x1100, 0x1f00, 0x2000));
+    CHECK("page-overlap-adjacent-unaligned",
+          elf64_page_ranges_overlap(0x1001, 0x1fff, 0x2000, 0x2001) == 0);
+    CHECK("page-overlap-empty",
+          !elf64_page_ranges_overlap(0x1000, 0x1000, 0x1000, 0x2000));
+    CHECK("page-overlap-loadmin-offset",
+          !elf64_page_ranges_overlap(0x30020000ULL, 0x30024000ULL,
+                                     0x10000000ULL, 0x10030000ULL));
+
     printf("ELF64-HOST PASS=%d FAIL=%d\n", passed, failed);
     return failed ? 1 : 0;
 }
