@@ -118,11 +118,10 @@ static const char *const system_files[] = {
     "/bin/text", "/bin/calculator", "/bin/taskmgr", "/bin/settings",
     "/bin/netinfo", "/bin/installer", "/bin/updater",
     "/bin/serviced",
-    "/bin/linux-hello", "/bin/win-hello.exe",
-    /* Hostile-image fixtures the M5/M6 self-tests require; without
-     * them an installed system fails M5 and never autostarts the
-     * desktop/shell (found by the M10 boot test). */
-    "/bin/bad-elf", "/bin/win-bad.exe", NULL
+    "/bin/linux-hello", "/bin/win-hello.exe", NULL
+    /* Hostile-image fixtures (bad-elf, win-bad.exe) are NOT
+     * installed (M11 F4): self-tests are gated to live/test
+     * images, an installed system never needs them. */
 };
 
 static int copy_to_tushifs(tushifs_t *fs, const char *path, int exec)
@@ -293,16 +292,6 @@ int main(int argc, char **argv)
     strcat(userconf, "\nversion=0.1.0-rc1\n");
     if (write_text(&fs, "/etc/user.conf", userconf) != 0)
         return fail("user.conf write");
-    /* Shell self-test script (same content mkimage writes on the
-     * live disk); M5 runs sh --selftest against it at every boot. */
-    if (write_text(&fs, "/etc/shell-script",
-                   "help\n"
-                   "ls /bin\n"
-                   "cat /etc/motd\n"
-                   "echo shell-echo-ok\n"
-                   "run /bin/hello world\n"
-                   "exit\n") != 0)
-        return fail("shell-script write");
     tushifs_chown(&fs, path, 1000, 1000);
     if (write_text(&fs, "/home/note.txt",
                    "Appunti di Tushi\n\n"

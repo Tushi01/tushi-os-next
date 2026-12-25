@@ -1,9 +1,17 @@
 #!/bin/sh
 # Build a disk image with an MBR partition (type 0xEF = EFI System
 # Partition) containing a FAT filesystem with EFI/BOOT/BOOTX64.EFI and
-# kernel.elf. Usage: make-esp.sh <image> <BOOTX64.EFI> [kernel.elf]
+# kernel.elf. Usage: make-esp.sh [--selftest] <image> <BOOTX64.EFI>
+# [kernel.elf]
 # Omitting kernel.elf produces the negative-test image on purpose.
+# --selftest adds \SELFTEST: live/test image gate for the kernel
+# self-tests (M11 F4). Never put it on an installed ESP.
 set -eu
+SELFTEST=0
+if [ "${1:-}" = "--selftest" ]; then
+    SELFTEST=1
+    shift
+fi
 IMG=$1
 EFI=$2
 KERNEL=${3:-}
@@ -27,5 +35,10 @@ mmd -i "$IMG@@$OFFSET" ::/EFI/BOOT
 mcopy -i "$IMG@@$OFFSET" "$EFI" ::/EFI/BOOT/BOOTX64.EFI
 if [ -n "$KERNEL" ]; then
     mcopy -i "$IMG@@$OFFSET" "$KERNEL" ::/kernel.elf
+fi
+if [ "$SELFTEST" = 1 ]; then
+    printf '1\n' > "$IMG.selftest"
+    mcopy -i "$IMG@@$OFFSET" "$IMG.selftest" ::/SELFTEST
+    rm -f "$IMG.selftest"
 fi
 echo "ESP image: $IMG"

@@ -136,8 +136,8 @@ static int parse_int(const char *s, int *out)
 static int cmd_help(void)
 {
     printf("comandi: help | ls [path] | cat <path> | echo <testo> | "
-           "run <path> [arg...] | admin installer|updater ... | "
-           "id | exit [code]\n");
+           "touch <path> | run <path> [arg...] | "
+           "admin installer|updater ... | id | exit [code]\n");
     return 0;
 }
 
@@ -274,6 +274,21 @@ static int exec_cmd(int argc, char **argv, int *exit_code)
             return 1;
         }
         return cmd_run(argc, argv);
+    }
+    if (strcmp(argv[0], "touch") == 0) {
+        if (argc < 2) {
+            printf("sh: touch: manca il percorso\n");
+            return 1;
+        }
+        int64_t fd = open(argv[1], TUSHI_OPEN_CREATE |
+                                       TUSHI_OPEN_WRITE_ONLY);
+        if (fd < 0) {
+            printf("sh: touch %s: %s\n", argv[1],
+                   tushi_errstr(fd));
+            return 1;
+        }
+        close(fd);
+        return 0;
     }
     if (strcmp(argv[0], "admin") == 0)
         return cmd_admin(argc, argv);

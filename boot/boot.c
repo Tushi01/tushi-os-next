@@ -170,6 +170,21 @@ efi_status efi_main(efi_handle image, efi_system_table *st)
     if (!root)
         boot_fail("kernel-missing", L"kernel.elf not found on any ESP volume");
 
+    /* Self-test gate (M11 F4): \SELFTEST on the ESP marks a
+     * live/test image. Installed ESPs never carry it, so the
+     * kernel self-tests (M3-M6, M9 destructive) never run on an
+     * installed system. */
+    int selftest_gate = 0;
+    {
+        efi_file *gate = NULL;
+        if (!EFI_ERROR(root->open(root, &gate, L"\\SELFTEST",
+                                  EFI_FILE_MODE_READ, 0))) {
+            selftest_gate = 1;
+            gate->close(gate);
+            serial_puts("[boot] selftest gate present (live/test)\n");
+        }
+    }
+
     /* Slot selection from \tushi.cfg (default A). */
     int want_b = 0;
     {
@@ -289,6 +304,8 @@ efi_status efi_main(efi_handle image, efi_system_table *st)
     info->kernel_base = alloc_base;
     info->kernel_size = alloc_pages * 4096;
     info->kernel_entry = entry;
+    info->boot_flags = (selftest_gate ? TUSHI_BOOT_FLAG_SELFTEST : 0) |
+                       (loaded_slot_b ? TUSHI_BOOT_FLAG_SLOT_B : 0);
 
     efi_gop *gop = NULL;
     if (!EFI_ERROR(bs->locate_protocol(&EFI_GOP_GUID, NULL, (void **)&gop)) &&

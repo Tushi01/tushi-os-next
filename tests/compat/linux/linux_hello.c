@@ -8,7 +8,7 @@
  *  - initial stack is SysV: argc, argv[], NULL, envp[], NULL, auxv
  *    with AT_PAGESZ = 4096;
  *  - /etc/motd exists and is readable;
- *  - the filesystem is writable (creates /linux-out.txt);
+ *  - the filesystem is writable (creates /home/linux-out.txt);
  *  - uname sysname is "TushiOS";
  *  - unknown syscall numbers return -ENOSYS.
  *
@@ -120,7 +120,7 @@ int linux_main(lx_long *sp)
         fail("auxv");
     ok("LINUX-AUXV-OK\n");
 
-    /* --- files: read /etc/motd, write + verify /linux-out.txt --- */
+    /* --- files: read /etc/motd, write + verify /home/linux-out.txt --- */
     fd = lx_openat(LX_AT_FDCWD, "/etc/motd", LX_O_RDONLY, 0);
     if (fd < 0)
         fail("motd-open");
@@ -130,7 +130,7 @@ int linux_main(lx_long *sp)
     if (lx_close(fd) != 0)
         fail("motd-close");
 
-    fd = lx_openat(LX_AT_FDCWD, "/linux-out.txt",
+    fd = lx_openat(LX_AT_FDCWD, "/home/linux-out.txt",
                    LX_O_CREAT | LX_O_WRONLY | LX_O_TRUNC, 0644);
     if (fd < 0)
         fail("out-open");
@@ -149,7 +149,7 @@ int linux_main(lx_long *sp)
     if (lx_close(fd) != 0)
         fail("out-close");
 
-    fd = lx_openat(LX_AT_FDCWD, "/linux-out.txt", LX_O_RDONLY, 0);
+    fd = lx_openat(LX_AT_FDCWD, "/home/linux-out.txt", LX_O_RDONLY, 0);
     if (fd < 0)
         fail("out-reopen");
     if (read_exact(fd, io_buf, 15) != 0)

@@ -309,7 +309,7 @@ static void production_init(void)
     (void)ac97_init();
 }
 
-int m9_selftest(int level)
+int m9_selftest(int level, int gate)
 {
     /* ACPI parse (informational; CPU count declared, no SMP claim). */
     if (g_acpi_rsdp && acpi_init(g_acpi_rsdp) == 0) {
@@ -320,14 +320,11 @@ int m9_selftest(int level)
         serial_puts("M9-SKIP-ACPI\n");
     }
 
-    /* Destructive/network self-test ONLY on mkimage-built live/test
-     * disks carrying /etc/m9-selftest (adversarial review M9/M10:
-     * sector-0-zero is not proof a disk is scratch, and a normal
-     * boot must not write disks, play tones or emit test traffic).
-     * Installed systems do not carry the marker. */
-    tushi_stat_t mst;
-    if (!vfs_mounted() ||
-        vfs_stat_kernel("/etc/m9-selftest", &mst) != 0) {
+    /* Destructive/network self-test ONLY behind the live/test
+     * gate (M11 F4: \\SELFTEST on ESP or /etc/selftest on root;
+     * installed systems carry neither). A normal boot must not
+     * write disks, play tones or emit test traffic. */
+    if (!gate) {
         serial_puts("M9-SKIP-SELFTEST\n");
         production_init();
         return level;

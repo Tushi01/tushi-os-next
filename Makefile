@@ -314,8 +314,10 @@ $(BUILD)/disk-m5.img: $(BUILD)/mkimage $(NATIVE_APPS) \
 	    $(BUILD)/compat/win-bad.exe:/bin/win-bad.exe \
 	    $(BUILD)/compat/bad-elf:/bin/bad-elf
 
+# Live/test ESP: carries the \SELFTEST gate (kernel self-tests).
+# The installer builds installed ESPs without it (M11 F4).
 $(ESP): $(BUILD)/BOOTX64.EFI $(BUILD)/kernel.elf scripts/make-esp.sh
-	./scripts/make-esp.sh $@ $(BUILD)/BOOTX64.EFI $(BUILD)/kernel.elf
+	./scripts/make-esp.sh --selftest $@ $(BUILD)/BOOTX64.EFI $(BUILD)/kernel.elf
 
 run: $(ESP)
 	./scripts/run-qemu.sh $(ESP)

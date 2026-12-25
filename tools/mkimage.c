@@ -387,10 +387,11 @@ int main(int argc, char **argv)
         die("chown /home", -1);
     write_file(&fs, "/etc/shell-script", SHELL_SCRIPT,
                strlen(SHELL_SCRIPT));
-    /* M9 destructive/network self-test gate: only disks built by
-     * mkimage (live/test) carry this; installer does NOT copy it,
-     * so an installed system never runs the self-test at boot. */
-    write_file(&fs, "/etc/m9-selftest", "1\n", 2);
+    /* Self-test gate (M11 F4): only disks built by mkimage
+     * (live/test) carry /etc/selftest; the installer does NOT
+     * copy it, so an installed system never runs the M3-M6/M9
+     * kernel self-tests at boot. */
+    write_file(&fs, "/etc/selftest", "1\n", 2);
     printf("mkimage: %s (%llu MiB), base dirs + /etc/motd + "
            "/etc/shell-script\n",
            image, (unsigned long long)(size / (1024 * 1024)));

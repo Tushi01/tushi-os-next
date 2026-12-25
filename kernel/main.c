@@ -827,17 +827,43 @@ void kernel_main_high(void)
     int level = 3;
     {
         extern void m3_selftest(void);
+        extern int m4_storage_init(void);
         extern void m4_selftest(void);
         extern int m5_selftest(void);
         extern int m6_selftest(int);
-        extern int m9_selftest(int);
-        m3_selftest();
-        m4_selftest();
-        if (vfs_mounted())
-            level = 4;
-        level = m5_selftest();
-        level = m6_selftest(level);
-        level = m9_selftest(level);
+        extern int m9_selftest(int, int);
+        /* Storage init is production code and always runs. The
+         * M3-M6/M9 self-tests are destructive/test-only and run
+         * ONLY behind the live/test gate (M11 F4): \SELFTEST on
+         * the ESP (boot_flags) or /etc/selftest on the root fs.
+         * Installed systems carry neither. */
+        m4_storage_init();
+        tushi_stat_t gst;
+        int gate = (g_boot.boot_flags & TUSHI_BOOT_FLAG_SELFTEST) != 0 ||
+                   (vfs_mounted() &&
+                    vfs_stat_kernel("/etc/selftest", &gst) == 0);
+        if (gate) {
+            serial_puts("SELFTEST-GATE-OK\n");
+            m3_selftest();
+            m4_selftest();
+            if (vfs_mounted())
+                level = 4;
+            level = m5_selftest();
+            level = m6_selftest(level);
+            level = m9_selftest(level, 1);
+        } else {
+            serial_puts("SELFTEST-SKIP\n");
+            if (vfs_mounted()) {
+                level = 4;
+                tushi_stat_t st;
+                if (vfs_stat_kernel("/bin/sh", &st) == 0 && !st.is_dir)
+                    level = 5;
+                if (vfs_stat_kernel("/bin/desktop", &st) == 0 &&
+                    !st.is_dir)
+                    level = 8;
+            }
+            level = m9_selftest(level, 0);
+        }
         serial_puts("VERSION=" TUSHI_VERSION "\n");
         {
             /* Installed-system marker (M10): installer writes
