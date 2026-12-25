@@ -50,6 +50,9 @@ boot_sb() {
     img=$1
     log=$2
     vars="$BUILD/OVMF_VARS.sb-$(basename "$img").fd"
+    # Review: never let a stale serial log from a previous run
+    # satisfy the greps if QEMU fails to start.
+    rm -f "$log" "$vars"
     cp "$VARS" "$vars"
     timeout 45 qemu-system-x86_64 -machine q35,smm=on -m 256 \
         -cpu qemu64 \

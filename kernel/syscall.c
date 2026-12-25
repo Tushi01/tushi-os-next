@@ -115,8 +115,11 @@ static int64_t sys_ipc_send(uint64_t pid, uint64_t user_buf, uint64_t len)
     for (;;) {
         uint64_t flags = hal_read_rflags();
         hal_cli();
-        dst = task_by_pid((int)pid);
-        if (!dst || !dst->is_user || dst->state == TASK_ZOMBIE ||
+        /* Review: keep the original task slot and verify its
+         * identity; re-resolving by pid could deliver to a new
+         * process that reused the pid while we were blocked. */
+        if (dst->id != (int)pid || !dst->is_user ||
+            dst->state == TASK_ZOMBIE ||
             dst->state == TASK_REAPING) {
             if (flags & (1ULL << 9))
                 hal_sti();
@@ -141,6 +144,9 @@ static int64_t sys_ipc_trysend(uint64_t pid, uint64_t user_buf,
         return -TUSHI_EINVAL;
     if (pid == 0 || pid > 0x7fffffffULL)
         return -TUSHI_ESRCH;
+    task_t *dst = task_by_pid((int)pid);
+    if (!dst || !dst->is_user || dst->state == TASK_ZOMBIE)
+        return -TUSHI_ESRCH;
     tushi_ipc_msg_t msg;
     memset(&msg, 0, sizeof(msg));
     msg.sender = task_current()->id;
@@ -149,10 +155,9 @@ static int64_t sys_ipc_trysend(uint64_t pid, uint64_t user_buf,
         return -TUSHI_EFAULT;
     uint64_t flags = hal_read_rflags();
     hal_cli();
-    task_t *dst = task_by_pid((int)pid);
     int64_t rc;
-    if (!dst || !dst->is_user || dst->state == TASK_ZOMBIE ||
-        dst->state == TASK_REAPING)
+    if (dst->id != (int)pid || !dst->is_user ||
+        dst->state == TASK_ZOMBIE || dst->state == TASK_REAPING)
         rc = -TUSHI_ESRCH;
     else if (ipc_ring_push(&dst->mailbox, &msg) == 0) {
         task_wake_one(&dst->ipc_recv_waiters);
