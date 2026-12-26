@@ -7,16 +7,14 @@ name: CI
 # asseriti negli step (FAIL=0, SKIP=0, PASS >= baseline dichiarata);
 # se QEMU/OVMF mancano il boot test esce 1 da solo e lo step di
 # verifica dipendenze fallisce prima ancora.
-# Baseline conteggi (WAYLAND2 libwayland vero integrato su
-# main 24cfd08 = SWARM2 track C CPython su glibc2 4aa7c5c
-# su tools/M17 30692cc, TESTING.md): host 1061 PASS totali
-# nelle 17 suite (1040 main + 21 check host Wayland2:
-# WAYLAND-HOST 31->52, audit G title-sanitised incluso),
-# boot BOOT-TESTS PASS=187 FAIL=0 SKIP=0 (185 main: 182 +
-# 2 check glibc2 dlopen/syscall/pthread2+coreutils/mawk +
-# 1 CPython COMPAT-PYTHON-OK; + 2 check wayland2: client
-# libwayland musl-wayland-real + screendump
-# checker/subsurface gialla).
+# Baseline conteggi (SWARM3 track A timestamp FS integrato
+# rebase union su 442e894 WAYLAND2 libwayland vero su main
+# 24cfd08 = SWARM2 track C CPython su glibc2 4aa7c5c su
+# tools/M17 30692cc, TESTING.md): host 1081 PASS totali
+# nelle 17 suite (1061 base + 20 check timestamp TushiFS),
+# boot BOOT-TESTS PASS=188 FAIL=0 SKIP=0 (187 base + 1
+# check timestamps musl-timestamps/touch/make-mtime/
+# tar-mtime; base: 185 main + 2 wayland2).
 # M17 build: fetch Mbed TLS 3.6.2 pinnato (curl+sha256,
 # tar.bz2) e CA di test build-time (openssl); il peer
 # socket-netdev del boot test usa una porta host effimera
@@ -73,7 +71,7 @@ jobs:
           mkdir -p ci-logs
           set -o pipefail
           make 2>&1 | tee ci-logs/build.log
-      - name: Host unit tests (ASan/UBSan, baseline 1061 PASS, 0 FAIL)
+      - name: Host unit tests (ASan/UBSan, baseline 1081 PASS, 0 FAIL)
         run: |
           set -o pipefail
           make test-host 2>&1 | tee ci-logs/test-host.log
@@ -97,8 +95,8 @@ jobs:
                 f"FAIL total={sum(fails)}")
           if sum(fails) != 0:
               sys.exit("host test FAIL > 0")
-          if sum(passes) < 1061:
-              sys.exit(f"host PASS {sum(passes)} < baseline 1061: "
+          if sum(passes) < 1081:
+              sys.exit(f"host PASS {sum(passes)} < baseline 1081: "
                        "copertura persa o suite non eseguita")
           EOF
       - name: Upload logs
@@ -151,7 +149,7 @@ jobs:
           test -f /usr/share/OVMF/OVMF_CODE_4M.fd
           test -f /usr/share/OVMF/OVMF_VARS_4M.fd
           python3 -c "import PIL; print('PIL', PIL.__version__)"
-      - name: QEMU boot tests M1-M10+M17 incl. compat/installer/update (baseline PASS=187 FAIL=0 SKIP=0)
+      - name: QEMU boot tests M1-M10+M17 incl. compat/installer/update (baseline PASS=188 FAIL=0 SKIP=0)
         timeout-minutes: 50
         run: |
           mkdir -p ci-logs
@@ -167,8 +165,8 @@ jobs:
           print(f"boot: PASS={passed} FAIL={failed} SKIP={skipped}")
           if failed != 0 or skipped != 0:
               sys.exit("boot FAIL/SKIP > 0 (SKIP non e' un PASS)")
-          if passed < 187:
-              sys.exit(f"boot PASS {passed} < baseline 187: "
+          if passed < 188:
+              sys.exit(f"boot PASS {passed} < baseline 188: "
                        "copertura persa o suite parziale")
           EOF
       - name: Upload logs + seriali + screendump

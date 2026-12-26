@@ -35,6 +35,7 @@ build da Makefile. glibc: app nominate track C sotto
 | musl-userspace (`/usr/bin/musl-userspace`, M14) | FHS/passwd/group/resolv, /dev zero/null/full/random/urandom/tty (semantica+errno), /proc self/cmdline/stat/status/meminfo/cpuinfo/uptime/version/mounts+ls d_type, symlink follow/lstat/readlink/NOFOLLOW/ELOOP/dangling/dir/exec, sticky /tmp, cwd/dirfd virtuali | MUSL-USERSPACE-OK (+TTY/CHILD) | 46 |
 | musl-jobctl (M16) | getpgrp/getpgid/getsid/setsid/setpgid regole+negativi, SIGSTOP/SIGTSTP stop vero WUNTRACED una volta, SIGCONT WCONTINUED+handler, TSTP handler/ignore/blocked-pending, kill -pgid e SIGKILL su fermato, waitpid(0), setpgid figlio exec EACCES, setsid figlio, waitid P_PGID CLD_STOPPED/CONTINUED/KILLED, tcgetpgrp/tcsetpgrp+SIGTTIN stop/EIO bloccato+SIGTTOU bloccato, shm_open/ftruncate/mmap MAP_SHARED+mutex PTHREAD_PROCESS_SHARED+futex shared wake/wait+fork-inherit+msync/pread+shm_unlink/ENOENT/EINVAL, MAP_SHARED file+exit writeback+EACCES readonly+anon ENOSYS+msync ENOMEM | MUSL-JOBCTL-OK | 54 |
 | musl-wayland-real (WAYLAND2, via shell) | libwayland-client 1.22.0 + xdg-shell (wayland-protocols 1.32) + libffi 3.4.4 vendored, musl statico: registry 7 globals, wl_output v4 1280x800, seat v7 keymap xkb mmap, shm pool/buffer multi-fd SCM_RIGHTS, subsurface gialla, clipboard self round-trip via pipe fd, maximize 1264x620 + restore 480x320, input evdev key 30; screendump checker+subsurface assertito | LIBWAYLAND-DONE | 41 |
+| musl-timestamps | timestamp TushiFS veri: utimensat/futimens/AT_EMPTY_PATH/utimes/utime set/get esatti, UTIME_NOW/OMIT, symlink NOFOLLOW vs follow, permessi Linux (esplicito owner-only EPERM, now write-o-owner EACCES su file root 0644/0666), stat/statx a/m/c (btime fuori mask), relatime, mtime genitore, rename ctime, truncate same-size, realtime monotono | MUSL-TIMESTAMPS-OK | 55 |
 | musl-review | regressioni review M13: churn fd 4 thread (slot unici, contenuto esatto) + fork durante churn + leak round tabella piena x2, dup refcount, O_NOCTTY, NOFILE dup2/dup3 EBADF + F_DUPFD EINVAL, AS mremap/brk, MAP_FIXED alto + plain mmap, readv/writev esatti, getcpu tcache EINVAL, affinity mask/size EINVAL, clock COARSE/BOOTTIME, getitimer/alarm valori veri + tv negativo EINVAL, nanosleep overflow EINTR, itimer fork disarmato + alarm/robust non sopravvivono execve, get_robust_list altro task, clone SETTID bad ptr EFAULT senza figlio | MUSL-REVIEW-OK (+MUSL-REVIEW-EXEC-OK) | 38 |
 
 ## App musl dinamiche (M13, ld-musl reale in /lib)
@@ -125,6 +126,7 @@ log seriale.
 | uname | `-s`=TushiOS, `-m`=x86_64, `-r`=0.14.0 | PASS |
 | date | `+%Y-%m-%d` forma ISO (RTC reale), `+%s` > 1e9 | PASS |
 | tr, rm, rm -rf | pipe `tr a-z A-Z`, rimozione file e albero | PASS |
+| touch, sleep | `touch` crea file, `touch -t 200001010000.00` tempo esatto (`test -ot`), `touch` now (`-nt`), `touch -r` copia tempi riferimento (ne' -nt ne' -ot), `sleep 0.05` frazionario; timestamp TushiFS veri via utimensat | PASS |
 
 Fix kernel guidato da BusyBox: gli fd si chiudono all'exit,
 non al reap (`process_close_fds_on_exit`: syscall exit/
@@ -140,8 +142,7 @@ all'ultimo reap, non subito. L'installer non copia
 `/bin/busybox` nel sistema installato (lista file fissa):
 e' un binario di prova sul disco live/test, non ancora
 userspace di sistema. Applet non in config (rete, init,
-mount, vi, tar, touch — `utimensat` ENOSYS, niente timestamp
-TushiFS) = NOT TESTED, nessuna claim.
+mount, vi, tar) = NOT TESTED, nessuna claim.
 
 Limitazioni per app: vedi limiti dichiarati in
 LINUX_RUNTIME.md (MAP_SHARED file/memfd limiti M16/M20, robust owner-death,
@@ -168,8 +169,8 @@ in `/home/tooltest`, output ed exit assertiti in-script, exit
 
 | App | Versione/licenza | Prova | Exit script |
 |---|---|---|---|
-| make (`/bin/make`, 315024 B) | GNU Make 4.4.1, GPL-3.0-or-later | `--version` esatta; Makefile vero (variabili, `$(wildcard)`/`$(sort)`, pattern rule `%.o: %.c`, automatic vars `$@`/`$<`, `.PHONY`) con ricette eseguite da BusyBox ash (`SHELL=/bin/busybox`, `.SHELLFLAGS=sh -c`): build completa, output esatto, secondo run up-to-date senza rieseguire ricette, rebuild selettivo what-if con `-W hello.c -W hello.o` (TushiFS senza timestamp: rebuild da mtime reale NOT TESTED in-guest), build parallelo `-j2` (jobserver), ricetta fallita propagata come exit != 0 | 54 |
-| tar (`/bin/tar`, 771664 B) | GNU tar 1.35, GPL-3.0-or-later | `--version`; crea archivio di albero con file binario (`--sort=name`), listing esatto, estrae in dir fresca (`-C out -m`: niente restore mtime, utimensat ENOSYS), `--diff` byte-exact contro l'archivio originale, contenuti/dimensioni assertiti | 54 |
+| make (`/bin/make`, 315024 B) | GNU Make 4.4.1, GPL-3.0-or-later | `--version` esatta; Makefile vero (variabili, `$(wildcard)`/`$(sort)`, pattern rule `%.o: %.c`, automatic vars `$@`/`$<`, `.PHONY`) con ricette eseguite da BusyBox ash (`SHELL=/bin/busybox`, `.SHELLFLAGS=sh -c`): build completa, output esatto, secondo run up-to-date senza rieseguire ricette, rebuild da mtime reale: `sleep 0.05` + BusyBox `touch hello.c` (utimensat su timestamp TushiFS veri) ricostruisce solo `hello.o`+`app.txt` (`main.o` no), run successivo up-to-date, build parallelo `-j2` (jobserver), ricetta fallita propagata come exit != 0 | 54 |
+| tar (`/bin/tar`, 771664 B) | GNU tar 1.35, GPL-3.0-or-later | `--version`; crea archivio di albero con file binario (`--sort=name`), listing esatto, estrae in dir fresca (`-C out`, niente `-m`: restore mtime archiviato via utimensat, assertito `test -ot arc.tar`), `--diff` byte-exact contro l'archivio originale, contenuti/dimensioni assertiti | 54 |
 | gzip (`/bin/gzip`, 142256 B) | GNU gzip 1.13, GPL-3.0-or-later | `--version`; `gzip -n -c` + `-t` + `-dc` roundtrip byte-exact (dimensione identica), pipe `gzip -dc \| tar -tf -`, archivio compresso via pipe `tar -cf - \| gzip` (verificato `gzip -t`), estrazione via pipe `gzip -dc \| tar -xf -`, input corrotto rifiutato da `-t` | 54 |
 | curl (`/bin/curl`, 700272 B) | curl 8.11.1, licenza curl (MIT/X-derivate), **HTTP-only senza TLS** (`--without-ssl`, niente zlib/brotli/zstd/psl/idn2/nghttp2, IPv6 off) | `--version` (Protocols: http); GET `http://127.0.0.1:18080/tools-proof` dal server one-shot nostro `/bin/tools-httpd` (harness musl statico, `tools_httpd.c`): HTTP 200, body esatto, server exit 0; `https://` rifiutato (protocollo non supportato) | 54 |
 
@@ -186,8 +187,7 @@ libreria TLS linkata, per scelta: prima HTTP locale); DNS
 esterno, HTTP esterno/slirp, redirect/auth/cookie/proxy curl
 NOT TESTED; make senza guile/loadable module (dlopen statico),
 jobserver provato solo `-j2` su 2 oggetti; tar senza
-ACL/xattr/sparse/remote (rsh), timestamp TushiFS non
-preservati in modo provato (`utimensat` ENOSYS noto); gzip
+ACL/xattr/sparse/remote (rsh); gzip
 solo formato gzip (niente unzip/zcat alias); `tar -I
 /bin/gzip` NON funziona in-guest: GNU tar esegue il programma
 di compressione via `/bin/sh -c` hardcoded (src/system.c) e
