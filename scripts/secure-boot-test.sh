@@ -55,7 +55,7 @@ boot_sb() {
     rm -f "$log" "$vars"
     cp "$VARS" "$vars"
     timeout 45 qemu-system-x86_64 -machine q35,smm=on -m 256 \
-        -cpu qemu64 \
+        -cpu qemu64,+rdrand,+rdseed,+smap,+smep \
         -global driver=cfi.pflash01,property=secure,value=on \
         -drive "if=pflash,format=raw,readonly=on,file=$CODE" \
         -drive "if=pflash,format=raw,file=$vars" \

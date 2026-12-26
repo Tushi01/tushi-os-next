@@ -99,7 +99,7 @@ def run_qemu(esp_img, serial_log, screendump=None, wait_marker=None,
         os.unlink(serial_log)
     cmd = [
         "qemu-system-x86_64", "-machine", "q35", "-m", str(mem_mib),
-        "-cpu", "qemu64",
+        "-cpu", "qemu64,+rdrand,+rdseed,+smap,+smep",
         "-drive", f"if=pflash,format=raw,readonly=on,file={code}",
         "-drive", f"if=pflash,format=raw,file={vars_copy}",
         "-drive", f"format=raw,file={esp_img}",
@@ -283,7 +283,7 @@ def run_qemu_shell(esp_img, disk_img, timeout=600):
             os.unlink(p)
     cmd = [
         "qemu-system-x86_64", "-machine", "q35", "-m", "256",
-        "-cpu", "qemu64",
+        "-cpu", "qemu64,+rdrand,+rdseed,+smap,+smep",
         "-drive", f"if=pflash,format=raw,readonly=on,file={code}",
         "-drive", f"if=pflash,format=raw,file={vars_copy}",
         "-drive", f"format=raw,file={esp_img}",
@@ -553,7 +553,7 @@ class GuiSession:
         self.serial_log = serial_log
         cmd = [
             "qemu-system-x86_64", "-machine", "q35", "-m", "256",
-            "-cpu", "qemu64",
+            "-cpu", "qemu64,+rdrand,+rdseed,+smap,+smep",
             "-drive", f"if=pflash,format=raw,readonly=on,file={code}",
             "-drive", f"if=pflash,format=raw,file={vars_copy}",
             "-drive", f"format=raw,file={esp_img}",
@@ -1134,6 +1134,13 @@ def main():
               "MUSL-PTHREAD-OK", "MUSL-SYSCALL-OK",
               "MUSL-EPOLL-OK", "MUSL-UNIX-OK", "MUSL-INET-OK",
               "COMPAT-MUSL-STATIC-OK"])
+          and "MUSL-FAIL" not in serial,
+          fail_excerpt(serial))
+    check("hardening: random source + smap/smep + aslr app",
+          all(m in serial for m in ["RANDOM source=",
+              "HARDENING smap=on smep=on",
+              "MUSL-HARDENING-OK", "HARDENING-ADDR stack=",
+              "HARDENING-ADDR-CHILD stack="])
           and "MUSL-FAIL" not in serial,
           fail_excerpt(serial))
     check("m13 musl dynamic: ld-musl/lib/dlopen/tls markers",
