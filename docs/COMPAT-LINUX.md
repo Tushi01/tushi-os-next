@@ -1,6 +1,6 @@
 # Compatibilita' Linux — copertura (M13-M20, audit swarm2 G)
 
-> Stati aggiornati SWARM3 track A timestamp FS integrato (rebase union) su 442e894 WAYLAND2 libwayland vero su main 24cfd08 (SWARM2 track C CPython su glibc2 track E su 30692cc track D tool su main M17, 2026-12-26, host 1081/boot 188, M16+audit G+M17+tools+glibc2+CPython+wayland2 inclusi);
+> Stati aggiornati SWARM2 track E hardening integrato (rebase union) su main 6859b6f (=1a91b65 SWARM3 track A timestamp +3 fix CI PR19) su 442e894 WAYLAND2 su main 24cfd08 (CPython/glibc2/tools/M17, 2026-12-26, host 1103/boot 189, M16+audit G+M17+tools+glibc2+CPython+wayland2+timestamps+hardening inclusi);
 > tabella M13-M20 in docs/DEVELOPMENT_STATUS.md.
 > Tabella syscall completa: docs/LINUX_SYSCALL_STATUS.md;
 > stato generale: docs/LINUX_COMPATIBILITY_STATUS.md.

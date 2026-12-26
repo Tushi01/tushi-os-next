@@ -7,15 +7,17 @@ name: CI
 # asseriti negli step (FAIL=0, SKIP=0, PASS >= baseline dichiarata);
 # se QEMU/OVMF mancano il boot test esce 1 da solo e lo step di
 # verifica dipendenze fallisce prima ancora.
-# Baseline conteggi (SWARM3 track A timestamp FS integrato
-# rebase union su 442e894 WAYLAND2 libwayland vero su main
-# 24cfd08 = SWARM2 track C CPython su glibc2 4aa7c5c su
-# tools/M17 30692cc, TESTING.md): host 1084 PASS totali
-# nelle 17 suite (1061 base + 23 check timestamp TushiFS:
-# 20 integrazione + 3 relatime atime==ctime round3 PR19),
-# boot BOOT-TESTS PASS=188 FAIL=0 SKIP=0 (187 base + 1
-# check timestamps musl-timestamps/touch/make-mtime/
-# tar-mtime; base: 185 main + 2 wayland2).
+# Baseline conteggi (SWARM2 track E hardening DRBG/ASLR/
+# SMAP-SMEP integrato rebase union su 6859b6f main =
+# 1a91b65 SWARM3 track A timestamp FS + 3 fix CI PR19
+# (timeout marker-driven, tar-mtime, relatime atime==ctime),
+# su 442e894 WAYLAND2 su main 24cfd08 = CPython/glibc2/
+# tools/M17 30692cc, TESTING.md): host 1103 PASS totali
+# nelle 18 suite (1084 base main: 1061 + 23 check timestamp
+# TushiFS incl. 3 relatime; + 19 RANDOM-HOST hardening),
+# boot BOOT-TESTS PASS=189 FAIL=0 SKIP=0 (188 base + 1
+# check hardening musl-hardening exit 56; CPU harness
+# qemu64,+rdrand,+rdseed,+smap,+smep).
 # M17 build: fetch Mbed TLS 3.6.2 pinnato (curl+sha256,
 # tar.bz2) e CA di test build-time (openssl); il peer
 # socket-netdev del boot test usa una porta host effimera
@@ -72,14 +74,14 @@ jobs:
           mkdir -p ci-logs
           set -o pipefail
           make 2>&1 | tee ci-logs/build.log
-      - name: Host unit tests (ASan/UBSan, baseline 1084 PASS, 0 FAIL)
+      - name: Host unit tests (ASan/UBSan, baseline 1103 PASS, 0 FAIL)
         run: |
           set -o pipefail
           make test-host 2>&1 | tee ci-logs/test-host.log
           python3 - <<'EOF'
           import re, sys
           log = open("ci-logs/test-host.log").read()
-          # Formati summary delle 17 suite host (vedi TESTING.md):
+          # Formati summary delle 18 suite host (vedi TESTING.md):
           # "X PASS / Y FAIL", "PASS=X FAIL=Y", "SUMMARY pass=X fail=Y",
           # "X PASS, Y FAIL". Somma i PASS, esigi FAIL totali = 0.
           pairs = []
@@ -89,15 +91,15 @@ jobs:
           pairs += re.findall(r"(\d+) PASS, (\d+) FAIL", log)
           passes = [int(a) for a, _ in pairs]
           fails = [int(b) for _, b in pairs]
-          if len(pairs) != 17:
-              sys.exit(f"summary host attese 17, trovate {len(pairs)}: "
+          if len(pairs) != 18:
+              sys.exit(f"summary host attese 18, trovate {len(pairs)}: "
                        "suite mancante o formato cambiato")
           print(f"host suites summary lines: PASS total={sum(passes)} "
                 f"FAIL total={sum(fails)}")
           if sum(fails) != 0:
               sys.exit("host test FAIL > 0")
-          if sum(passes) < 1084:
-              sys.exit(f"host PASS {sum(passes)} < baseline 1084: "
+          if sum(passes) < 1103:
+              sys.exit(f"host PASS {sum(passes)} < baseline 1103: "
                        "copertura persa o suite non eseguita")
           EOF
       - name: Upload logs
@@ -151,7 +153,7 @@ jobs:
           test -f /usr/share/OVMF/OVMF_CODE_4M.fd
           test -f /usr/share/OVMF/OVMF_VARS_4M.fd
           python3 -c "import PIL; print('PIL', PIL.__version__)"
-      - name: QEMU boot tests M1-M10+M17 incl. compat/installer/update (baseline PASS=188 FAIL=0 SKIP=0)
+      - name: QEMU boot tests M1-M10+M17 incl. compat/installer/update (baseline PASS=189 FAIL=0 SKIP=0)
         timeout-minutes: 50
         run: |
           mkdir -p ci-logs
@@ -167,8 +169,8 @@ jobs:
           print(f"boot: PASS={passed} FAIL={failed} SKIP={skipped}")
           if failed != 0 or skipped != 0:
               sys.exit("boot FAIL/SKIP > 0 (SKIP non e' un PASS)")
-          if passed < 188:
-              sys.exit(f"boot PASS {passed} < baseline 188: "
+          if passed < 189:
+              sys.exit(f"boot PASS {passed} < baseline 189: "
                        "copertura persa o suite parziale")
           EOF
       - name: Upload logs + seriali + screendump

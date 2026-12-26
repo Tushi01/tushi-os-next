@@ -14,12 +14,13 @@ Linux, stat/statx con tempi, BusyBox touch, GNU make
 rebuild-by-mtime vero in-guest (touch sorgente -> rebuild
 selettivo, senza -> up-to-date), tar restore mtime senza
 -m, musl-timestamps exit 55. Tabella M13-M20 sotto.
-Baseline dopo integrazione: **host 1084 PASS / 0 FAIL**
-(17 suite; 1061 base +23 check timestamp host),
+Baseline dopo integrazione timestamp su main 6859b6f:
+**host 1084 PASS / 0 FAIL** (17 suite; 1061 base +23 check
+timestamp host incl. 3 relatime PR19 round3),
 **boot 188/0/0** (187 base +1 check timestamps).
 Internet reale/slirp egress NOT TESTED.
 
-Track E hardening (branch feat/next-hardening su 30692cc):
+Track E hardening integrato (rebase union su main 6859b6f):
 DRBG HMAC-SHA256 per getrandom//dev/random/AT_RANDOM, seed
 RDSEED/RDRAND se CPUID li dichiara (256 bit; QEMU harness
 `+rdrand,+rdseed,+smap,+smep`, TCG backed da host getrandom)
@@ -30,10 +31,13 @@ dichiara, stac/clac solo in copy_user_chunked. Prova:
 musl-hardening exit 56 (finestre, exec-self diverso,
 puntatori ostili EFAULT) + stage M6 completo verde in boot
 mirato (musl/BusyBox/tools/glibc/desktop) in entrambe le
-configurazioni CPU; host **1056 PASS / 0 FAIL** (18 suite,
-+19 random). Boot suite completa NON rieseguita in questo
-track: atteso 183 check (+1 hardening). Dettaglio e limiti:
-SECURITY.md.
+configurazioni CPU; integrazione su main 6859b6f: host
+**1103 PASS / 0 FAIL** (18 suite, 1084+19 random), build
+rc=0, boot mirato disco M6 completo con marker hardening/
+random/ASLR + timestamps/python/glibc/tools/busybox.
+Baseline gate: **boot 189/0/0** (188+1 hardening); suite
+boot completa 189 NOT TESTED in locale, gate CI.
+Dettaglio e limiti: SECURITY.md.
 Dettaglio finding: SECURITY.md. Dettaglio syscall/runtime/app:
 LINUX_SYSCALL_STATUS.md, LINUX_RUNTIME.md,
 LINUX_APPLICATION_MATRIX.md, LINUX_COMPATIBILITY_STATUS.md.
