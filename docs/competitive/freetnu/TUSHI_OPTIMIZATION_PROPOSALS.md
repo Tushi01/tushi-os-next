@@ -165,9 +165,10 @@ Ogni proposta: motivazione, costo, rischio, impatto atteso, verifica
    killer onesto? Decidere con workload nominati.
 4. **io_uring/ptrace/cgroup**: quali app nominate li richiedono davvero
    (ENOSYS log come evidenza), non per checklist.
-5. **Esecuzione FreeTNU per benchmark**: bloccata da controllo rischio
-   esecuzione; serve approvazione esplicita utente e passi di sicurezza in
-   [BENCHMARK_PLAN.md](BENCHMARK_PLAN.md) §6.
+5. **Benchmark FreeTNU**: cancellati in QEMU per decisione di Tushi
+   (2026-12-26 19:10 CET, TCG senza KVM = valore limitato); confronto serio
+   rimandato a hardware reale, piano in
+   [BENCHMARK_PLAN.md](BENCHMARK_PLAN.md).
 
 ## Top 5 (sintesi per decisione)
 
