@@ -1,5 +1,31 @@
 # Changelog — Tushi OS NEXT
 
+## SWARM3 track B git: integrazione su f905c62 (2026-12-26)
+- Rebase --onto f905c62 (curl-https su 350b7e3 hardening
+  su main 6859b6f = timestamps+3 fix CI PR19/WAYLAND2/
+  CPython/glibc2/tools/M17) da 2c6c3a7, conflitti union:
+  tests/boot_test.py (check git + fail_excerpt nuova base),
+  ci.yml/CHANGELOG/TESTING/DEVELOPMENT_STATUS/
+  LINUX_COMPATIBILITY_STATUS/COMPAT-LINUX/
+  LINUX_SYSCALL_STATUS (baseline e sezioni entrambe
+  preservate); nessuna feature/test/assert perso
+  (+1 check boot, +0 host).
+- disk.img 48 MiB (da integrazione precedente: a 32 MiB
+  con git 3.956.824 B + curl-https restavano 775/8126
+  blocchi liberi ~3,0 MiB, troppo pochi per le scritture
+  self-test; a 48 MiB 4839/12190 liberi). Nessun test
+  asserisce la dimensione.
+- Baseline: host 1103 PASS/0 FAIL 18 suite (track B +0
+  host), boot 195/0/0 (194 base +1 check git).
+- Prove locali integrazione: test-host completo e boot
+  QEMU mirato disco M6 con marker GIT-*/COMPAT-GIT-OK
+  (dettaglio TESTING.md); suite boot completa 195 NOT
+  TESTED in locale, gate CI.
+- Limiti: trasporto git http/https/ssh, clone/fetch/push
+  remoti, template/dashed/hook, pack/gc, worktree/
+  submodule, repo SHA-256 NOT TESTED; Internet reale e
+  hardware reale NOT TESTED.
+
 ## SWARM3 track F curl HTTPS: integrazione su 350b7e3 (2026-12-26)
 - Rebase --onto 350b7e3 (hardening su main 6859b6f =
   timestamps+3 fix CI PR19/WAYLAND2/CPython/glibc2/tools/

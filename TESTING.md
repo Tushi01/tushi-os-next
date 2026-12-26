@@ -129,6 +129,15 @@ un test non eseguito si dichiara NOT TESTED.
    [exit 55], nessun CURL-HTTPS-FAIL/PANIC); suite boot
    completa 194 NOT TESTED in locale, gate CI. Internet
    reale NOT TESTED.
+   Prova integrazione git su f905c62 in worktree: host
+   completa 1103/0 18 suite (parser CI), build esp+disk
+   rc=0 (disk.img 48 MiB, 4839/12190 blocchi liberi; a
+   32 MiB con git 3.956.824 B restavano 775/8126), boot
+   QEMU mirato disco M6 completo: GIT-*-OK x13 +
+   COMPAT-GIT-OK, COMPAT-PYTHON/TOOLS/BUSYBOX/GLIBC/
+   TIMESTAMPS-OK, HARDENING-OK, nessun GIT-FAIL/
+   M6-SELFTEST-FAIL/PANIC; suite boot completa 195 NOT
+   TESTED in locale, gate CI.
    Senza QEMU/OVMF la suite esce 1: uno skip non e' un pass.
    Performance compositor misurata in QEMU/TCG (frame full-screen,
    `GFX-OK frame_ticks_x10`, decimi di tick da 10 ms): 1280x800

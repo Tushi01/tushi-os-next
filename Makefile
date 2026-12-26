@@ -1032,16 +1032,17 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(BUILD)/compat/git \
     tests/linux-compat/git/git-test.sh \
     $(GLIBC_IMAGE_FILES) glibc-verify
-	# 32 MiB: union tools track D (~2 MiB) + musl-tls M17
+	# 48 MiB: union tools track D (~2 MiB) + musl-tls M17
 	# filled the 16 MiB default (37 blocks free, M4 FS WRITE /
-	# M5 permtest home-write failed, M6 skipped). glibc2
-	# track E alone: 3490/8126 blocks free (mkimage,
-	# 2026-12-26); CPython binary+zip add ~5.7 MiB more
-	# (python+tools alone: 2694/8126 free). Union verified
-	# 2026-12-26: 2083/8126 blocks free (~8.1 MiB). Headroom
-	# for self-test writes (M4 pattern, tools/busybox/
-	# glibc2/python workdirs).
-	./$(BUILD)/mkimage --size 32M $@ \
+	# M5 permtest home-write failed, M6 skipped). At 32 MiB
+	# the pre-git union had 2083/8126 blocks free (~8.1 MiB);
+	# adding git 2.47.1 (3,956,824 B, SWARM3 track B) +
+	# curl-https test/CA left only 775/8126 free (~3.0 MiB,
+	# mkimage 2026-12-26), too tight for self-test writes
+	# (M4 pattern, tools/busybox/glibc2/python/git workdirs
+	# persist on the same disk). 48 MiB restores >16 MiB
+	# headroom; no test asserts the disk size.
+	./$(BUILD)/mkimage --size 48M $@ \
 	    $(BUILD)/apps/hello:/bin/hello \
 	    $(BUILD)/apps/sh:/bin/sh \
 	    $(BUILD)/apps/permtest:/bin/permtest \
