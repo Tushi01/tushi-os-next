@@ -1094,6 +1094,11 @@ def main():
               "COMPAT-MUSL-USERSPACE-OK"])
           and "MUSL-FAIL" not in serial,
           serial.strip()[-300:])
+    check("m16 processi: job control/groups/tty/shm musl markers",
+          all(m in serial for m in ["MUSL-JOBCTL-OK",
+              "COMPAT-MUSL-JOBCTL-OK"])
+          and "MUSL-FAIL" not in serial,
+          serial.strip()[-300:])
     # SWARM track C (HOTSPOT boot_test.py): real glibc dynamic
     # apps via host ld-linux/libc.so.6 + unmodified system
     # sed/grep stretch, named apps only.

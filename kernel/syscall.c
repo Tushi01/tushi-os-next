@@ -1065,7 +1065,7 @@ static int64_t linux_wait4(task_t *t, int64_t pid, uint64_t user_status,
                ((options & 8) ? WAIT_WANT_CONT : 0);
     for (;;) {
         wait_event_t ev;
-        int rc = task_wait_child_peek(t->id, sel_kind, sel_id,
+        int rc = task_wait_child_peek(t->tgid, sel_kind, sel_id,
                                       want, &ev);
         if (rc < 0)
             return -L_ECHILD;
@@ -1794,7 +1794,7 @@ static int64_t linux_waitid(task_t *t, uint64_t idtype, uint64_t id,
                ((options & 8) ? WAIT_WANT_CONT : 0);
     for (;;) {
         wait_event_t ev;
-        int rc = task_wait_child_peek(t->id, sel_kind, sel_id,
+        int rc = task_wait_child_peek(t->tgid, sel_kind, sel_id,
                                       want, &ev);
         if (rc < 0)
             return -L_ECHILD;
@@ -3435,18 +3435,19 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         if (pid < 0 || pid > 0x7fffffffLL || pgid < 0 ||
             pgid > 0x7fffffffLL)
             return -L_EINVAL;
-        task_t *dst = pid == 0 ? t : task_by_pid((int)pid);
+        task_t *dst = pid == 0 ? task_by_pid(t->tgid)
+                               : task_by_pid((int)pid);
         if (!dst || !dst->is_user || dst->is_thread ||
             dst->state == TASK_ZOMBIE ||
             dst->state == TASK_REAPING)
             return -L_ESRCH;
-        if (dst != t && dst->parent_pid != t->id)
+        if (dst->tgid != t->tgid && dst->parent_pid != t->tgid)
             return -L_ESRCH; /* self or own child only */
         if (dst->sid != t->sid)
             return -L_EPERM; /* different session */
         if (dst->pgid == dst->id && dst->sid == dst->id)
             return -L_EPERM; /* session leader */
-        if (dst != t && dst->did_exec)
+        if (dst->tgid != t->tgid && dst->did_exec)
             return -L_EACCES; /* child already exec'd */
         int new_pgid = pgid == 0 ? dst->id : (int)pgid;
         if (new_pgid != dst->id) {
@@ -3474,19 +3475,19 @@ static int64_t linux_dispatch(syscall_frame_t *f)
     case 111: /* getpgrp */
         return t->pgid;
     case 112: { /* setsid (M16): new session+group, detach tty */
-        if (t->pgid == t->id)
+        if (t->pgid == t->tgid)
             return -L_EPERM; /* process group leader */
         for (int i = 0; i < TASK_MAX; i++) {
             task_t *o = task_by_index(i);
             if (o && o->is_user && o->tgid == t->tgid &&
                 o->proc == t->proc) {
-                o->pgid = t->id;
-                o->sid = t->id;
+                o->pgid = t->tgid;
+                o->sid = t->tgid;
             }
         }
-        if (tty_fg_pgrp() == t->id)
+        if (tty_fg_pgrp() == t->tgid)
             tty_set_fg_pgrp(0);
-        return t->id;
+        return t->tgid;
     }
     case 121: { /* getpgid */
         int64_t pid = (int64_t)a1;

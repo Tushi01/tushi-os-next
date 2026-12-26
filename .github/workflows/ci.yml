@@ -10,7 +10,7 @@ name: CI
 # Baseline conteggi (integrazione finale Wayland su main con
 # track C glibc, TESTING.md): host 1026 PASS totali nelle 17
 # suite (996 main+glibc + 30 Wayland), boot
-# BOOT-TESTS PASS=170 FAIL=0 SKIP=0 (168 main+glibc + 2 Wayland).
+# BOOT-TESTS PASS=171 FAIL=0 SKIP=0 (170 + 1 M16 processi).
 # Track C copia a build time ld-linux/libc.so.6/libpcre2/
 # libacl/libselinux + sed/grep NON modificati dall'host
 # ubuntu-24.04 (glibc 2.39): i pacchetti sono installati
@@ -118,7 +118,7 @@ jobs:
           test -f /usr/share/OVMF/OVMF_CODE_4M.fd
           test -f /usr/share/OVMF/OVMF_VARS_4M.fd
           python3 -c "import PIL; print('PIL', PIL.__version__)"
-      - name: QEMU boot tests M1-M10 incl. compat/installer/update (baseline PASS=170 FAIL=0 SKIP=0)
+      - name: QEMU boot tests M1-M10 incl. compat/installer/update (baseline PASS=171 FAIL=0 SKIP=0)
         timeout-minutes: 50
         run: |
           mkdir -p ci-logs
@@ -134,8 +134,8 @@ jobs:
           print(f"boot: PASS={passed} FAIL={failed} SKIP={skipped}")
           if failed != 0 or skipped != 0:
               sys.exit("boot FAIL/SKIP > 0 (SKIP non e' un PASS)")
-          if passed < 170:
-              sys.exit(f"boot PASS {passed} < baseline 170: "
+          if passed < 171:
+              sys.exit(f"boot PASS {passed} < baseline 171: "
                        "copertura persa o suite parziale")
           EOF
       - name: Upload logs + seriali + screendump

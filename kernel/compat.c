@@ -1323,11 +1323,20 @@ int64_t futex_wait(uint64_t user_addr, uint32_t expected,
 void futex_wake_process(process_t *p, uint64_t user_addr, int count)
 {
     (void)count;
+    /* clear_tid wake: userspace may wait with the private or
+     * the shared futex key (glibc join vs musl join differ),
+     * so wake both keys for the same word (M16). */
+    uint64_t phys = process_phys_of(p, user_addr);
     uint64_t fl = hal_read_rflags();
     hal_cli();
     futex_t *fx = futex_find(p, user_addr, 0);
     if (fx)
         fx->gen++;
+    if (phys) {
+        fx = futex_find(NULL, phys, 0);
+        if (fx)
+            fx->gen++;
+    }
     if (fl & (1ULL << 9))
         hal_sti();
 }

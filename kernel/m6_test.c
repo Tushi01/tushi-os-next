@@ -290,6 +290,19 @@ int m6_selftest(int level)
     serial_puts("COMPAT-MUSL-USERSPACE-OK\n");
     task_sleep(2);
 
+    /* M16 processi: job control/groups/session/tty/shm app,
+     * exit 54. Runs after userspace so the tty foreground
+     * claim starts unclaimed; the app restores it. */
+    if (spawn_wait("/bin/musl-jobctl", "musl-jobctl", 0,
+                   &code) != 0 || code != 54) {
+        klog(LOG_ERROR, "m6", "musl-jobctl failed code=%d",
+             (int64_t)code);
+        serial_puts("M6-SELFTEST-FAIL\n");
+        return level;
+    }
+    serial_puts("COMPAT-MUSL-JOBCTL-OK\n");
+    task_sleep(2);
+
     /* Swarm track E: big third-party musl apps. Real Lua
      * 5.4.8 interpreter runs /usr/share/lua/selftest.lua
      * (exit 51), real SQLite 3.50.4 CLI prints --version

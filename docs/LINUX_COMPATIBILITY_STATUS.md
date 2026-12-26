@@ -208,6 +208,40 @@ crea solo `/run/user/1000` (0700 uid desktop, logind-style).
   libc6/sed/grep/libpcre2-8-0/libacl1/libselinux1 in tutti i
   job che buildano l'immagine.
 
+## Fatto in M16 processi (provato da musl-jobctl exit 54)
+
+- **Gruppi/sessioni**: pgid/sid veri per task (ereditati
+  fork/spawn da utente, propri per spawn da init),
+  setpgid/getpgrp/setsid/getpgid/getsid con regole Linux
+  (session leader EPERM, figlio exec EACCES, gruppo target
+  stessa sessione). /proc stat pgrp/session/stato T veri.
+- **Job control**: SIGSTOP/SIGTSTP/SIGTTIN/SIGTTOU con
+  default fermano davvero tutto il thread-group (scheduler
+  non seleziona task fermati, stato sottostante conservato);
+  handler/ignore/blocked con semantica POSIX, SIGCONT
+  riprende anche bloccato/ignorato e scarta stop pendenti,
+  SIGKILL uccide un fermato, SIGCHLD al padre su
+  exit/stop/cont. kill pid 0/-1/<-1 per gruppo.
+  wait4 WUNTRACED/WCONTINUED + pid 0/<-1, waitid P_PGID +
+  WSTOPPED/WCONTINUED (CLD_STOPPED/CONTINUED), status
+  riportati una volta, EFAULT non li perde (peek/commit).
+- **Tty**: foreground group console via TIOCGPGRP/TIOCSPGRP
+  (tcgetpgrp/tcsetpgrp), lettura background /dev/tty e
+  console = SIGTTIN (EIO se bloccato/ignorato), tcsetpgrp
+  da background = SIGTTOU se non bloccato/ignorato. Niente
+  termios/TOSTOP (TCGETS ENOTTY): scritture background non
+  generano SIGTTOU, dichiarato. Gruppo fg morto si
+  disclama da solo; task nativi non job-controlled.
+- **MAP_SHARED file vero + shm POSIX**: page cache kernel
+  per (path,inode) rivalidato via fd pinnato, frame
+  condivisi tra processi e a fork (stessi VA), writeback
+  msync/munmap/exec/exit cappato alla size corrente.
+  shm_open/shm_unlink musl (/dev/shm/<nome>) rediretti su
+  file reale /tmp/.shm-<nome> con mode/O_EXCL veri.
+  Futex process-shared (senza FUTEX_PRIVATE_FLAG, chiave
+  frame fisico) + pthread mutex PTHREAD_PROCESS_SHARED
+  provati tra processi. Limiti dichiarati sotto.
+
 ## Limiti dichiarati (non fake)
 
 glibc provata solo per app nominate track C (hello/fileio/
@@ -220,9 +254,15 @@ esterno via stack M9 implementati, track D); niente hardlink
 (ENOENT onesto), snapshot proc a open, tty senza termios (isatty
 vero (musl sonda TIOCGWINSZ), TCGETS ENOTTY),
 namespace /proc+/dev read-only (EROFS, niente mknod),
-setuid/setgid memorizzati mai onorati, job control/process group
-(kill pid<=0 ENOSYS, waitid P_PGID ENOSYS, WSTOPPED EINVAL),
-SA_RESTART (EINTR), COW (fork eager), MAP_SHARED, timestamp
+setuid/setgid memorizzati mai onorati, job control parziale M16 (niente termios/TOSTOP, niente
+controlling-tty per sessione ne' SIGHUP a gruppo orfano,
+stop solo personality Linux, WNOWAIT EINVAL),
+SA_RESTART (EINTR), COW (fork eager), MAP_SHARED|ANON e
+SHARED|FIXED ENOSYS, MAP_SHARED solo file regolari max
+4MiB/8 mapping, munmap shared solo whole-mapping, oltre
+EOF zeri invece di SIGBUS, read/write non coerenti con
+pagine shared dirty fino a writeback, shm in /tmp persiste
+a reboot e /dev/shm non listabile, timestamp
 (utimensat ENOSYS), gruppi supplementari, euid separato,
 getrandom/AT_RANDOM non crittografici (SECURITY.md), fd max
 32, path max 127, execve

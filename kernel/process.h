@@ -277,6 +277,8 @@ int process_rw_current(uint64_t va, void *buf, uint64_t len, int write);
  * (present USER page), 0 when unmapped. Process-shared futex
  * key (M16). */
 uint64_t process_user_phys(uint64_t va);
+/* Same for an arbitrary process (clear_tid shared-futex wake). */
+uint64_t process_phys_of(process_t *p, uint64_t va);
 /* Read/write another task's address space (clone CHILD_SETTID
  * in the forked child). 0 ok, -1 fault. */
 int process_rw_other(task_t *t, uint64_t va, void *buf, uint64_t len,

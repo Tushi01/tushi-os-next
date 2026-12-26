@@ -2678,7 +2678,7 @@ int process_fork_stack(syscall_frame_t *frame, uint64_t child_stack)
     int err = 0;
     process_t *child = proc_begin_stack(parent->name, parent->uid,
                                         parent->gid, parent->caps,
-                                        parent->id, &err, 0);
+                                        parent->tgid, &err, 0);
     if (!child) {
         proc_gate_leave(pp);
         return err;
@@ -3459,7 +3459,10 @@ int64_t process_mmap_shared_file(int fd, uint64_t offset,
         fd_unpin(idx);
         return -TUSHI_ENODEV; /* regular files only, declared */
     }
-    if ((prot & TUSHI_PROT_WRITE) && !(info & 2)) {
+    if ((prot & TUSHI_PROT_WRITE) && (info & 3) != 3) {
+        /* Writeback + page load need a read/write fd; a
+         * write-only shared mapping would zero-fill pages it
+         * cannot load (declared EACCES, shm_open uses RDWR). */
         fd_unpin(idx);
         return -TUSHI_EACCES;
     }
@@ -3640,18 +3643,25 @@ int process_rw_current(uint64_t va, void *buf, uint64_t len, int write)
     return 0;
 }
 
-uint64_t process_user_phys(uint64_t va)
+uint64_t process_phys_of(process_t *p, uint64_t va)
 {
-    task_t *t = task_current();
-    if (!t->is_user)
+    if (!p)
         return 0;
     vmm_t v;
-    proc_vmm(t->proc, &v);
+    proc_vmm(p, &v);
     uint64_t pte = 0;
     if (vmm_walk(&v, va, &pte, NULL) != 0 ||
         !(pte & VMM_PRESENT) || !(pte & VMM_USER))
         return 0;
     return (pte & VMM_ADDR_MASK) + (va & (PAGE - 1));
+}
+
+uint64_t process_user_phys(uint64_t va)
+{
+    task_t *t = task_current();
+    if (!t->is_user)
+        return 0;
+    return process_phys_of(t->proc, va);
 }
 
 /* ---------------- M12: madvise / mremap ---------------- */
