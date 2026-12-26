@@ -1536,13 +1536,19 @@ static int proc_fail(process_t *p, int err)
 
 static int proc_start(process_t *p)
 {
-    task_start(p->task);
+    /* Capture before task_start: the child may run, exit and be
+     * reaped (orphan idle reap / sibling waiter) before this
+     * returns, and process_reap memsets p (p->task -> NULL).
+     * Dereferencing p after start was a null-deref panic under
+     * BusyBox fork/exec churn. */
+    int pid = p->task->id;
     klog(LOG_INFO, "proc",
          "created %s pid=%u pers=%u uid=%u gid=%u caps=%u entry=%x",
-         p->task->name, (uint64_t)p->task->id,
+         p->task->name, (uint64_t)pid,
          (uint64_t)p->task->personality, (uint64_t)p->task->uid,
          (uint64_t)p->task->gid, (uint64_t)p->task->caps, p->entry);
-    return p->task->id;
+    task_start(p->task);
+    return pid;
 }
 
 int process_create(const uint8_t *elf, uint64_t elf_size, uint64_t arg,
@@ -2146,6 +2152,13 @@ _Noreturn void process_enter_current(void)
     if (t->resume.valid)
         enter_user_frame(&t->resume);
     enter_user(p->entry, p->user_stack_top, p->arg, p->arg2);
+}
+
+void process_close_fds_on_exit(task_t *t)
+{
+    process_t *p = t->proc;
+    if (p && p->refcount <= 1)
+        fd_close_all(t);
 }
 
 void process_reap(task_t *t)

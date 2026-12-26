@@ -1878,6 +1878,7 @@ static int64_t linux_dispatch(syscall_frame_t *f)
     case 59: /* execve (M12) */
         return linux_execve(t, a1, a2, a3);
     case 60: /* exit: this thread only */
+        process_close_fds_on_exit(t);
         task_exit((int)a1);
     case 61: /* wait4 */
         return linux_wait4(t, (int64_t)a1, a2, a3, a4);
@@ -2369,6 +2370,7 @@ static int64_t linux_dispatch(syscall_frame_t *f)
     }
     case 231: { /* exit_group: every thread of the process */
         task_group_exit(t, (int)a1);
+        process_close_fds_on_exit(t);
         task_exit((int)a1);
     }
     case 234: { /* tgkill */
@@ -2841,6 +2843,7 @@ static int64_t native_dispatch(syscall_frame_t *f)
             /* ExitProcess terminates every thread. */
             task_group_exit(t, (int)a1);
         }
+        process_close_fds_on_exit(t);
         task_exit((int)a1);
     case TUSHI_SYS_GETPID:
         return t->id;
@@ -2936,6 +2939,7 @@ static int64_t native_dispatch(syscall_frame_t *f)
         }
     }
     case TUSHI_SYS_WIN_EXIT_THREAD:
+        process_close_fds_on_exit(t);
         task_exit((int)a1);
     case TUSHI_SYS_WIN_GET_TID:
         return t->id;

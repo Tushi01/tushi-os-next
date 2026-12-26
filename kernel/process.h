@@ -186,6 +186,14 @@ int process_unmap_frames(uint64_t va, uint64_t pages);
  * (refcount > 1) only the last task reaps the address space. */
 void process_reap(task_t *t);
 
+/* Close the fd table at exit time (Linux semantics), not at
+ * reap: a parent reading a pipe from a command-substitution
+ * child waits for EOF before wait4, so fds held by the zombie
+ * until reap deadlock it (BusyBox ash). Only when this is the
+ * last thread (refcount <= 1); with siblings the shared table
+ * stays until the last reap. Idempotent: reap closes again. */
+void process_close_fds_on_exit(task_t *t);
+
 /* --- M11 fase 5: fork / clone / threads / mprotect / win modules --- */
 /* Eager-copy fork of the current Linux process. frame is the
  * parent's syscall frame (child resumes with rax=0). Returns

@@ -377,9 +377,37 @@ static void idle_entry(void *arg)
     (void)arg;
     for (;;) {
         /* Reap orphaned zombies (parent died without wait) so
-         * task slots/frames cannot leak forever (review 2). */
+         * task slots/frames cannot leak forever (review 2).
+         * Also close zombie fd tables: exit via fatal signal /
+         * fault cannot close fds in IRQ context, and a parent
+         * reading a pipe waits for EOF before wait4 (BusyBox
+         * command substitution), so the zombie must not hold
+         * pipe ends until reap. Normal exit closes earlier in
+         * the exit syscall; this is idempotent. */
         for (int i = 0; i < TASK_MAX; i++) {
             task_t *t = &g_tasks[i];
+            /* Claim under cli (ZOMBIE -> REAPING) so a parent
+             * wait4 cannot reap/reuse the slot while idle is
+             * closing its fds; restore ZOMBIE after, the exit
+             * status stays waitable (wait4 sees REAPING as
+             * not-ready and retries). */
+            uint64_t flags = hal_read_rflags();
+            hal_cli();
+            int claim = t->state == TASK_ZOMBIE && t->id > 1 &&
+                        t->is_user;
+            if (claim)
+                t->state = TASK_REAPING;
+            if (flags & (1ULL << 9))
+                hal_sti();
+            if (claim) {
+                process_close_fds_on_exit(t);
+                flags = hal_read_rflags();
+                hal_cli();
+                if (t->state == TASK_REAPING)
+                    t->state = TASK_ZOMBIE;
+                if (flags & (1ULL << 9))
+                    hal_sti();
+            }
             if (t->orphaned && t->state == TASK_ZOMBIE && t->id > 1)
                 task_wait(t->id, NULL);
         }
