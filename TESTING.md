@@ -38,7 +38,10 @@ un test non eseguito si dichiara NOT TESTED.
    `-smp 4` SMP-OK cpus=4 (contatori/IPI/job), fallback `\NOAPIC`
    PIC+PIT, GOP 1024x768 e 1920x1080 via `\video.cfg`
    (screendump dimensioni+pixel, click dock scalato).
-   Baseline: **BOOT-TESTS PASS=195 FAIL=0 SKIP=0** (194
+   Baseline: **BOOT-TESTS PASS=196 FAIL=0 SKIP=0** (195
+   base git su a00a587 +1 check SWARM3 track C cairo:
+   cairo/pixman/fontconfig/freetype statici musl,
+   /bin/cairo-test exit 55, COMPAT-CAIRO-OK; 194
    base curl-https su f905c62 +1 check SWARM3 track B git:
    git 2.47.1 + zlib 1.3.1 statici musl
    NO_CURL/NO_EXPAT/NO_OPENSSL, /etc/git-test.sh exit 55,
@@ -107,8 +110,9 @@ un test non eseguito si dichiara NOT TESTED.
    check) il gate era 189/0/0; con SWARM3 track F curl
    HTTPS integrato su 350b7e3 (+5 check) il gate era
    194/0/0; con SWARM3 track B git integrato su f905c62
-   (+1 check) il gate corrente e' 195/0/0 a macchina
-   scarica/CI.
+   (+1 check) il gate era 195/0/0; con SWARM3 track C
+   cairo integrato su a00a587 (+1 check) il gate
+   corrente e' 196/0/0 a macchina scarica/CI.
    Prova integrazione hardening su main 6859b6f in worktree:
    host completa 1103/0 18 suite, build rc=0, boot mirato
    disco M6 completo (marker hardening/random/ASLR +
@@ -138,6 +142,25 @@ un test non eseguito si dichiara NOT TESTED.
    TIMESTAMPS-OK, HARDENING-OK, nessun GIT-FAIL/
    M6-SELFTEST-FAIL/PANIC; suite boot completa 195 NOT
    TESTED in locale, gate CI.
+   Prova integrazione cairo su a00a587 in worktree
+   (rebase union da 30692cc via ac333e2): host
+   completa 1103/0
+   18 suite (parser CI), build completa rc=0 (disk.img
+   48 MiB, 4015/12190 blocchi liberi con cairo-test
+   2594744 B + DejaVuSans.ttf; gperf installato in
+   locale, in CI da apt esplicito), boot QEMU mirato
+   disco M6 completo: cairo 1.16.0 pixman 0.42.2
+   fontconfig 21500 freetype 2.13.3, match DejaVu Sans
+   esatto, CAIRO-FONTCONFIG-OK fonts=1,
+   CAIRO-PIXEL-OK dark=516, CAIRO-PNG-OK size=3389
+   pnghash=89077e7b87d226f4, CAIRO-APP-OK,
+   COMPAT-CAIRO-OK, frames 50956 dopo COMPAT-CAIRO-OK, +
+   COMPAT-GIT/PYTHON/TOOLS/BUSYBOX-OK, nessun
+   CAIRO-FAIL/GIT-FAIL/M6-SELFTEST-FAIL/PANIC; suite
+   boot completa 196 NOT TESTED in locale, gate CI.
+   GTK NOT TESTED (solo stack grafico/font).
+   (Su base originaria 30692cc la suite boot completa
+   locale track C era 183/0/0 rc=0, host 1037/0.)
    Senza QEMU/OVMF la suite esce 1: uno skip non e' un pass.
    Performance compositor misurata in QEMU/TCG (frame full-screen,
    `GFX-OK frame_ticks_x10`, decimi di tick da 10 ms): 1280x800

@@ -399,6 +399,8 @@ int m6_selftest(int level)
         }
     }
     serial_puts("COMPAT-TOOLS-OK\n");
+    klog(LOG_INFO, "m6", "frames after COMPAT-TOOLS-OK: %u",
+         frames_free_count());
     /* SWARM2 track C: real CPython 3.12.12, musl static,
      * essential modules built in (no dlopen), stdlib subset
      * in /usr/lib/python312.zip. Runs the committed script
@@ -435,6 +437,26 @@ int m6_selftest(int level)
         }
     }
     serial_puts("COMPAT-GIT-OK\n");
+    task_sleep(2);
+
+    /* SWARM3 track C: cairo/fontconfig stack (static musl):
+     * real cairo 1.16.0 image surface + pixman, fontconfig
+     * 2.15.0 matching DejaVu Sans in /usr/share/fonts via
+     * /etc/fonts/fonts.conf, freetype text, PNG written to
+     * TushiFS and re-opened, pixels/dimensions/deterministic
+     * hash asserted in-app, exit 55 = all pass. See
+     * tests/linux-compat/cairo/ + docs/LINUX_APPLICATION_MATRIX.md.
+     * GTK itself NOT TESTED (this is its graphics/font stack). */
+    if (spawn_wait("/bin/cairo-test", "cairo-test", 0,
+                   &code) != 0 || code != 55) {
+        klog(LOG_ERROR, "m6", "cairo-test failed code=%d",
+             (int64_t)code);
+        serial_puts("M6-SELFTEST-FAIL\n");
+        return level;
+    }
+    serial_puts("COMPAT-CAIRO-OK\n");
+    klog(LOG_INFO, "m6", "frames after COMPAT-CAIRO-OK: %u",
+         frames_free_count());
     task_sleep(2);
 
     /* SWARM track C: real glibc dynamic apps through the real

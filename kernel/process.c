@@ -1664,10 +1664,10 @@ void process_exec_warmup(void)
      * frame accounting of later execs exact. Each region
      * also probes +2 MiB: images up to EXEC_IMAGE_MAX
      * (4 MiB) cross into a second PT page, and the first
-     * >2 MiB main image (CPython 4.17 MB, SWARM2 track C;
-     * git 3.9 MiB, SWARM3 track B, same case) otherwise
-     * retained exactly 1 PT frame that M6 accounting
-     * reported as a leak. */
+     * >2 MiB main images (CPython 4.17 MB SWARM2 track C;
+     * git 3.9 MiB SWARM3 track B; cairo-test 2.6 MiB SWARM3
+     * track C) otherwise retained exactly 1 PT frame that
+     * M6 accounting reported as a leak. */
     const uint64_t vas[14] = {
         EXEC_SCRATCH, EXEC_SCRATCH + 0x200000ULL,
         EXEC_SCRATCH_DLL, EXEC_SCRATCH_DLL + 0x200000ULL,

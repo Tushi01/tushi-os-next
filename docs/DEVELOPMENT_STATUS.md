@@ -61,6 +61,23 @@ Baseline: **host 1103 PASS / 0 FAIL** (18 suite, track B
 base originaria `30692cc` era host 1037, boot 183/0/0). Internet reale/slirp egress
 NOT TESTED; trasporto git http/https/ssh NOT TESTED
 (NO_CURL dichiarato, clone https rifiutato in prova).
+SWARM3 track C stack grafico/font integrato (rebase union
+su `a00a587` git/curl-https/hardening/timestamp/WAYLAND2/
+CPython/glibc2/tools/M17): cairo 1.16.0 + pixman 0.42.2 +
+fontconfig 2.15.0 + freetype 2.13.3 + expat 2.6.4 +
+libpng 1.6.43 + zlib 1.3.1 + DejaVu Sans 2.37, statici
+musl, COMPAT-CAIRO-OK, GTK-prep: GTK NOT TESTED.
+Baseline: **host 1103 PASS / 0 FAIL** (18 suite, track C
++0 host), **boot 196/0/0** (195 base a00a587 +1 check
+cairo; su base originaria `30692cc` era host 1037,
+boot 183/0/0). Prova integrazione locale su a00a587:
+host completa 1103/0, build rc=0 (disk 48 MiB,
+4015/12190 blocchi liberi), boot mirato M6 con marker
+CAIRO-FONTCONFIG/PIXEL/PNG/APP-OK + COMPAT-CAIRO-OK,
+pixel dark=516, pnghash=89077e7b87d226f4, frames
+50956 dopo COMPAT-CAIRO-OK; suite boot completa 196
+NOT TESTED in locale, gate CI. Internet reale/slirp egress NOT
+TESTED.
 Dettaglio finding: SECURITY.md. Dettaglio syscall/runtime/app:
 LINUX_SYSCALL_STATUS.md, LINUX_RUNTIME.md,
 LINUX_APPLICATION_MATRIX.md, LINUX_COMPATIBILITY_STATUS.md.
