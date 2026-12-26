@@ -359,6 +359,27 @@ int m6_selftest(int level)
     serial_puts("COMPAT-BUSYBOX-OK\n");
     task_sleep(2);
 
+    /* SWARM2 track D: real upstream tools (static musl):
+     * GNU make 4.4.1 builds a real Makefile with BusyBox ash
+     * recipes, GNU tar 1.35 + gzip 1.13 create/list/extract
+     * with byte-exact diff, curl 8.11.1 (HTTP-only, no TLS)
+     * fetches from the loopback one-shot server. Script
+     * asserts output/exit per tool, exit 54 = all pass. See
+     * tests/linux-compat/tools/ + docs/LINUX_APPLICATION_MATRIX.md. */
+    {
+        const char *sh_argv[] = {"busybox", "sh",
+                                 "/etc/tools-test.sh"};
+        if (spawn_argv("/bin/busybox", sh_argv, 3, &code) != 0 ||
+            code != 54) {
+            klog(LOG_ERROR, "m6", "tools script failed code=%d",
+                 (int64_t)code);
+            serial_puts("M6-SELFTEST-FAIL\n");
+            return level;
+        }
+    }
+    serial_puts("COMPAT-TOOLS-OK\n");
+    task_sleep(2);
+
     /* SWARM track C: real glibc dynamic apps through the real
      * ld-linux (/lib64/ld-linux-x86-64.so.2 + libc.so.6 from
      * the host, build-time copies), then the unmodified system

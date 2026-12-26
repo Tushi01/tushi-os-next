@@ -273,7 +273,8 @@ proc-dev/wayland-wire). Integrato su main con M16 processi:
 baseline host 1033 PASS, boot 171/0/0. Nessuna feature nuova
 in questo track (M16 processi e' di main). M17 networking/TLS
 integrato sopra (main a3e7440): baseline host 1037, boot
-181/0/0.
+181/0/0. SWARM2 track D tool GNU make/tar/gzip + curl
+musl integrato sopra M17: boot 182/0/0 (181+1), host 1037.
 
 ## Oltre M20 (non fatto, dichiarato)
 Hardware reale con Tushi (boot su ASUS/Acer, HCL vera),

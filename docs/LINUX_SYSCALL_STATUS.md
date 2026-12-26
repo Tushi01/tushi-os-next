@@ -1,7 +1,7 @@
 # Linux syscall status (x86-64)
 
 Audit M12 su main M11 `1479350`, aggiornato M13-M20 +
-M17 networking/TLS integrato su main a3e7440 M16+audit G (2026-12-26, host 1037/boot 181): app di prova `linux-m12` (exit 13),
+SWARM2 track D tool integrato su main M17 0a5afd8 M16+audit G+M17 (2026-12-26, host 1037/boot 182): app di prova `linux-m12` (exit 13),
 `musl-userspace` (exit 46, FHS/dev/proc/symlink) +
 `linux-posix`/`linux-hello`/`linux-dynamic` + app musl nominate
 (statiche exit 31-37, dinamiche 41-45, vedi
@@ -18,7 +18,7 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 |---|---|---|---|---|---|
 | 0 | read | IMPLEMENTATA+TESTATA | console/file/pipe; EINTR su segnale | EBADF EFAULT EINTR EISDIR | linux-posix/hello |
 | 1 | write | IMPLEMENTATA+TESTATA | chunked; EPIPE+SIGPIPE | EBADF EFAULT EPIPE | linux-posix |
-| 2 | open | IMPLEMENTATA+TESTATA | flag accmode CREAT TRUNC APPEND EXCL(lstat: dangling EEXIST) DIRECTORY NONBLOCK CLOEXEC NOFOLLOW(ELOOP su link, M14); symlink seguiti, dangling+CREAT crea target; /dev /proc virtuali; mode+umask; O_PATH/TMPFILE ENOSYS | ENOENT EACCES EEXIST ENOTDIR EISDIR ELOOP EROFS | musl-userspace/linux-m12 |
+| 2 | open | IMPLEMENTATA+TESTATA | flag accmode CREAT TRUNC APPEND EXCL(lstat: dangling EEXIST) DIRECTORY NONBLOCK CLOEXEC NOFOLLOW(ELOOP su link, M14); symlink seguiti, dangling+CREAT crea target; /dev /proc virtuali; mode+umask; O_PATH/O_SEARCH implementato track D (FD_FLAG_PATH, I/O EBADF, read-perm semplificazione dichiarata); O_TMPFILE ENOSYS | ENOENT EACCES EEXIST ENOTDIR EISDIR ELOOP EROFS | musl-userspace/linux-m12 |
 | 3 | close | IMPLEMENTATA+TESTATA |  | EBADF | linux-posix |
 | 4 | stat | IMPLEMENTATA+TESTATA | struct stat x86-64 144B | ENOENT EFAULT | linux-hello |
 | 5 | fstat | IMPLEMENTATA+TESTATA | file/FIFO/console | EBADF EFAULT | linux-posix |

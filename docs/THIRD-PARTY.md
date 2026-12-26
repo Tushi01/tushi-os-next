@@ -100,6 +100,44 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
   image containing `/bin/busybox` must comply with GPL-2.0 for
   that binary (source offer = the pinned tarball + fragment +
   build script above).
+## GNU make/tar/gzip + curl (userspace test binaries, build-time fetch)
+
+- What (SWARM2 track D): unmodified upstream GNU make 4.4.1,
+  GNU tar 1.35, GNU gzip 1.13 and curl 8.11.1, built static
+  with musl-gcc and installed in the disk image as `/bin/make`,
+  `/bin/tar`, `/bin/gzip`, `/bin/curl` for the
+  Linux-compatibility tools proof (`/etc/tools-test.sh`, M6
+  self-test, exit 54). curl is HTTP-only: built
+  `--without-ssl` and without zlib/brotli/zstd/libpsl/
+  libidn2/nghttp2, so no TLS library is redistributed.
+- Provenance: official tarballs
+  `https://ftp.gnu.org/gnu/make/make-4.4.1.tar.gz` (SHA-256
+  `dd16fb1d67bfab79a72f5e8390735c49e3e8e70b4945a15ab1f81ddb78658fb3`),
+  `https://ftp.gnu.org/gnu/tar/tar-1.35.tar.xz` (SHA-256
+  `4d62ff37342ec7aed748535323930c7cf94acf71c3591882b26a7ea50f3edc16`),
+  `https://ftp.gnu.org/gnu/gzip/gzip-1.13.tar.xz` (SHA-256
+  `7454eb6935db17c6655576c2e1b0fabefd38b4d0936e0f87f48cd062ce91a057`),
+  `https://curl.se/download/curl-8.11.1.tar.xz` (SHA-256
+  `c7ca7db48b0909743eaef34250da02c19bc61d4f1dcedd6603f109409536ab56`),
+  pinned from the official HTTPS downloads and verified on
+  every build by `tests/linux-compat/tools/build-tools.sh`.
+  `TOOLS_TARBALL_DIR=/path` supplies pre-fetched tarballs for
+  offline/CI caches; the checksums are still enforced.
+- Not committed: no make/tar/gzip/curl source or binary is in
+  this repository; fetch, extraction and build happen in
+  `build/tools-cache/` at build time. Corresponding source is
+  the pinned upstream tarballs above, rebuildable with the
+  committed build script.
+- Licenses: GNU make, GNU tar and GNU gzip are
+  GPL-3.0-or-later; curl is under the curl license
+  (MIT/X-derivate, copyright Daniel Stenberg and contributors;
+  full text in the tarball `COPYING`). `make release` ships
+  this file next to the images; anyone redistributing a built
+  disk image containing these binaries must comply with
+  GPL-3.0 for the GNU tools (source offer = the pinned
+  tarballs + build script above) and retain the curl
+  copyright/permission notice.
+
 ## glibc and system binaries (runtime, build-time only)
 
 - What (SWARM track C): `ld-linux-x86-64.so.2`, `libc.so.6`,

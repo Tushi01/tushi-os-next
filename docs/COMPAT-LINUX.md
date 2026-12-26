@@ -1,6 +1,6 @@
 # Compatibilita' Linux — copertura (M13-M20, audit swarm2 G)
 
-> Stati aggiornati M17 networking/TLS integrato su main a3e7440 (2026-12-26, host 1037/boot 181, M16+audit G inclusi);
+> Stati aggiornati SWARM2 track D tool integrato su main M17 0a5afd8 (2026-12-26, host 1037/boot 182, M16+audit G+M17 inclusi);
 > tabella M13-M20 in docs/DEVELOPMENT_STATUS.md.
 > Tabella syscall completa: docs/LINUX_SYSCALL_STATUS.md;
 > stato generale: docs/LINUX_COMPATIBILITY_STATUS.md.
@@ -94,7 +94,10 @@ provato dalle app musl dinamiche nominate.
   F_SETFL (solo O_NONBLOCK cambiabile), `O_APPEND/O_CLOEXEC/
   O_NONBLOCK/O_DIRECTORY/O_EXCL|O_CREAT/O_NOCTTY` (no-op esatto:
   nessuna controlling terminal esiste, dichiarato);
-  `O_PATH/O_TMPFILE` = `ENOSYS`. Tabella condivisa tra thread
+  `O_PATH/O_SEARCH` implementato (track D, guidato da GNU
+  tar -C: fd FD_FLAG_PATH, fchdir/openat/fstat ok, I/O EBADF,
+  semplificazione dichiarata: check read-permission);
+  `O_TMPFILE` = `ENOSYS`. Tabella condivisa tra thread
   serializzata da mutex fd per-processo (ordine dichiarato
   fd_mutex -> g_fs_mutex); ogni operazione su oggetto pinna il
   refcount, cosi' close+reuse di un fratello non aliasa mai
