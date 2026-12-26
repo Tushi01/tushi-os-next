@@ -192,7 +192,8 @@ int main(void)
     errno = 0;
     CHECK(futimens(31, NULL) == -1 && errno == EBADF, 39);
     errno = 0;
-    CHECK(syscall(SYS_utimensat, AT_FDCWD, NULL, NULL, 0) == -1 &&
+    CHECK(syscall(SYS_utimensat, (long)AT_FDCWD, NULL, NULL, 0) ==
+              -1 &&
           errno == EINVAL, 40);
 
     /* Symlink: NOFOLLOW sets the link, follow sets the target. */
