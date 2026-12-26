@@ -381,8 +381,10 @@ int m6_selftest(int level)
     /* SWARM2 track D: real upstream tools (static musl):
      * GNU make 4.4.1 builds a real Makefile with BusyBox ash
      * recipes, GNU tar 1.35 + gzip 1.13 create/list/extract
-     * with byte-exact diff, curl 8.11.1 (HTTP-only, no TLS)
-     * fetches from the loopback one-shot server. Script
+     * with byte-exact diff, curl 8.11.1 + mbedTLS 3.6.2
+     * fetches HTTP from the loopback one-shot server
+     * (verified HTTPS: curl-https-test.sh, M17 scenario).
+     * Script
      * asserts output/exit per tool, exit 54 = all pass. See
      * tests/linux-compat/tools/ + docs/LINUX_APPLICATION_MATRIX.md. */
     {

@@ -1192,8 +1192,8 @@ def main():
           and "BUSYBOX-FAIL" not in serial
           and "M6-SELFTEST-FAIL" not in serial,
           fail_excerpt(serial))
-    # SWARM2 track D: real GNU make/tar/gzip + curl (HTTP-only)
-    # static musl; /etc/tools-test.sh asserts output/exit per
+    # SWARM2 track D + SWARM3 F: GNU make/tar/gzip + curl
+    # (mbedTLS) static musl; /etc/tools-test.sh asserts per
     # tool on real files + loopback HTTP, exit 54 gated in M6.
     check("tools: gnu make/tar/gzip + curl http markers",
           all(m in serial for m in ["TOOLS-MAKE-VERSION-OK",
@@ -1205,7 +1205,7 @@ def main():
               "TOOLS-TAR-CREATE-OK", "TOOLS-GZIP-OK",
               "TOOLS-GZIP-CORRUPT-OK", "TOOLS-TAR-MTIME-OK", "TOOLS-TAR-EXTRACT-OK",
               "TOOLS-TAR-GZIP-OK", "TOOLS-CURL-HTTP-OK",
-              "TOOLS-CURL-NO-TLS-OK", "TOOLS-ALL-OK",
+              "TOOLS-CURL-CA-BUNDLE-OK", "TOOLS-ALL-OK",
               "COMPAT-TOOLS-OK"])
           and "TOOLS-FAIL" not in serial
           and "M6-SELFTEST-FAIL" not in serial,

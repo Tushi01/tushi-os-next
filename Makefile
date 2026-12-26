@@ -625,24 +625,34 @@ $(BUILD)/compat/busybox: $(BUSYBOX_DIR)/build-busybox.sh \
 	mkdir -p $(dir $@)
 	MUSL_CC="$(MUSL_CC)" $(BUSYBOX_DIR)/build-busybox.sh \
 	    $@ $(BUILD)/busybox-cache
-# --- SWARM2 track D: real upstream tools (HOTSPOT: Makefile) ---
-# GNU make 4.4.1 + GNU tar 1.35 + GNU gzip 1.13 + curl 8.11.1
-# (HTTP-only, no TLS), pinned tarballs fetched + sha256-verified
-# into build/tools-cache by
-# tests/linux-compat/tools/build-tools.sh and built static with
-# musl-gcc; no third-party source/binary committed (GPL-3.0 /
-# curl licence, docs/THIRD-PARTY.md). TOOLS_TARBALL_DIR=/path
-# supplies pre-fetched tarballs offline (checksum still pinned).
-# Proof: tests/linux-compat/tools/tools-test.sh, run by the M6
-# self-test as /bin/busybox sh /etc/tools-test.sh (exit 54);
-# /bin/tools-httpd is our one-shot loopback HTTP harness.
+# --- SWARM2 track D + SWARM3 track F: upstream tools ---
+# (HOTSPOT: Makefile) GNU make 4.4.1 + GNU tar 1.35 + GNU
+# gzip 1.13 + curl 8.11.1 WITH TLS (mbedTLS 3.6.2, the M17
+# pin above; Mozilla CA bundle cacert-2026-12-03.pem pinned
+# + sha256, shipped /etc/ssl/certs/ca-certificates.crt and
+# compiled in as curl's default --with-ca-bundle), pinned
+# tarballs fetched + sha256-verified into build/tools-cache
+# by tests/linux-compat/tools/build-tools.sh and built static
+# with musl-gcc; no third-party source/binary committed
+# (GPL-3.0 / curl licence / MPL-2.0 CA data,
+# docs/THIRD-PARTY.md). TOOLS_TARBALL_DIR=/path supplies
+# pre-fetched tarballs offline (checksum still pinned).
+# Proofs: tools-test.sh by the M6 self-test (exit 54, loopback
+# HTTP via /bin/tools-httpd) and curl-https-test.sh in the
+# M17 boot scenario (exit 55, verified HTTPS vs local peer;
+# real internet NOT TESTED). /etc/ssl/certs/tushi-test-ca.crt
+# is the build-time M17 test CA cert (public cert only, NOT
+# in the default bundle) so curl --cacert can verify the
+# harness peer; production trust is the Mozilla bundle.
 TOOLS_DIR := tests/linux-compat/tools
 TOOLS_BINS := $(BUILD)/compat/tools/make $(BUILD)/compat/tools/tar \
-    $(BUILD)/compat/tools/gzip $(BUILD)/compat/tools/curl
-$(TOOLS_BINS) &: $(TOOLS_DIR)/build-tools.sh \
+    $(BUILD)/compat/tools/gzip $(BUILD)/compat/tools/curl \
+    $(BUILD)/compat/tools/ca-certificates.crt
+$(TOOLS_BINS) &: $(TOOLS_DIR)/build-tools.sh $(TLS_LIBS) \
     $(MUSL_TOOLCHAIN_DEPS) | musl-toolchain-check $(BUILD)
 	mkdir -p $(BUILD)/compat/tools
-	MUSL_CC="$(MUSL_CC)" $(TOOLS_DIR)/build-tools.sh \
+	MUSL_CC="$(MUSL_CC)" MBEDTLS_DIR="$(abspath $(TLS_DIR))" \
+	    $(TOOLS_DIR)/build-tools.sh \
 	    $(BUILD)/compat/tools $(BUILD)/tools-cache
 $(BUILD)/compat/tools-httpd: $(TOOLS_DIR)/tools_httpd.c \
     $(MUSL_TOOLCHAIN_DEPS) | musl-toolchain-check $(BUILD)
@@ -997,6 +1007,8 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     tests/linux-compat/tools/tools-test.sh \
     $(PYTHON_IMAGE_FILES) $(PYTHON_DIR)/selftest.py \
     $(PYTHON_DIR)/lib-dynload-keep python-verify \
+    tests/linux-compat/tools/curl-https-test.sh \
+    $(BUILD)/m17-tls/ca.crt \
     $(GLIBC_IMAGE_FILES) glibc-verify
 	# 32 MiB: union tools track D (~2 MiB) + musl-tls M17
 	# filled the 16 MiB default (37 blocks free, M4 FS WRITE /
@@ -1070,6 +1082,8 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(BUILD)/compat/tools/tar:/bin/tar \
     $(BUILD)/compat/tools/gzip:/bin/gzip \
     $(BUILD)/compat/tools/curl:/bin/curl \
+    $(BUILD)/compat/tools/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt \
+    $(BUILD)/m17-tls/ca.crt:/etc/ssl/certs/tushi-test-ca.crt \
     $(BUILD)/compat/tools-httpd:/bin/tools-httpd \
     tests/linux-compat/tools/tools-test.sh:/etc/tools-test.sh \
     $(BUILD)/compat/python3:/bin/python3 \
@@ -1077,6 +1091,7 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(BUILD)/compat/python-os-landmark.py:/usr/lib/python3.12/os.py \
     $(PYTHON_DIR)/lib-dynload-keep:/usr/lib/python3.12/lib-dynload/.keep \
     $(PYTHON_DIR)/selftest.py:/usr/share/python/selftest.py \
+    tests/linux-compat/tools/curl-https-test.sh:/etc/curl-https-test.sh \
     $(BUILD)/compat/glibc-hello:/bin/glibc-hello \
     $(BUILD)/compat/glibc-fileio:/bin/glibc-fileio \
     $(BUILD)/compat/glibc-pthread:/bin/glibc-pthread \

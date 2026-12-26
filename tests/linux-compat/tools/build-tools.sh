@@ -15,16 +15,32 @@
 # verified on every build (cached or fresh); a mismatch or a
 # blocked download fails the build loudly, never a skip.
 #
-# curl is built HTTP-only, WITHOUT TLS (--without-ssl) and
-# without zlib/brotli/zstd/libpsl/libidn2/nghttp2: the guest
-# proof is a loopback HTTP fetch (tools-test.sh), HTTPS is
-# asserted unsupported there. TLS is NOT TESTED.
+# curl is built WITH TLS: --with-mbedtls against the pinned
+# Mbed TLS 3.6.2 static libs (same version as the M17
+# musl-tls client, fetched/built by the Makefile into
+# build/tls-src; MBEDTLS_DIR must point there). Default trust
+# is the Mozilla CA bundle pinned below, compiled in as
+# --with-ca-bundle=/etc/ssl/certs/ca-certificates.crt and
+# shipped in the image at that path. Still without
+# zlib/brotli/zstd/libpsl/libidn2/nghttp2 (HTTP/1.1 only).
+# Guest proofs: loopback HTTP (tools-test.sh, M6) and
+# verified HTTPS vs the local TLS peer harness
+# (curl-https-test.sh in the M17 boot scenario). Real
+# internet egress is NOT TESTED.
+#
+#   CA bundle cacert-2026-12-03.pem (Mozilla roots via
+#   curl.se caextract, 113 certs)
+#   https://curl.se/ca/cacert-2026-12-03.pem
+#   SHA-256 pinned from the official .sha256 sidecar and
+#   verified on every build like the tarballs.
 #
 # Usage: build-tools.sh <output-dir> <cache-dir>
 # Env:   MUSL_CC        musl compiler (default musl-gcc)
 #        TOOLS_TARBALL_DIR  directory with pre-fetched tarballs
 #                       to copy from instead of downloading
 #                       (still checksum-verified; offline/CI)
+#        MBEDTLS_DIR    built Mbed TLS 3.6.2 tree (include/ +
+#                       library/*.a, musl static); required
 set -eu
 
 MAKE_VER=4.4.1
@@ -35,6 +51,9 @@ GZIP_VER=1.13
 GZIP_SHA256=7454eb6935db17c6655576c2e1b0fabefd38b4d0936e0f87f48cd062ce91a057
 CURL_VER=8.11.1
 CURL_SHA256=c7ca7db48b0909743eaef34250da02c19bc61d4f1dcedd6603f109409536ab56
+MBEDTLS_VER=3.6.2
+CACERT_FILE=cacert-2026-12-03.pem
+CACERT_SHA256=e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12
 
 OUT=$1
 CACHE=$2
@@ -50,15 +69,40 @@ mkdir -p "$CACHE" "$OUT"
 OUT=$(cd "$OUT" && pwd)
 CACHE=$(cd "$CACHE" && pwd)
 
+# curl links the M17-pinned Mbed TLS: refuse anything else, so
+# the TLS version claim can never drift from musl-tls.
+if [ -z "${MBEDTLS_DIR:-}" ] ||    [ ! -f "$MBEDTLS_DIR/include/mbedtls/ssl.h" ] ||    [ ! -f "$MBEDTLS_DIR/library/libmbedtls.a" ]; then
+    echo "ERROR: MBEDTLS_DIR must point at the built Mbed TLS" >&2
+    echo "$MBEDTLS_VER tree (Makefile: build/tls-src/mbedtls-$MBEDTLS_VER," >&2
+    echo "target build/compat/musl-tls builds the libs)." >&2
+    exit 1
+fi
+MBEDTLS_DIR=$(cd "$MBEDTLS_DIR" && pwd)
+if ! grep -q "\"$MBEDTLS_VER\""         "$MBEDTLS_DIR/include/mbedtls/build_info.h"; then
+    echo "ERROR: $MBEDTLS_DIR is not Mbed TLS $MBEDTLS_VER" >&2
+    exit 1
+fi
+# curl's configure expects a prefix with include/ + lib/;
+# the Mbed TLS build tree has library/*.a. Stage symlinks.
+MBEDTLS_PREFIX=$CACHE/mbedtls-prefix
+rm -rf "$MBEDTLS_PREFIX"
+mkdir -p "$MBEDTLS_PREFIX/lib"
+ln -s "$MBEDTLS_DIR/include" "$MBEDTLS_PREFIX/include"
+for lib in libmbedtls.a libmbedx509.a libmbedcrypto.a; do
+    ln -s "$MBEDTLS_DIR/library/$lib" "$MBEDTLS_PREFIX/lib/$lib"
+done
+
 # Rebuild when this script (versions/flags) changed, so an edit
 # can never silently ship stale binaries.
 STAMP=$CACHE/.tools-stamp
 SCRIPT_SUM=$(sha256sum "$HERE/build-tools.sh" | cut -d' ' -f1)
 if [ -f "$STAMP" ] && [ "$(cat "$STAMP")" = "$SCRIPT_SUM" ] && \
    [ -x "$OUT/make" ] && [ -x "$OUT/tar" ] && \
-   [ -x "$OUT/gzip" ] && [ -x "$OUT/curl" ]; then
+   [ -x "$OUT/gzip" ] && [ -x "$OUT/curl" ] && \
+   [ -f "$OUT/ca-certificates.crt" ]; then
     echo "tools: cached (make $MAKE_VER, tar $TAR_VER," \
-         "gzip $GZIP_VER, curl $CURL_VER static musl)"
+         "gzip $GZIP_VER, curl $CURL_VER+mbedTLS $MBEDTLS_VER" \
+         "static musl)"
     exit 0
 fi
 
@@ -134,6 +178,9 @@ fetch "https://ftp.gnu.org/gnu/gzip/gzip-$GZIP_VER.tar.xz" \
     "gzip-$GZIP_VER.tar.xz" "$GZIP_SHA256"
 fetch "https://curl.se/download/curl-$CURL_VER.tar.xz" \
     "curl-$CURL_VER.tar.xz" "$CURL_SHA256"
+fetch "https://curl.se/ca/$CACERT_FILE" \
+    "$CACERT_FILE" "$CACERT_SHA256"
+cp "$CACHE/$CACERT_FILE" "$OUT/ca-certificates.crt"
 
 build_one make "make-$MAKE_VER" make "" \
     --disable-nls --without-guile --disable-load
@@ -142,12 +189,18 @@ build_one gzip "gzip-$GZIP_VER" gzip "" --disable-nls
 # curl links via libtool, which drops plain -static:
 # -all-static is the libtool spelling that survives. It is
 # passed at make time only (gcc rejects it in configure
-# compiler tests).
-build_one curl "curl-$CURL_VER" src/curl "-all-static" \
-    --disable-shared --enable-static --without-ssl \
+# compiler tests). The make-time LDFLAGS override also
+# clobbers configure's -L for the mbedTLS prefix, so repeat
+# it here or the final link cannot find -lmbedtls.
+build_one curl "curl-$CURL_VER" src/curl \
+    "-all-static -L$MBEDTLS_PREFIX/lib" \
+    --disable-shared --enable-static \
+    --with-mbedtls="$MBEDTLS_PREFIX" \
+    --with-ca-bundle=/etc/ssl/certs/ca-certificates.crt \
+    --without-ca-path \
     --without-libpsl --without-libidn2 --without-nghttp2 \
     --without-zlib --without-brotli --without-zstd \
-    --without-libssh2 --without-ca-bundle --without-ca-path \
+    --without-libssh2 \
     --disable-ipv6 --disable-ldap --disable-ldaps \
     --disable-rtsp --disable-dict --disable-telnet \
     --disable-tftp --disable-pop3 --disable-imap \
@@ -155,6 +208,18 @@ build_one curl "curl-$CURL_VER" src/curl "-all-static" \
     --disable-mqtt --disable-ftp --disable-file \
     --disable-manual --disable-docs
 
+# Host-side build proof (the guest claim is the boot tests):
+# the static musl binary also runs on the host, so assert the
+# TLS backend really linked instead of trusting configure.
+ver=$("$OUT/curl" --version) || {
+    echo "ERROR: built curl does not run on host" >&2; exit 1; }
+case "$ver" in
+    *"mbedTLS/$MBEDTLS_VER"*"Protocols: http https"*) ;;
+    *) echo "ERROR: curl built without mbedTLS/https:" >&2
+       echo "$ver" >&2; exit 1 ;;
+esac
+
 echo "$SCRIPT_SUM" > "$STAMP"
 echo "tools: make $MAKE_VER + tar $TAR_VER + gzip $GZIP_VER" \
-     "+ curl $CURL_VER (HTTP-only, no TLS) static musl ready"
+     "+ curl $CURL_VER (mbedTLS $MBEDTLS_VER, Mozilla CA" \
+     "bundle $CACERT_FILE) static musl ready"
