@@ -219,7 +219,8 @@ static int stat_locked(task_t *t, const char *path,
             int rc = procfs_parse(t, path, &ref);
             if (rc != 0)
                 return rc;
-            procfs_stat(t, &ref, out);
+            procfs_stat(t, &ref, out); /* memsets out first */
+            stat_times_now(out);
             return 0;
         }
         /* /dev */

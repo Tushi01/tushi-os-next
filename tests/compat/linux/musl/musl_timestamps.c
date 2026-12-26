@@ -332,11 +332,20 @@ int main(void)
     CHECK(truncate(h, st.st_size) == 0, 84);
     CHECK(stat(h, &st2) == 0 && ts_is_now(st2.st_mtim), 85);
 
+    /* futimens through an O_PATH fd (Linux allows it). */
+    int pfd = open(h, O_PATH);
+    CHECK(pfd >= 0, 87);
+    ts[0] = (struct timespec){895000000, 0};
+    ts[1] = (struct timespec){896000000, 0};
+    CHECK(futimens(pfd, ts) == 0, 88);
+    close(pfd);
+    CHECK(stat(h, &st) == 0 && st.st_mtim.tv_sec == 896000000, 89);
+
     /* Cleanup. */
     unlink(h);
     unlink(link);
     unlink(target);
-    CHECK(rmdir(dir) == 0, 86);
+    CHECK(rmdir(dir) == 0, 90);
 
     printf("MUSL-TIMESTAMPS-OK\n");
     fflush(stdout);
