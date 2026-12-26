@@ -32,8 +32,16 @@ nessuno dei due è una distro, nessuno usa il kernel Linux. La differenza è di
   compositor Wayland proprio host-testabile, fuzzing+gate CI) ma vive dentro
   tetti duri pensati per le milestone iniziali: 32 task / 32 fd / 32 file
   aperti globali, fork eager senza COW, niente demand paging, heap kernel
-  1 MiB, 32 MiB/processo, file max ~4,14 MiB, single-core effettivo, TCP
-  client-only. Quasi ogni gap sotto è una conseguenza di questi tetti, non di
+  1 MiB, 8192 frame privati/processo (32 MiB incluse page table;
+  frame MAP_SHARED/shm esclusi), file max 4,047 MiB
+  (4.243.456 byte: 12 blocchi diretti + 1024 indiretti da 4 KiB),
+  single-core effettivo, TCP client-only. Cap aggiuntivi verificati
+  nel codice (post-audit): 32 oggetti IPC/socket globali, 32 pipe
+  globali, 64 chiavi futex globali, 8 endpoint TCP client + 8 UDP,
+  8 memfd globali, epoll 32 entry; PROT_NONE alloca comunque frame;
+  segnali RT 32-64 assenti; futex wake-all + polling 100 Hz;
+  argv/envp execve <=32+32 stringhe, path risolto <=127 char
+  (buffer 128), PT_INTERP <=63 byte. Quasi ogni gap sotto è una conseguenza di questi tetti, non di
   scelte sbagliate: erano il prezzo per chiudere M0–M20 in giorni.
 
 Conclusione operativa: le proposte P0 non sono "funzionalità nuove" ma
@@ -61,7 +69,13 @@ viene mai risolto: diventa segnale o terminazione. Stack fisso 256 KiB, niente
 stack growth, overcommit, swap, OOM killer. mmap private è per copia (niente
 page cache condivisa), MAP_SHARED vero solo su memfd e file ≤4 MiB con
 writeback a msync/munmap/exit e incoerenza read/write fino ad allora
-(dichiarata). Tabelle di pagina intermedie mai liberate all'unmap
+(dichiarata). MAP_FIXED/MAP_FIXED_NOREPLACE **privato e'
+implementato** (arena mmap + finestra brk, fuori EINVAL; usato da
+ld-musl/ld-linux); il cap 8 riguarda solo i mapping MAP_SHARED
+file/processo, non mmap privati o memfd. MAP_SHARED anonimo e
+MAP_SHARED|FIXED restano ENOSYS, hint senza FIXED ignorato,
+oltre EOF MAP_SHARED legge zeri senza SIGBUS, PROT_NONE alloca
+comunque un frame per pagina (niente riserva virtuale). Tabelle di pagina intermedie mai liberate all'unmap
 (`mm/vmm.h:24`): leak strutturale sotto churn.
 
 **Allocator.** FreeTNU kernel: slab per classi piccole + ordini per grandi,
@@ -71,7 +85,9 @@ i programmi Linux usano il proprio malloc. Tushi kernel: free-list ordinata
 con coalescing e poison — buona logica, ma su **arena fissa 1 MiB**
 (`HEAP_PAGES 256`): oltre, `kmalloc=NULL`. PMM bitmap senza buddy, niente
 allocazioni contigue grandi. User: nessun allocator proprio (corretto: musl/
-glibc sopra brk/mmap), ma cap 32 MiB/processo incluse page table.
+glibc sopra brk/mmap), ma cap 8192 frame privati/processo
+(32 MiB incluse page table e PML4; frame MAP_SHARED/shm fuori
+conteggio, quindi non e' un cap RSS totale).
 
 **Quale mapping per le app Linux.** La lezione FreeTNU non è un algoritmo ma
 un modello: **VMA come oggetto primario** (set ordinato con merge/cut/protect,
@@ -95,11 +111,15 @@ exec ≤4 MiB, cap 32 task totali thread inclusi.
 robust-exit (`kernel/src/futex.rs`); epoll ET/one-shot/nesting anti-ciclo
 (`fs/epoll.rs`); segnali con queue+siginfo, altstack, signalfd, POSIX timer
 (`proc/signal.rs`). Tushi: futex WAIT/WAKE con bitset non modellato,
-REQUEUE/PI ENOSYS, **robust list mai percorsa** (owner-death non recuperata);
-epoll ET/ONESHOT/RDHUP veri ma **max 32 entry** e niente nesting; segnali
-solidi (ucontext+siginfo, altstack vero) ma **niente SA_RESTART** — ogni
-syscall interrotta ritorna EINTR anche con handler SA_RESTART — e pending a
-bitmask senza queueing RT. SA_RESTART è il singolo gap semantico più
+REQUEUE/PI ENOSYS, **robust list mai percorsa** (owner-death non recuperata),
+max 64 chiavi futex globali, wake che sveglia **tutti** i waiter della
+chiave anche se count e' minore (ritorno cappato a count) e attesa in
+polling a tick 100 Hz (`task_sleep(1)`); epoll ET/ONESHOT/RDHUP veri ma
+**max 32 entry** e niente nesting; pool IPC/socket 32 oggetti globali e
+32 pipe globali; segnali 1-31 solidi (ucontext+siginfo, altstack vero) ma
+**niente SA_RESTART** — ogni syscall interrotta ritorna EINTR anche con
+handler SA_RESTART — pending a bitmask senza queueing e **segnali RT
+32-64 assenti** (EINVAL). SA_RESTART è il singolo gap semantico più
 pericoloso per software reale: rompe codice corretto in modo intermittente.
 
 **Colli di bottiglia.** FreeTNU dichiara il proprio: **big kernel lock** —
@@ -124,9 +144,11 @@ int32, traduzione pid namespace in/out, timeout socket, OOM retry. Stub
 onesti e rari (clone3/rseq ENOSYS, mbind stub, ENOSYS 18 occorrenze in tutto
 il kernel). Tushi ~169 numeri con case nel dispatch/~164 reali concentrati su ciò che musl/glibc usano,
 ENOSYS onesto con log rate-limited (meccanismo di scoperta eccellente), ma
-semantica ridotta dichiarata in molte righe; renameat è implementata e non
-documentata in tabella, mentre geteuid/getegid sono corrette (=uid/=gid,
-fallthrough 102/107 e 104/108 nel dispatch, verificato in review avversaria).
+semantica ridotta dichiarata in molte righe. (Post-audit: renameat
+264 e' ora in tabella con test diretto linux-m12, getuid/geteuid
+marcate testate da musl-hello, getrandom descritto come DRBG con
+seed condizionale RDSEED/RDRAND/weak-jitter, header a boot 197;
+geteuid/getegid =uid/=gid, fallthrough 102/107 e 104/108.)
 
 **glibc/musl.** Entrambi delegano al linker vero (ld-linux/ld-musl): nessuno
 emula libc, ed è la scelta giusta in entrambi. FreeTNU dichiara entrambi +
@@ -141,7 +163,7 @@ supplementari, termios/controlling tty, clone3/rseq (fallback libc ok).
 
 **App reali che falliscono in Tushi e perché** (per classe, evidenza cap):
 qualsiasi cosa con >32 thread/fd/file aperti (browser, toolkit, server);
-file >4,14 MiB o immagine exec >4 MiB; processi >32 MiB RSS; server di rete
+file >4,047 MiB o immagine exec >4 MiB; processi oltre 8192 frame privati (32 MiB incluse page table); server di rete
 (listen esterno EOPNOTSUPP); app che richiedono /proc/self/*, hardlink,
 setuid onorato, namespace/seccomp (sandbox browser, bubblewrap, Podman);
 GTK/Qt (dmabuf/popup/dnd/D-Bus/Mesa assenti). In FreeTNU le classi deboli
@@ -162,8 +184,17 @@ polling cooperativo sotto BKL, virtio-net una coda polling 1 ms senza offload
 — latenza sotto carico sconosciuta, NOT TESTED da noi.
 
 Tushi: stack proprio IPv4 (`kernel/net.c`) con DHCP/DNS A, TCP **client**
-stop-and-wait max 8 connessioni, ricezione solo in-order (gap=drop),
-**listen esterno EOPNOTSUPP** (server solo loopback/AF_UNIX), niente IPv6,
+stop-and-wait max 8 connessioni (+8 endpoint UDP, 8 memfd globali),
+ricezione solo in-order (gap=drop), **listen esterno assente**:
+bind su IP esterno + listen rifiuta onesto EOPNOTSUPP, ma
+**listen su wildcard 0.0.0.0 riesce ed e' silenziosamente
+irraggiungibile dall'esterno** (nessun endpoint wire per listener
+TCP in `ipc_listen`: raggiungibile solo da connect locali) —
+limite noto documentato post-audit, fix proposto in
+[TUSHI_OPTIMIZATION_PROPOSALS.md](TUSHI_OPTIMIZATION_PROPOSALS.md)
+P0-7 (EOPNOTSUPP anche per wildcard finche' manca il server
+esterno, oppure endpoint wire vero); server solo loopback/AF_UNIX,
+niente IPv6,
 frammentazione, congestion control moderno; polling dentro socket call/idle,
 niente IRQ RX; opzioni socket in parte memorizzate senza effetto. TLS è
 userspace (mbedTLS+curl) verificata solo contro peer harness locale; egress
@@ -197,7 +228,7 @@ client, niente vsync/GPU.
 non in "protocollo": dmabuf, popup, drag&drop, touch/axis, xkbcommon guest,
 D-Bus, Mesa/GL o almeno rendering shm efficiente, font stack di sistema
 (cairo/fontconfig provati solo come test statico), e soprattutto rimozione dei
-cap 32/32/32 e file 4 MiB. FreeTNU quella distanza l'ha saltata adottando lo
+cap 32/32/32 e file max 4,047 MiB. FreeTNU quella distanza l'ha saltata adottando lo
 stack Linux; Tushi la deve percorrere mantenendo il compositor proprio — è
 più lenta ma è l'identità del progetto, e il motore puro host-testabile è un
 vantaggio di qualità che FreeTNU non ha (il suo desktop non è testabile senza
@@ -209,7 +240,7 @@ FreeTNU VFS a Node Arc con mount namespace veri, bind/pivot/overlay e walk
 anti-escape; ext4 proprio con extent/htree/journal/ACL/xattr e page cache;
 FAT/exFAT/NTFS rw; proc/sys/dev/tmpfs/cgroup2 montabili; automount USB.
 Tushi: una root TushiFS + overlay virtuali /proc /dev, niente mount(2),
-mutex FS globale, 32 file aperti globali, PATH_MAX 128, file max ~4,14 MiB,
+mutex FS globale, 32 file aperti globali, path risolto <=127 char (buffer 128 con NUL), argv/envp execve <=32+32, PT_INTERP <=63 byte, file max 4,047 MiB (12+1024 blocchi da 4 KiB),
 nomi 48 byte, niente journal/hardlink/xattr/ACL, persistenza two-boot testata
 in QEMU, power-loss NOT TESTED. La lezione non è "adottare ext4" (REJECT:
 TushiFS è identità del progetto) ma: journaling o copy-on-write metadata,
@@ -265,9 +296,13 @@ classificate anche su questo criterio.
 
 ## 10. Documentazione Tushi falsa o stale trovata dall'audit (da correggere)
 
-Audit prima, modifiche dopo: qui l'elenco, la correzione è proposta P0 in
-[TUSHI_OPTIMIZATION_PROPOSALS.md](TUSHI_OPTIMIZATION_PROPOSALS.md). Nessuna
-correzione è stata applicata in questa missione oltre ai 4 documenti nuovi.
+Audit prima, modifiche dopo: qui l'elenco originale. **Stato
+post-audit (PR docs correzioni): voci 1-6 corrette** (renameat in
+tabella + test diretto, getuid/geteuid testate, getrandom DRBG
+condizionale, header boot 197, tabella DEVELOPMENT_STATUS unica,
+README/HARDWARE/SCHEDULER/MEMORY/ARCHITECTURE/installer
+aggiornati); voce 7 resta come limite di evidenza dichiarato.
+SA_RESTART resta lavoro separato (P0-3).
 
 1. `docs/LINUX_SYSCALL_STATUS.md`: renameat (264) implementata non in
    tabella; getrandom "non crittografico"

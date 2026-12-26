@@ -43,7 +43,9 @@ Ogni proposta: motivazione, costo, rischio, impatto atteso, verifica
 
 #### P0-2 · ADOPT — Tabelle dinamiche: via i cap 32/32/32
 - **Cosa:** task, fd/processo, file aperti globali, entry epoll, oggetti
-  IPC/socket, connessioni TCP/UDP da statici minuscoli a strutture dinamiche
+  IPC/socket (32 globali), pipe (32 globali), chiavi futex (64 globali,
+  wake-all + polling 100 Hz), memfd (8 globali), connessioni TCP/UDP
+  (8+8 endpoint) da statici minuscoli a strutture dinamiche
   con limiti alti dichiarati (ulimit-like), heap kernel espandibile da PMM
   oltre l'arena 1 MiB.
 - **Motivazione:** 32 task/fd/file è incompatibile con toolkit, browser,
@@ -55,10 +57,14 @@ Ogni proposta: motivazione, costo, rischio, impatto atteso, verifica
   OOM controllato senza panic, fuzz dispatch; benchmark processi/thread.
 
 #### P0-3 · ADOPT — SA_RESTART + correzione docs false
-- **Cosa:** restart syscall interrotte con handler SA_RESTART; correzione delle 7 discrepanze documentali elencate in
+- **Cosa:** restart syscall interrotte con handler SA_RESTART (lavoro
+  separato, non in questa PR docs); correzione delle discrepanze
+  documentali elencate in
   [ARCHITECTURAL_GAP_ANALYSIS.md](ARCHITECTURAL_GAP_ANALYSIS.md) §10
-  (syscall status, doppia tabella DEVELOPMENT_STATUS, README, HARDWARE,
-  SCHEDULER/MEMORY/ARCHITECTURE banner, installer README).
+  voci 1-6 **fatta nella PR docs post-audit** (syscall status con
+  renameat/geteuid/getrandom/header 197, tabella DEVELOPMENT_STATUS
+  unica, README, HARDWARE, SCHEDULER/MEMORY/ARCHITECTURE banner,
+  installer README); voce 7 resta limite di evidenza dichiarato.
 - **Motivazione:** SA_RESTART assente rompe software corretto in modo
   intermittente; docs false spendono credibilità e guidano male le priorità.
 - **Costo:** basso/medio. **Rischio:** basso.
@@ -92,7 +98,8 @@ Ogni proposta: motivazione, costo, rischio, impatto atteso, verifica
 
 #### P0-6 · ADAPT — TushiFS: journaling + file grandi; VFS multi-mount
 - **Cosa:** journal o COW metadata in TushiFS (identità preservata), file
-  oltre 4,14 MiB (indiretti multipli/extent propri), root oltre 256 MiB,
+  oltre 4,047 MiB (oggi 12 diretti + 1024 indiretti da 4 KiB;
+  indiretti multipli/extent propri), root oltre 256 MiB,
   VFS con mount multipli + tmpfs, /proc/self/exe|fd|maps.
 - **Motivazione:** crash safety e dimensione file sono requisiti di sistema
   installato credibile; /proc/self/* è richiesto da app reali.
@@ -104,6 +111,13 @@ Ogni proposta: motivazione, costo, rischio, impatto atteso, verifica
 #### P0-7 · ADOPT — TCP server esterno + reassembly out-of-order
 - **Cosa:** listen/accept su interfaccia esterna, ricezione OOO con window,
   cap connessioni dinamici, congestion control base, keepalive effettivo.
+  **Fix onesta immediata proposta (prima del server vero):** oggi
+  listen su wildcard 0.0.0.0 riesce ma e' silenziosamente
+  irraggiungibile dall'esterno (solo connect locali; bind su IP
+  esterno invece rifiuta EOPNOTSUPP) — o EOPNOTSUPP anche per
+  wildcard finche' manca l'endpoint wire, o endpoint wire vero;
+  mai successo finto. Documentato come limite noto in
+  LINUX_SYSCALL_STATUS.md/HARDWARE.md, fix codice fuori dalla PR docs.
 - **Motivazione:** senza listen esterno Tushi non può ospitare servizi; è il
   gap networking più netto vs FreeTNU (nginx/sshd test presenti lì).
 - **Costo:** alto. **Rischio:** medio.

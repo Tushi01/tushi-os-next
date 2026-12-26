@@ -159,7 +159,7 @@ montato (live root è RAM). Workload: seq write/read 1MiB/64MiB (chunk
 4KiB/128KiB), random 4KiB su 64MiB seed fisso, metadata create/unlink 1000,
 rename, stat loop, readdir 1000 entry, fsync/fdatasync per scrittura piccola
 (serie cache=none separata). Metrica MiB/s, IOPS, µs/op, latenza fsync.
-Nota cap Tushi: file max ~4,14 MiB rende il workload 64MiB **non eseguibile**
+Nota cap Tushi: file max 4,047 MiB (4.243.456 byte: 12+1024 blocchi da 4 KiB) rende il workload 64MiB **non eseguibile**
 su TushiFS oggi: va riportato come limite funzionale, non aggirato riducendo
 il workload in silenzio (eventuale serie ridotta dichiarata separata).
 
