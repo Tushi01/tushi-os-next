@@ -1,9 +1,9 @@
 # Linux compatibility status
 
-Stato sincronizzato audit swarm2 G (2026-12-26), integrato
-su main `1354619` (M16 processi): tabella M13-M20 in
-DEVELOPMENT_STATUS.md.
-Baseline: host 1033 PASS (17 suite), boot 171/0/0.
+Stato sincronizzato M17 networking/TLS integrato su main
+`a3e7440` (M16 processi + audit swarm2 G): tabella M13-M20
+in DEVELOPMENT_STATUS.md.
+Baseline: host 1037 PASS (17 suite), boot 181/0/0.
 Dettaglio syscall:
 `docs/LINUX_SYSCALL_STATUS.md`. Runtime: `docs/LINUX_RUNTIME.md`.
 App nominate: `docs/LINUX_APPLICATION_MATRIX.md`.
@@ -102,7 +102,7 @@ crea solo `/run/user/1000` (0700 uid desktop, logind-style).
   repo (copia da toolchain a build time con prerequisiti
   anti-stale + `make musl-verify`, MIT completa in
   THIRD-PARTY.md e in release). Baseline a chiusura M13:
-host 969, boot 162 (storico; corrente 1033/171).
+host 969, boot 162 (storico; corrente 1037/181).
 - **BusyBox 1.37.0 reale** (tarball ufficiale pinnato
   SHA-256, GPL-2.0 in THIRD-PARTY.md, statico musl 247600 B,
   ash + applet, 26 nomi `--list`): dispatch argv[0] e script
@@ -117,7 +117,8 @@ host 969, boot 162 (storico; corrente 1033/171).
   BusyBox; integrazione M14 successiva: host 996, boot 166;
   integrazione track C glibc: boot 168; integrazione
   Wayland finale: host 1026, boot 170; M16 processi main:
-  boot 171; audit G integrato: host 1033, boot 171.
+  boot 171; audit G integrato: host 1033, boot 171; M17
+  networking/TLS integrato: host 1037, boot 181.
 
 ## Fatto in track D IPC/epoll/socket (base M13 `fee81f5`)
 
@@ -135,9 +136,15 @@ host 969, boot 162 (storico; corrente 1033/171).
   connect/accept/fork, opzioni (REUSEADDR/TYPE/ERROR/RCVTIMEO/
   TCP_NODELAY), nonblocking EAGAIN, UDP connected
   ECONNREFUSED, sendmsg/recvmsg iov. Provato da musl-inet
-  (exit 50). UDP esterno sopra stack M9 (exchange
-  request/response); TCP esterno EHOSTUNREACH dichiarato,
-  slirp/Internet per socket ABI NOT TESTED.
+  (exit 50). M17: TCP/UDP esterni persistenti sopra virtio-net
+  (connect blocking/nonblock, refused/RST/timeout veri, opzioni
+  complete, ICMP refused su UDP connected), DNS musl
+  getaddrinfo via UDP con resolv.conf da lease DHCP, TLS
+  client Mbed TLS 3.6.2 con verifica certificato+hostname
+  (wrong-host rifiutato). Provato da musl-net (exit 53) e
+  musl-tls (exit 54) contro il peer harness su socket netdev
+  (10.0.2.2/10.0.2.3); Internet reale/slirp egress NOT TESTED
+  (sandbox), listen esterno/IPv6 NOT TESTED/non implementati.
 
 ## Fatto in M14 (provato da musl-userspace exit 46 in /usr/bin)
 
@@ -147,8 +154,9 @@ host 969, boot 162 (storico; corrente 1033/171).
   mkimage, dall'installer e dal seed kernel a mount (upgrade
   immagini vecchie, mai sovrascrive file esistenti).
   /etc/passwd+group (root + tushi 1000, niente hash/login),
-  /etc/resolv.conf (commento: nessun DNS configurato, nessun
-  nameserver inventato), symlink /etc/mtab->/proc/mounts,
+  /etc/resolv.conf (seed nameserver 10.0.2.3 slirp/peer,
+  riscritto a ogni lease DHCP con il DNS del lease, M17),
+  symlink /etc/mtab->/proc/mounts,
   /usr/bin/sh->../../bin/sh, /usr/lib/libc.so->../../lib/libc.so.
 - **/dev virtuale** (overlay VFS, namespace read-only EROFS):
   null (EOF/discard), zero (zeri/discard), full (zeri in
@@ -210,9 +218,11 @@ host 969, boot 162 (storico; corrente 1033/171).
 - Baseline integrata glibc: host 996, boot 168/0/0 (166+2 check
   glibc); Wayland: host 1026, boot 170/0/0; M16 processi:
   boot 171/0/0; audit swarm2 G integrato: host 1033,
-  boot 171/0/0, 17 suite host; CI ubuntu-24.04 installa esplicitamente
-  libc6/sed/grep/libpcre2-8-0/libacl1/libselinux1 in tutti i
-  job che buildano l'immagine.
+  boot 171/0/0; M17 networking/TLS integrato: host 1037,
+  boot 181/0/0, 17 suite host; CI ubuntu-24.04 installa
+  esplicitamente libc6/sed/grep/libpcre2-8-0/libacl1/
+  libselinux1 + curl/openssl/bzip2 (fetch Mbed TLS + CA di
+  test M17) in tutti i job che buildano l'immagine.
 
 ## Fatto in M16 processi (provato da musl-jobctl exit 54)
 
@@ -253,9 +263,10 @@ host 969, boot 162 (storico; corrente 1033/171).
 glibc provata solo per app nominate track C (hello/fileio/
 pthread exit 51-53 via ld-linux reale + sed/grep di sistema
 non modificati exit 0; statfs/sigaltstack/sendfile ENOSYS
-con fallback, dettaglio LINUX_RUNTIME.md); TCP esterno
-EHOSTUNREACH / slirp socket NOT TESTED (loopback locale e UDP
-esterno via stack M9 implementati, track D); niente hardlink
+con fallback, dettaglio LINUX_RUNTIME.md); TCP/UDP/DNS/TLS
+esterni provati vs peer harness (M17, musl-net/musl-tls),
+Internet reale/slirp egress NOT TESTED, listen TCP esterno
+EOPNOTSUPP; niente hardlink
 (EPERM), /proc senza self/exe, self/fd, self/maps, self/environ
 (ENOENT onesto), snapshot proc a open, tty senza termios (isatty
 vero (musl sonda TIOCGWINSZ), TCGETS ENOTTY),

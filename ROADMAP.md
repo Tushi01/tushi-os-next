@@ -230,12 +230,16 @@ whole-mapping, oltre EOF zeri), job control senza
 termios/TOSTOP/controlling-tty/SIGHUP orfano, pool 32
 oggetti, dgram <=1024 B, ring 4 KiB.
 
-## M17 — Networking / TLS — PARZIALE
-Loopback AF_INET completo e UDP esterno request/response
-sopra lo stack M9. Gap: TCP esterno EHOSTUNREACH dichiarato,
-slirp/Internet per la socket ABI NOT TESTED, TLS assente,
-DNS via socket non configurato (/etc/resolv.conf senza
-nameserver inventati).
+## M17 — Networking / TLS — IMPLEMENTATO + TESTATO (peer harness)
+Loopback AF_INET completo + TCP/UDP esterni persistenti sopra
+virtio-net/stack M9 (connect blocking/nonblock, refused/RST/
+timeout, opzioni), DNS musl getaddrinfo via UDP
+(/etc/resolv.conf dal lease DHCP), TLS 1.3 client Mbed TLS
+3.6.2 con verifica catena+hostname. Prova: musl-net exit 53,
+musl-tls exit 54 vs peer harness socket-netdev (10.0.2.2/
+10.0.2.3, porta host effimera). Gap: Internet reale/slirp
+egress NOT TESTED, listen esterno EOPNOTSUPP, dgram esterno
+<=1472 B senza frammentazione, niente probe keepalive.
 
 ## M18 — musl CLI — PARZIALE + TESTATO (app nominate)
 CLI reali via BusyBox ash/applet, Lua e SQLite sopra.
@@ -267,7 +271,9 @@ finding HIGH/MEDIUM chiusi con regressioni (SECURITY.md);
 fuzz host ASan 920k input (ELF/PE/TushiFS/path/sockaddr/
 proc-dev/wayland-wire). Integrato su main con M16 processi:
 baseline host 1033 PASS, boot 171/0/0. Nessuna feature nuova
-in questo track (M16 processi e' di main).
+in questo track (M16 processi e' di main). M17 networking/TLS
+integrato sopra (main a3e7440): baseline host 1037, boot
+181/0/0.
 
 ## Oltre M20 (non fatto, dichiarato)
 Hardware reale con Tushi (boot su ASUS/Acer, HCL vera),

@@ -566,6 +566,45 @@ static void test_malformed_never_crashes(void)
     CHECK("malformed inputs never crash parsers", 1);
 }
 
+static void test_m17_unreach_ttl(void)
+{
+    /* IPv4 build_ex carries socket IP_TTL/IP_TOS. */
+    uint8_t pkt[64];
+    int total = netp_ipv4_build_ex(pkt, sizeof(pkt), IP(10,0,2,15),
+                                   IP(10,0,2,2), 17, 7,
+                                   (const uint8_t *)"hi", 2, 99, 0xB8);
+    CHECK("ipv4 build_ex ttl/tos",
+          total == 22 && pkt[8] == 99 && pkt[1] == 0xB8 &&
+          netp_checksum(pkt, 20) == 0);
+    /* ICMP port-unreachable quoting a UDP packet round-trips. */
+    uint8_t udp_pkt[64];
+    int ulen = netp_udp_build(udp_pkt + 20, sizeof(udp_pkt) - 20,
+                              IP(10,0,2,15), IP(10,0,2,2),
+                              49152, 59996,
+                              (const uint8_t *)"x", 1);
+    int ilen = netp_ipv4_build(udp_pkt, sizeof(udp_pkt),
+                               IP(10,0,2,15), IP(10,0,2,2), 17, 9,
+                               udp_pkt + 20, (uint32_t)ulen);
+    uint8_t icmp_pkt[64];
+    int clen = netp_icmp_unreach_build(icmp_pkt, sizeof(icmp_pkt),
+                                       NETP_ICMP_PORT_UNREACH,
+                                       udp_pkt, (uint32_t)ilen);
+    netp_icmp_unreach_t un;
+    CHECK("icmp unreach build/parse round-trip",
+          clen == 8 + 28 &&
+          netp_icmp_unreach_parse(icmp_pkt, (uint32_t)clen,
+                                  &un) == 0 &&
+          un.code == 3 && un.proto == 17 &&
+          un.src == IP(10,0,2,15) && un.dst == IP(10,0,2,2) &&
+          un.src_port == 49152 && un.dst_port == 59996);
+    icmp_pkt[10] ^= 0xFF; /* corrupt quoted header: csum fails */
+    CHECK("icmp unreach bad checksum rejected",
+          netp_icmp_unreach_parse(icmp_pkt, (uint32_t)clen,
+                                  &un) != 0);
+    CHECK("icmp unreach truncated rejected",
+          netp_icmp_unreach_parse(icmp_pkt, 20, &un) != 0);
+}
+
 int main(void)
 {
     test_checksum();
@@ -577,6 +616,7 @@ int main(void)
     test_dns();
     test_tcp();
     test_virtio_net_layout();
+    test_m17_unreach_ttl();
     test_malformed_never_crashes();
     printf("%d PASS / %d FAIL / 0 SKIP\n", passed, failed);
     return failed == 0 ? 0 : 1;

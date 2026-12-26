@@ -1,7 +1,8 @@
 /* musl-inet: AF_INET TCP/UDP loopback (127.0.0.1), options,
- * nonblocking, shutdown, negatives. External TCP is honestly
- * EHOSTUNREACH (no persistent session in the M9 stack) and
- * slirp/Internet egress is NOT TESTED. Exit 50. */
+ * nonblocking, shutdown, negatives. External TCP/UDP/DNS/TLS
+ * are proven by musl-net/musl-tls against the harness peer
+ * (M17); here a closed external port must refuse honestly
+ * (ECONNREFUSED with a NIC, ENETUNREACH without). Exit 50. */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
@@ -76,14 +77,19 @@ int main(void)
               errno == ECONNREFUSED,
           9);
     close(refused);
-    /* external TCP: honest EHOSTUNREACH, never fake success */
+    /* external TCP to a closed gateway port: real refusal
+     * (ECONNREFUSED with NIC+peer, ENETUNREACH/ETIMEDOUT with
+     * no NIC/egress), never fake success. Bounded by SNDTIMEO. */
     int ext = socket(AF_INET, SOCK_STREAM, 0);
+    struct timeval ctv = {2, 0};
+    setsockopt(ext, SOL_SOCKET, SO_SNDTIMEO, &ctv, sizeof(ctv));
     memset(&a, 0, sizeof(a));
     a.sin_family = AF_INET;
-    a.sin_port = htons(18080);
+    a.sin_port = htons(59997);
     a.sin_addr.s_addr = htonl(0x0a000202u); /* slirp gateway */
     CHECK(connect(ext, (struct sockaddr *)&a, sizeof(a)) == -1 &&
-              errno == EHOSTUNREACH,
+              (errno == ECONNREFUSED || errno == ENETUNREACH ||
+               errno == ETIMEDOUT || errno == EHOSTUNREACH),
           10);
     close(ext);
 

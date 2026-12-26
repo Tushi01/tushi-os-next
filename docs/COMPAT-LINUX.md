@@ -1,6 +1,6 @@
 # Compatibilita' Linux — copertura (M13-M20, audit swarm2 G)
 
-> Stati aggiornati audit swarm2 G (2026-12-26, host 1033/boot 171, M16 processi inclusa);
+> Stati aggiornati M17 networking/TLS integrato su main a3e7440 (2026-12-26, host 1037/boot 181, M16+audit G inclusi);
 > tabella M13-M20 in docs/DEVELOPMENT_STATUS.md.
 > Tabella syscall completa: docs/LINUX_SYSCALL_STATUS.md;
 > stato generale: docs/LINUX_COMPATIBILITY_STATUS.md.

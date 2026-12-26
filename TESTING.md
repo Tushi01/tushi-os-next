@@ -11,12 +11,11 @@ un test non eseguito si dichiara NOT TESTED.
    pkg rifiutato, GPT, ACPI, net parser, gfx/scancode,
    AHCI/UHCI/AC97/NVMe decode, **security** (cred/capability,
    SHA-512 FIPS, Ed25519 RFC 8032 + negativi, pacchetto v2).
-   Baseline: **1033 PASS / 0 FAIL** totali (1026 union
-   M14+glibc+Wayland, +1 title-sanitised wayland
-   `WAYLAND-HOST PASS=31`, +6 fuzz audit G `FUZZ-HOST PASS=16`;
-   fuzz: 920k input mutati deterministici su ELF64/PE32+/
-   TushiFS/path_resolve/sockaddr/proc-dev/wayland-wire,
-   `tools/fuzz.sh [scale]` per run piu' lunghi; SECURITY.md).
+   Baseline: **1037 PASS / 0 FAIL** totali (1033 main
+   M16+audit G, +4 net host M17; fuzz: 920k input mutati
+   deterministici su ELF64/PE32+/TushiFS/path_resolve/
+   sockaddr/proc-dev/wayland-wire, `tools/fuzz.sh [scale]`
+   per run piu' lunghi; SECURITY.md).
 2. **Boot test QEMU** (`make test-boot`, `tests/boot_test.py` +
    `tests/boot_m9m10.py`): boot ESP/GPT con OVMF, marker seriali
    esatti M1-M11, screendump PPM pixel-check (+PNG se PIL presente,
@@ -35,8 +34,12 @@ un test non eseguito si dichiara NOT TESTED.
    `-smp 4` SMP-OK cpus=4 (contatori/IPI/job), fallback `\NOAPIC`
    PIC+PIT, GOP 1024x768 e 1920x1080 via `\video.cfg`
    (screendump dimensioni+pixel, click dock scalato).
-   Baseline: **BOOT-TESTS PASS=171 FAIL=0 SKIP=0** (170 +1 check
-   M16 processi musl-jobctl exit 54)
+   Baseline: **BOOT-TESTS PASS=181 FAIL=0 SKIP=0** (171 main
+   M16+audit G, +10 check M17 peer socket-netdev porta host
+   effimera: DNS getaddrinfo/TCP/UDP musl-net exit 53, TLS 1.3
+   Mbed TLS musl-tls exit 54 + wrong-host rifiutato,
+   resolv.conf da lease DHCP; Internet reale/slirp egress
+   NOT TESTED)
    (165 su main con fuzz hardening + Lua/SQLite + BusyBox +
    IPC epoll/unix/inet, +1 check M14 musl-userspace exit 46,
    +2 check track C glibc: app ld-linux exit 51-53 con uname
@@ -57,7 +60,8 @@ un test non eseguito si dichiara NOT TESTED.
    contesa, non regressione track C. Baseline 168/0/0 era
    il gate atteso a macchina scarica/CI; con Wayland il gate
    finale era 170/0/0 (168+2 check Wayland); con M16
-   processi su main il gate corrente e' 171/0/0 (170+1).
+   processi su main il gate era 171/0/0 (170+1); con M17
+   networking/TLS il gate corrente e' 181/0/0 (171+10).
    Senza QEMU/OVMF la suite esce 1: uno skip non e' un pass.
    Performance compositor misurata in QEMU/TCG (frame full-screen,
    `GFX-OK frame_ticks_x10`, decimi di tick da 10 ms): 1280x800
@@ -308,12 +312,13 @@ trigger push/pull_request/workflow_dispatch, log come artifact
 (`upload-artifact`, `if: always()`, retention 14 giorni):
 
 1. **host** (timeout 20m): apt clang/lld/gcc/make/python3/mtools/
-   musl-tools + libc6/sed/grep/libpcre2-8-0/libacl1/libselinux1
+   musl-tools + curl/openssl/bzip2 (M17 Mbed TLS) +
+   libc6/sed/grep/libpcre2-8-0/libacl1/libselinux1
    (file host track C glibc copiati a build time, `make
    glibc-verify` prerequisito immagine: assenza/divergenza =
    failure rumoroso, mai skip),
    `make` completa, `make test-host` con assert conteggi: 17 suite,
-   PASS totale >= 1033, FAIL = 0.
+   PASS totale >= 1037, FAIL = 0.
 2. **boot** (timeout job 60m, step 50m): apt come sopra +
    qemu-system-x86/ovmf/python3-pil/sbsigntool + pacchetti glibc
    host come sopra (PIL apposta: niente
@@ -323,7 +328,8 @@ trigger push/pull_request/workflow_dispatch, log come artifact
    failure), `make test-boot` — QEMU UEFI M1-M10 inclusi compat
    Linux/Windows, installer e update A/B/rollback/recovery, che
    stanno dentro la suite boot — con assert
-   `BOOT-TESTS PASS>=171 FAIL=0 SKIP=0`. Artifact: log, seriali,
+   `BOOT-TESTS PASS>=181 FAIL=0 SKIP=0` (peer M17 su porta
+   host effimera). Artifact: log, seriali,
    screendump PPM, WAV.
 3. **release** (timeout 20m): apt come host (inclusi pacchetti
    glibc track C), `make release`, `sha256sum -c

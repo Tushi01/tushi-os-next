@@ -577,11 +577,13 @@ static void seed_fhs(void)
     seed_file("/etc/group",
               "root:x:0:\n"
               "tushi:x:1000:\n");
-    /* No DNS server is configured by default (the network
-     * stack has no resolver config source yet): a comment,
-     * not an invented nameserver. */
+    /* Default nameserver is the QEMU slirp/peer address; every
+     * DHCP lease rewrites this file with the lease's DNS
+     * server (net_lease_hook in kernel/ipc_sock.c, M17). */
     seed_file("/etc/resolv.conf",
-              "# Tushi OS NEXT: no DNS server configured\n");
+              "# Tushi OS NEXT: QEMU slirp/peer default; the DHCP "
+              "lease rewrites this file (M17)\n"
+              "nameserver 10.0.2.3\n");
     seed_link("/etc/mtab", "/proc/mounts", NULL);
     seed_link("/usr/bin/sh", "../../bin/sh", "/bin/sh");
     seed_link("/usr/lib/libc.so", "../../lib/libc.so",
