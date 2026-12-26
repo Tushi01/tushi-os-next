@@ -633,12 +633,15 @@ GLIBC_MAWK  ?= /usr/bin/mawk
 GLIBC_ATTR  ?= /lib/x86_64-linux-gnu/libattr.so.1
 GLIBC_LIBM  ?= /lib/x86_64-linux-gnu/libm.so.6
 GLIBC_NSS_FILES ?= /lib/x86_64-linux-gnu/libnss_files.so.2
+# pthread_cancel unwinds through libgcc_s (dlopened by glibc).
+GLIBC_LIBGCC_S ?= /lib/x86_64-linux-gnu/libgcc_s.so.1
 # Real Ubuntu C.UTF-8 locale category files (glibc setlocale
 # reads /usr/lib/locale/C.utf8/LC_*; no locale archive).
 GLIBC_LOCALE_DIR ?= /usr/lib/locale/C.utf8
 GLIBC_LOCALE_FILES := LC_ADDRESS LC_COLLATE LC_CTYPE \
     LC_IDENTIFICATION LC_MEASUREMENT LC_MONETARY LC_NAME \
-    LC_NUMERIC LC_PAPER LC_TELEPHONE LC_TIME
+    LC_NUMERIC LC_PAPER LC_TELEPHONE LC_TIME \
+    LC_MESSAGES/SYS_LC_MESSAGES
 GLIBC_SRC   := tests/linux-compat/glibc
 GLIBC_CFLAGS := -O2 -Wall -Wextra -Werror
 GLIBC_APPS  := glibc-hello glibc-fileio glibc-pthread \
@@ -650,6 +653,7 @@ GLIBC_HOST_DEPS := $(shell command -v $(GLIBC_CC) 2>/dev/null) \
                $(GLIBC_CP) $(GLIBC_MKDIR) $(GLIBC_RM) \
                $(GLIBC_HEAD) $(GLIBC_WC) $(GLIBC_MAWK) \
                $(GLIBC_ATTR) $(GLIBC_LIBM) $(GLIBC_NSS_FILES) \
+               $(GLIBC_LIBGCC_S) \
                $(addprefix $(GLIBC_LOCALE_DIR)/, \
                            $(GLIBC_LOCALE_FILES)))
 
@@ -738,6 +742,7 @@ $(eval $(call GLIBC_COPY_RULE,mawk-sys,$(GLIBC_MAWK)))
 $(eval $(call GLIBC_COPY_RULE,glibc/libattr.so.1,$(GLIBC_ATTR)))
 $(eval $(call GLIBC_COPY_RULE,glibc/libm.so.6,$(GLIBC_LIBM)))
 $(eval $(call GLIBC_COPY_RULE,glibc/libnss_files.so.2,$(GLIBC_NSS_FILES)))
+$(eval $(call GLIBC_COPY_RULE,glibc/libgcc_s.so.1,$(GLIBC_LIBGCC_S)))
 $(foreach f,$(GLIBC_LOCALE_FILES),$(eval $(call GLIBC_COPY_RULE,glibc/locale/C.utf8/$(f),$(GLIBC_LOCALE_DIR)/$(f))))
 GLIBC_SYS_BINS := sed-sys grep-sys ls-sys cat-sys cp-sys \
     mkdir-sys rm-sys head-sys wc-sys mawk-sys
@@ -751,6 +756,7 @@ GLIBC_IMAGE_FILES := $(addprefix $(BUILD)/compat/,$(GLIBC_APPS)) \
     $(BUILD)/compat/glibc/libattr.so.1 \
     $(BUILD)/compat/glibc/libm.so.6 \
     $(BUILD)/compat/glibc/libnss_files.so.2 \
+    $(BUILD)/compat/glibc/libgcc_s.so.1 \
     $(BUILD)/compat/glibc/libglibctest.so \
     $(addprefix $(BUILD)/compat/glibc/locale/C.utf8/, \
                 $(GLIBC_LOCALE_FILES))
@@ -769,7 +775,8 @@ glibc-verify: $(GLIBC_IMAGE_FILES) \
 	    --sys-wc "$(GLIBC_WC)" --sys-mawk "$(GLIBC_MAWK)" \
 	    --sys-attr "$(GLIBC_ATTR)" --sys-libm "$(GLIBC_LIBM)" \
 	    --sys-nss-files "$(GLIBC_NSS_FILES)" \
-	    --sys-locale-dir "$(GLIBC_LOCALE_DIR)"
+	    --sys-locale-dir "$(GLIBC_LOCALE_DIR)" \
+	    --sys-libgcc-s "$(GLIBC_LIBGCC_S)"
 
 $(BUILD)/compat/user32.obj: compat/windows/user32.c \
     compat/windows/user32.h compat/windows/win32.h | $(BUILD)
@@ -985,6 +992,7 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(BUILD)/compat/glibc/libattr.so.1:/lib/x86_64-linux-gnu/libattr.so.1 \
     $(BUILD)/compat/glibc/libm.so.6:/lib/x86_64-linux-gnu/libm.so.6 \
     $(BUILD)/compat/glibc/libnss_files.so.2:/lib/x86_64-linux-gnu/libnss_files.so.2 \
+    $(BUILD)/compat/glibc/libgcc_s.so.1:/lib/x86_64-linux-gnu/libgcc_s.so.1 \
     $(BUILD)/compat/glibc/libglibctest.so:/lib/x86_64-linux-gnu/libglibctest.so \
     $(BUILD)/compat/glibc/locale/C.utf8/LC_ADDRESS:/usr/lib/locale/C.utf8/LC_ADDRESS \
     $(BUILD)/compat/glibc/locale/C.utf8/LC_COLLATE:/usr/lib/locale/C.utf8/LC_COLLATE \
@@ -997,6 +1005,7 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(BUILD)/compat/glibc/locale/C.utf8/LC_PAPER:/usr/lib/locale/C.utf8/LC_PAPER \
     $(BUILD)/compat/glibc/locale/C.utf8/LC_TELEPHONE:/usr/lib/locale/C.utf8/LC_TELEPHONE \
     $(BUILD)/compat/glibc/locale/C.utf8/LC_TIME:/usr/lib/locale/C.utf8/LC_TIME \
+    $(BUILD)/compat/glibc/locale/C.utf8/LC_MESSAGES/SYS_LC_MESSAGES:/usr/lib/locale/C.utf8/LC_MESSAGES/SYS_LC_MESSAGES \
     $(BUILD)/apps/desktop:/bin/desktop \
     $(BUILD)/apps/welcome:/bin/welcome \
     $(BUILD)/apps/demo:/bin/demo \

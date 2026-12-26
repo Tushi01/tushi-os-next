@@ -97,6 +97,7 @@ def main():
     ap.add_argument("--sys-libm", required=True)
     ap.add_argument("--sys-nss-files", required=True)
     ap.add_argument("--sys-locale-dir", required=True)
+    ap.add_argument("--sys-libgcc-s", required=True)
     args = ap.parse_args()
     b = args.build_dir
 
@@ -148,12 +149,14 @@ def main():
         ("glibc/libattr.so.1", args.sys_attr),
         ("glibc/libm.so.6", args.sys_libm),
         ("glibc/libnss_files.so.2", args.sys_nss_files),
+        ("glibc/libgcc_s.so.1", args.sys_libgcc_s),
     ]
     # Real Ubuntu C.UTF-8 locale category files.
     for name in ("LC_ADDRESS", "LC_COLLATE", "LC_CTYPE",
                  "LC_IDENTIFICATION", "LC_MEASUREMENT",
                  "LC_MONETARY", "LC_NAME", "LC_NUMERIC",
-                 "LC_PAPER", "LC_TELEPHONE", "LC_TIME"):
+                 "LC_PAPER", "LC_TELEPHONE", "LC_TIME",
+                 "LC_MESSAGES/SYS_LC_MESSAGES"):
         copies.append((f"glibc/locale/C.utf8/{name}",
                        os.path.join(args.sys_locale_dir, name)))
     for rel, host in copies:

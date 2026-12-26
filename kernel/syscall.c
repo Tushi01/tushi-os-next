@@ -3651,9 +3651,52 @@ static int64_t linux_dispatch(syscall_frame_t *f)
                 uint64_t ts[2];
                 if (copy_from_user(ts, a4, 16) != 0)
                     return -L_EFAULT;
-                timeout = ts[0] > (1ULL << 40) / 100
-                              ? (1ULL << 40)
-                              : ts[0] * 100 + ts[1] / 10000000ULL;
+                if (ts[1] >= 1000000000ULL)
+                    return -L_EINVAL;
+                if (op == 9) {
+                    /* WAIT_BITSET timeout is an ABSOLUTE
+                     * deadline (glibc cond_timedwait /
+                     * sem_timedwait): CLOCK_REALTIME when
+                     * FUTEX_CLOCK_REALTIME (0x100) is set,
+                     * else CLOCK_MONOTONIC. Treating it as
+                     * relative (the old code) made realtime
+                     * deadlines sleep ~forever: found by
+                     * glibc-pthread2 cond_timedwait. The
+                     * bitset mask itself is not modelled
+                     * (wakes wake any waiter, declared). */
+                    uint64_t now[2];
+                    if (a2 & 0x100) {
+                        linux_realtime_ts(now);
+                    } else {
+                        uint64_t ticks = pit_ticks();
+                        now[0] = ticks / 100;
+                        now[1] = (ticks % 100) * 10000000ULL;
+                    }
+                    if (ts[0] < now[0] ||
+                        (ts[0] == now[0] && ts[1] <= now[1]))
+                        timeout = 0;
+                    else {
+                        uint64_t dsec = ts[0] - now[0];
+                        int64_t dnsec = (int64_t)ts[1] -
+                                        (int64_t)now[1];
+                        if (dnsec < 0) {
+                            dsec--;
+                            dnsec += 1000000000LL;
+                        }
+                        timeout = dsec > (1ULL << 40) / 100
+                                      ? (1ULL << 40)
+                                      : dsec * 100 +
+                                            (uint64_t)dnsec /
+                                                10000000ULL +
+                                            1;
+                    }
+                } else {
+                    /* WAIT timeout is relative. */
+                    timeout = ts[0] > (1ULL << 40) / 100
+                                  ? (1ULL << 40)
+                                  : ts[0] * 100 +
+                                        ts[1] / 10000000ULL;
+                }
             }
             int64_t rc = futex_wait(a1, (uint32_t)a3, timeout,
                                     shared);
@@ -4415,6 +4458,25 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         }
         fd_unpin(v);
         return linux_statfs_fill(a2);
+    }
+    case 201: { /* time (mawk-sys probe): RTC realtime seconds,
+                   stored through the pointer when non-NULL. */
+        uint64_t now[2];
+        linux_realtime_ts(now);
+        if (a1 && copy_to_user(a1, now, 8) != 0)
+            return -L_EFAULT;
+        return (int64_t)now[0];
+    }
+    case 221: { /* fadvise64 (cat-sys/cp-sys probe): advisory
+                   only, there is no page-cache model to hint
+                   (declared); fd and advice are validated
+                   like Linux (advice 0..5). */
+        int fd = linux_fd_arg(t, a1);
+        if (fd < 0)
+            return -L_EBADF;
+        if (a4 > 5)
+            return -L_EINVAL;
+        return 0;
     }
     case 98: { /* getrusage: cpu time real, rest zero declared.
                    who: 0 SELF, 1 THREAD (= self here, cpu_ticks
