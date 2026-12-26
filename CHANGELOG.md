@@ -177,6 +177,30 @@
 - Kernel: syscall 40/131/137/138, delivery SA_ONSTACK,
   fd_write_kernel, tushifs_inode_counts. Baseline: host
   1029 (1026+3), boot 172 (170+2 check glibc2).
+## SWARM3 track B: git reale musl (2026-12-26)
+- git 2.47.1 (GPL-2.0-only) + zlib 1.3.1 (licenza zlib) non
+  modificati, statici musl, sorgenti ufficiali pinnate +
+  SHA-256 (`tests/linux-compat/git/`, niente blob nel repo,
+  licenze in docs/THIRD-PARTY.md). Config minima dichiarata:
+  singolo binario builtin-only, NO_CURL/NO_EXPAT/
+  NO_OPENSSL/NO_GETTEXT/NO_ICONV/NO_PERL/NO_PYTHON/
+  NO_TCLTK, NO_REGEX=NeedsStartEnd (regex bundled).
+- Prova M6 `/etc/git-test.sh` exit 55, `COMPAT-GIT-OK`:
+  init/config user/add/commit/log/status pulito/diff/
+  branch/checkout/merge fast-forward/fsck su repository
+  vero TushiFS, clone https rifiutato (NO_CURL).
+- Kernel: nessun fix syscall, zero ENOSYS da git; warmup
+  scratch exec pre-crea entrambi i PT per finestra
+  (EXEC_IMAGE_MAX 4 MiB): git prima main image >2 MiB,
+  il 2o PT allocato alla prima exec sembrava leak 1 frame
+  all'accounting esatto M6.
+- Limiti: trasporto http/https/ssh, clone/fetch/push
+  remoti, template/dashed/hook, pack/gc, worktree/
+  submodule, repo SHA-256 NOT TESTED. Matrice:
+  docs/LINUX_APPLICATION_MATRIX.md.
+- Baseline: integrazione su f905c62 host 1103 PASS,
+  boot 195/0/0 (194+1 check git; su base originaria
+  30692cc era host 1037, boot 183/0/0 = 182+1).
 
 ## SWARM2 track D: tool upstream reali musl (integrato su main M17, 2026-12-26)
 - GNU make 4.4.1 + GNU tar 1.35 + GNU gzip 1.13 + curl 8.11.1

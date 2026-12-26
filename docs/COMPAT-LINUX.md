@@ -1,6 +1,6 @@
 # Compatibilita' Linux — copertura (M13-M20, audit swarm2 G)
 
-> Stati aggiornati SWARM3 track F curl HTTPS integrato (rebase union) su 350b7e3 hardening su main 6859b6f (=1a91b65 SWARM3 track A timestamp +3 fix CI PR19) su 442e894 WAYLAND2 su main 24cfd08 (CPython/glibc2/tools/M17, 2026-12-26, host 1103/boot 194, M16+audit G+M17+tools+glibc2+CPython+wayland2+timestamps+hardening+curl-https inclusi; HTTPS solo vs peer locale, Internet reale NOT TESTED);
+> Stati aggiornati SWARM3 track B git integrato (rebase union) su f905c62 track F curl HTTPS su 350b7e3 hardening su main 6859b6f (=1a91b65 SWARM3 track A timestamp +3 fix CI PR19) su 442e894 WAYLAND2 su main 24cfd08 (CPython/glibc2/tools/M17, 2026-12-26, host 1103/boot 195, M16+audit G+M17+tools+glibc2+CPython+wayland2+timestamps+hardening+curl-https+git inclusi; HTTPS solo vs peer locale, Internet reale e trasporto git remoto NOT TESTED);
 > tabella M13-M20 in docs/DEVELOPMENT_STATUS.md.
 > Tabella syscall completa: docs/LINUX_SYSCALL_STATUS.md;
 > stato generale: docs/LINUX_COMPATIBILITY_STATUS.md.

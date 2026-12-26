@@ -201,9 +201,67 @@ di compressione via `/bin/sh -c` hardcoded (src/system.c) e
 -I produce un archivio non compresso (verificato: figlio
 execve sh nativa exit 0, `gzip -t` rifiuta). La prova usa
 pipe esplicite tar|gzip; -I resta NOT TESTED finche' /bin/sh
-non sara' POSIX (BusyBox ash). git: NOT TESTED,
-non tentato in questo track (priorita' make+tar/gzip+curl
-chiusi bene).
+non sara' POSIX (BusyBox ash).
+
+## git reale (SWARM3 track B, statico musl)
+
+git **2.47.1** ufficiale
+(`https://mirrors.edge.kernel.org/pub/software/scm/git/git-2.47.1.tar.xz`,
+SHA-256 `f3d8f9bb…ed310` cross-checkato contro
+`sha256sums.asc` ufficiale kernel.org, GPL-2.0-only:
+`docs/THIRD-PARTY.md`) + zlib **1.3.1** ufficiale
+(github.com/madler/zlib release, SHA-256 `9a93b2b7…df23`,
+licenza zlib), build statico musl-gcc da
+`tests/linux-compat/git/build-git.sh` in `build/git-cache/`
+(niente sorgenti/binari committati; `GIT_TARBALL_DIR=` per
+cache offline, checksum sempre imposto). Configurazione
+minima dichiarata: singolo binario `/bin/git` (3956824 B,
+sottocomandi core builtin dispatchati internamente),
+`NO_CURL` (niente trasporto http/https), `NO_EXPAT`,
+`NO_OPENSSL`, `NO_GETTEXT`, `NO_ICONV`, `NO_PERL`,
+`NO_PYTHON`, `NO_TCLTK` (niente gitk/git-gui/send-email/
+svn/p4), `NO_REGEX=NeedsStartEnd` (musl senza
+`REG_STARTEND`: regex bundled di git), zlib unica
+dipendenza linkata statica. Template e comandi dashed
+esterni non installati (`git init --template=` nella
+prova). Prova: self-test M6, uid/gid 1000,
+`busybox sh /etc/git-test.sh` su repository vero in
+`/home/gittest` su TushiFS, output ed exit assertiti
+in-script, exit **55**, marker `COMPAT-GIT-OK`, cleanup
+completo.
+
+| Operazione | Prova | Esito |
+|---|---|---|
+| `--version` | `git version 2.47.1` esatta | PASS |
+| `init -b main --template=` | HEAD `ref: refs/heads/main` | PASS |
+| `config user.name/user.email` | set locale + read-back esatto | PASS |
+| `add` + `status --porcelain` | `A  hello.txt`, `A  sub/deep.txt` | PASS |
+| `commit -m` | root-commit su main, oggetti zlib su TushiFS | PASS |
+| `log --format=%s/%an/%ae`, `cat-file -t`, `rev-parse` | subject/autore esatti, tipo commit, hash 40 hex | PASS |
+| `status` pulito | porcelain vuota + `working tree clean` | PASS |
+| `diff` + `checkout --` | `+third line` nel diff, restore esatto | PASS |
+| `branch`/`checkout` + 2o commit | lista branch, HEAD switch, file assente su main | PASS |
+| `merge feature` | fast-forward, 2 commit in log, status pulito | PASS |
+| `fsck --strict` | object store integro | PASS |
+| `clone https://…` | rifiutato (NO_CURL, helper assente), mai fake | PASS (negativo) |
+
+Nessun ENOSYS da git nel log seriale: nessun fix syscall
+guidato da questo track. Fix kernel guidato: git e' la
+prima main image oltre 2 MiB, la sua prima exec allocava
+il secondo page-table kernel della finestra scratch exec
+(mai liberato, per design) e l'accounting frame esatto M6
+lo riportava come leak di 1 frame; `process_exec_warmup`
+ora pre-crea entrambi i PT di ogni finestra scratch
+(EXEC_IMAGE_MAX 4 MiB), accounting stretto invariato.
+Limiti dichiarati: trasporto http/https/ssh, clone/fetch/
+push remoti, credential helper, gitk/git-gui/send-email/
+svn/p4/instaweb, template di init, comandi dashed esterni
+e hook di esempio NOT TESTED (non buildati/installati per
+configurazione dichiarata sopra); clone locale da path,
+packfile/gc/repack, worktree/submodule e repo SHA-256
+NOT TESTED in questo track. Hardlink TushiFS assenti
+(`linkat` EPERM): git usa il fallback rename dichiarato in
+`finalize_object_file`, provato dai commit sopra.
 
 ## CPython reale (SWARM2 track C, statico musl)
 

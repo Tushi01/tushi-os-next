@@ -149,6 +149,48 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
   tarballs + build script above) and retain the curl
   copyright/permission notice.
 
+## git + zlib (userspace test binary, build-time fetch)
+
+- What (SWARM3 track B): unmodified upstream git 2.47.1,
+  built static with musl-gcc as a single binary (builtin
+  subcommands only) and installed in the disk image as
+  `/bin/git` for the Linux-compatibility git proof
+  (`/etc/git-test.sh`, M6 self-test, exit 55). Declared
+  minimal configuration: `NO_CURL` (no http/https
+  transport), `NO_EXPAT`, `NO_OPENSSL`, `NO_GETTEXT`,
+  `NO_ICONV`, `NO_PERL`, `NO_PYTHON`, `NO_TCLTK`,
+  `NO_REGEX=NeedsStartEnd` (bundled regex; musl lacks
+  `REG_STARTEND`); zlib 1.3.1 is the only linked
+  dependency, built static from its pinned tarball.
+  Templates and external dashed commands are not installed.
+- Provenance: official tarballs
+  `https://mirrors.edge.kernel.org/pub/software/scm/git/git-2.47.1.tar.xz`
+  (SHA-256
+  `f3d8f9bb23ae392374e91cd9d395970dabc5b9c5ee72f39884613cd84a6ed310`,
+  cross-checked against the official
+  `https://www.kernel.org/pub/software/scm/git/sha256sums.asc`)
+  and
+  `https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz`
+  (SHA-256
+  `9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23`),
+  pinned and verified on every build by
+  `tests/linux-compat/git/build-git.sh`.
+  `GIT_TARBALL_DIR=/path` supplies pre-fetched tarballs for
+  offline/CI caches; the checksums are still enforced.
+- Not committed: no git/zlib source or binary is in this
+  repository; fetch, extraction and build happen in
+  `build/git-cache/` at build time. Corresponding source is
+  the pinned upstream tarballs above, rebuildable with the
+  committed build script.
+- Licenses: git is GPL-2.0-only; zlib is under the zlib
+  licence (copyright Jean-loup Gailly and Mark Adler; full
+  text in the tarball `README`). `make release` ships this
+  file next to the images; anyone redistributing a built
+  disk image containing `/bin/git` must comply with
+  GPL-2.0 for that binary (source offer = the pinned
+  tarballs + build script above) and retain the zlib
+  copyright/permission notice.
+
 ## glibc and system binaries (runtime, build-time only)
 
 - What (SWARM track C + SWARM2 track E glibc2):

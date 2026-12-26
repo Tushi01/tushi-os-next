@@ -51,6 +51,16 @@ curl statici musl, COMPAT-TOOLS-OK). Baseline: **host
 e bundle-default-vs-test-CA rifiutati exit 60, script exit
 55). Internet reale/slirp egress NOT TESTED: HTTPS provato
 solo vs peer harness locale.
+SWARM3 track B git reale integrato (rebase union su
+`f905c62` curl-https/hardening/timestamp/WAYLAND2/
+CPython/glibc2/tools/M17): git 2.47.1 + zlib 1.3.1
+statici musl, NO_CURL/NO_EXPAT/NO_OPENSSL dichiarati,
+COMPAT-GIT-OK. Tabella M13-M20 sotto.
+Baseline: **host 1103 PASS / 0 FAIL** (18 suite, track B
++0 host), **boot 195/0/0** (194 base +1 check git; su
+base originaria `30692cc` era host 1037, boot 183/0/0). Internet reale/slirp egress
+NOT TESTED; trasporto git http/https/ssh NOT TESTED
+(NO_CURL dichiarato, clone https rifiutato in prova).
 Dettaglio finding: SECURITY.md. Dettaglio syscall/runtime/app:
 LINUX_SYSCALL_STATUS.md, LINUX_RUNTIME.md,
 LINUX_APPLICATION_MATRIX.md, LINUX_COMPATIBILITY_STATUS.md.
@@ -67,6 +77,13 @@ LINUX_APPLICATION_MATRIX.md, LINUX_COMPATIBILITY_STATUS.md.
 | M18 musl CLI | PARZIALE+TESTATO (app nominate) | BusyBox ash/applet, Lua, SQLite CLI --version | nessuna suite coreutils nominata oltre BusyBox, shell POSIX di sistema assente (ash solo via BusyBox di prova), locale/keymap assenti |
 | M19 glibc | PARZIALE+TESTATO (app nominate) | glibc-hello/fileio/pthread exit 51-53 via ld-linux reale, sed/grep di sistema non modificati exit 0; glibc2: dlopen/NSS exit 54, statfs/fstatfs/sendfile/sigaltstack veri exit 55, pthread2 exit 56, coreutils/mawk sistema exit 0, locale C.UTF-8 reale | niente ld.so.cache/localtime, altre locale/backend NSS NOT TESTED, sort/gawk esclusi dichiarati, nessuna claim generica |
 | M20 Wayland | PARZIALE+TESTATO (subset) | host 52 check, musl-wayland grezzo exit 39 + musl-wayland-real libwayland 1.22.0/xdg-shell/libffi musl statico exit 41: 7 globals, wl_output v4, seat v7 keymap xkb, subsurface, clipboard self round-trip, maximize/resize+restore, input evdev, screendump checker+subsurface | toolkit GTK/Qt/Firefox e client terzi NOT TESTED, xkbcommon guest NOT TESTED, niente dmabuf/popup/drag&drop/touch/axis, una finestra+una subsurface/client, clipboard cross-client solo host-side |
+| M14 userspace | IMPLEMENTATO+TESTATO (QEMU) | musl-userspace exit 46: FHS, /dev, /proc, symlink, sticky | /proc self/exe+fd+maps+environ ENOENT, snapshot a open, tty senza termios, hardlink EPERM, timestamp ENOSYS |
+| M15 ecosystem/BusyBox | PARZIALE+TESTATO (app nominate) | BusyBox 1.37.0 statico musl exit 48 (ash+applet elencati in matrice), Lua 5.4.8 exit 51, SQLite 3.50.4 exit 52 + persistenza | coreutils complete NO, Python NOT TESTED, BusyBox non installato dall'installer, applet rete/init/vi/tar/touch NOT TESTED, SQLite WAL NO |
+| M16 ABI/IPC + processi | IMPLEMENTATO+TESTATO (subset) | musl-epoll 48, musl-unix 49 (stage G audit: identity/perms), musl-inet 50; epoll/eventfd/timerfd/signalfd/select/pselect veri; musl-jobctl 54 (146 check): pgid/sid+setpgid/setsid regole Linux, stop/cont vero WUNTRACED/WCONTINUED, kill/wait per gruppo, waitid P_PGID, tty fg TIOCGPGRP/TIOCSPGRP+SIGTTIN/SIGTTOU, MAP_SHARED file page-cache+msync/writeback, shm_open POSIX, futex/mutex process-shared | SCM_RIGHTS solo memfd verso Wayland (generico EINVAL), pool 32 oggetti, dgram <=1024 B, ring 4 KiB, epoll 32 entry; job control senza termios/TOSTOP/controlling-tty per sessione/SIGHUP gruppo orfano, WNOWAIT EINVAL; MAP_SHARED anon/FIXED ENOSYS, solo file regolari max 4MiB/8 mapping, munmap shared whole-mapping, oltre EOF zeri non SIGBUS, read/write incoerenti fino a writeback, shm /tmp/.shm-* persiste a reboot e /dev/shm non listabile |
+| M17 networking/TLS | IMPLEMENTATO+TESTATO (QEMU, peer harness) | musl-net exit 53: TCP/UDP esterni persistenti vs peer 10.0.2.2/10.0.2.3, DNS getaddrinfo UDP, refused/RST/timeout/opzioni; musl-tls exit 54: TLS 1.3 Mbed TLS 3.6.2, verifica catena+hostname, wrong-host rifiutato | Internet reale/slirp egress NOT TESTED, listen esterno EOPNOTSUPP, dgram esterno <=1472B senza frammentazione, ring 4 KiB, niente probe keepalive |
+| M18 musl CLI | PARZIALE+TESTATO (app nominate) | BusyBox ash/applet, Lua, SQLite CLI --version, GNU make/tar/gzip + curl HTTP-only exit 54, git 2.47.1+zlib exit 55 (init/config/add/commit/log/status/diff/branch/checkout/merge/fsck) | nessuna suite coreutils nominata oltre BusyBox, shell POSIX di sistema assente (ash solo via BusyBox di prova), locale/keymap assenti, git senza trasporto http/https/ssh (NO_CURL) |
+| M19 glibc | PARZIALE+TESTATO (app nominate) | glibc-hello/fileio/pthread exit 51-53 via ld-linux reale, sed/grep di sistema non modificati exit 0 | statfs/sigaltstack/sendfile ENOSYS con fallback, niente ld.so.cache/NSS/locale archive, dlopen moduli glibc NOT TESTED, nessuna claim generica |
+| M20 Wayland | PARZIALE+TESTATO (subset) | host 31 check, musl-wayland exit 39: finestra vera, configure/ack, frame/release, input evdev, screendump pattern | libwayland/client terzi NOT TESTED, niente wl_output/keymap/dmabuf/popup/subsurface/clipboard, una finestra/client, resize WM provato solo host-side |
 
 Oltre M20 (GTK/Qt/D-Bus/Mesa/Firefox, hardware reale, xHCI/HDA,
 journaling, chiavi produzione, login): PIANIFICATO/NOT TESTED,

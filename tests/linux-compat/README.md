@@ -29,3 +29,15 @@ pass/fail matrix; no generic "Linux compatible" claim).
   the build-time test CA via `--cacert`, wrong-host /
   untrusted-CA / default-Mozilla-bundle-vs-test-CA rejected
   (exit 60). Real internet/slirp egress NOT TESTED.
+- `git/` — real upstream git 2.47.1 (GPL-2.0-only) + zlib
+  1.3.1 (zlib licence), pinned tarballs + SHA-256, built
+  static with musl-gcc by `build-git.sh` into the build
+  cache (nothing committed; see `docs/THIRD-PARTY.md`).
+  Declared minimal config: single binary, builtin
+  subcommands only, `NO_CURL`/`NO_EXPAT`/`NO_OPENSSL`/
+  `NO_GETTEXT`/`NO_PERL`/`NO_PYTHON`/`NO_TCLTK`.
+  `git-test.sh` is the in-guest proof run by the M6 kernel
+  self-test (`/bin/busybox sh /etc/git-test.sh`, exit 55,
+  `COMPAT-GIT-OK`): init/config/add/commit/log/status/
+  diff/branch/checkout/merge/fsck on a real TushiFS
+  repository, https clone honestly refused.

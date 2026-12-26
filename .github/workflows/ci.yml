@@ -7,19 +7,19 @@ name: CI
 # asseriti negli step (FAIL=0, SKIP=0, PASS >= baseline dichiarata);
 # se QEMU/OVMF mancano il boot test esce 1 da solo e lo step di
 # verifica dipendenze fallisce prima ancora.
-# Baseline conteggi (SWARM3 track F curl HTTPS integrato
-# rebase union su 350b7e3 = SWARM2 track E hardening su
-# main 6859b6f = 1a91b65 SWARM3 track A timestamp FS + 3
-# fix CI PR19 (timeout marker-driven, tar-mtime, relatime
-# atime==ctime), su 442e894 WAYLAND2 su main 24cfd08 =
-# CPython/glibc2/tools/M17 30692cc, TESTING.md): host 1103
-# PASS totali nelle 18 suite (1084 base main: 1061 + 23
-# check timestamp TushiFS incl. 3 relatime; + 19
-# RANDOM-HOST hardening; track F +0 host), boot
-# BOOT-TESTS PASS=194 FAIL=0 SKIP=0 (189 base hardening
-# + 5 check curl-https vs peer TLS locale; Internet reale
-# NOT TESTED; CPU harness qemu64,+rdrand,+rdseed,+smap,
-# +smep).
+# Baseline conteggi (SWARM3 track B git integrato rebase
+# union su f905c62 = track F curl HTTPS su 350b7e3
+# hardening su main 6859b6f (=1a91b65 SWARM3 track A
+# timestamp +3 fix CI PR19) su 442e894 WAYLAND2 su main
+# 24cfd08 CPython/glibc2/tools/M17 30692cc, TESTING.md):
+# host 1103 PASS totali nelle 18 suite (1084 base main:
+# 1061 + 23 check timestamp TushiFS incl. 3 relatime;
+# + 19 RANDOM-HOST hardening; track B/F +0 host), boot
+# BOOT-TESTS PASS=195 FAIL=0 SKIP=0 (194 base curl-https
+# + 1 check git reale musl COMPAT-GIT-OK; 189+5 check
+# curl-https vs peer TLS locale; Internet reale e
+# trasporto git remoto NOT TESTED; CPU harness
+# qemu64,+rdrand,+rdseed,+smap,+smep).
 # M17 build: fetch Mbed TLS 3.6.2 pinnato (curl+sha256,
 # tar.bz2) e CA di test build-time (openssl); il peer
 # socket-netdev del boot test usa una porta host effimera
@@ -36,6 +36,11 @@ name: CI
 # libacl/libselinux/libattr/libm/libnss_files/libgcc_s +
 # sed/grep/ls/cat/cp/mkdir/rm/head/wc/mawk NON modificati
 # dall'host
+# Track B git build: fetch git 2.47.1 + zlib 1.3.1 pinnati
+# (curl+sha256, tar.xz/tar.gz) in build/git-cache, statico
+# musl NO_CURL/NO_EXPAT/NO_OPENSSL; stessi pacchetti.
+# Track C copia a build time ld-linux/libc.so.6/libpcre2/
+# libacl/libselinux + sed/grep NON modificati dall'host
 # ubuntu-24.04 (glibc 2.39): i pacchetti sono installati
 # esplicitamente sotto e `make glibc-verify` (prerequisito
 # dell'immagine) fallisce rumorosamente se mancano/divergono.
@@ -157,7 +162,7 @@ jobs:
           test -f /usr/share/OVMF/OVMF_CODE_4M.fd
           test -f /usr/share/OVMF/OVMF_VARS_4M.fd
           python3 -c "import PIL; print('PIL', PIL.__version__)"
-      - name: QEMU boot tests M1-M10+M17 incl. compat/installer/update (baseline PASS=194 FAIL=0 SKIP=0)
+      - name: QEMU boot tests M1-M10+M17 incl. compat/installer/update (baseline PASS=195 FAIL=0 SKIP=0)
         timeout-minutes: 50
         run: |
           mkdir -p ci-logs
@@ -173,8 +178,8 @@ jobs:
           print(f"boot: PASS={passed} FAIL={failed} SKIP={skipped}")
           if failed != 0 or skipped != 0:
               sys.exit("boot FAIL/SKIP > 0 (SKIP non e' un PASS)")
-          if passed < 194:
-              sys.exit(f"boot PASS {passed} < baseline 194: "
+          if passed < 195:
+              sys.exit(f"boot PASS {passed} < baseline 195: "
                        "copertura persa o suite parziale")
           EOF
       - name: Upload logs + seriali + screendump

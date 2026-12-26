@@ -38,7 +38,11 @@ un test non eseguito si dichiara NOT TESTED.
    `-smp 4` SMP-OK cpus=4 (contatori/IPI/job), fallback `\NOAPIC`
    PIC+PIT, GOP 1024x768 e 1920x1080 via `\video.cfg`
    (screendump dimensioni+pixel, click dock scalato).
-   Baseline: **BOOT-TESTS PASS=194 FAIL=0 SKIP=0** (189
+   Baseline: **BOOT-TESTS PASS=195 FAIL=0 SKIP=0** (194
+   base curl-https su f905c62 +1 check SWARM3 track B git:
+   git 2.47.1 + zlib 1.3.1 statici musl
+   NO_CURL/NO_EXPAT/NO_OPENSSL, /etc/git-test.sh exit 55,
+   COMPAT-GIT-OK; 189
    base hardening su 350b7e3/main 6859b6f: 188 timestamp
    su main 6859b6f = 187 WAYLAND2 su main 24cfd08 +1 check
    SWARM3 track A timestamps musl-timestamps exit 55/
@@ -50,14 +54,27 @@ un test non eseguito si dichiara NOT TESTED.
    3.6.2, CA bundle Mozilla pinnato, /etc/curl-https-test.sh
    exit 55 vs peer TLS locale — GET verificato, wrong-host/
    CA non fidata/bundle default rifiutati exit 60; Internet
-   reale NOT TESTED; 182 tools su M17, +2 check SWARM2
-   track E glibc2, +1 check SWARM2 track C CPython 3.12.12
-   musl statico COMPAT-PYTHON-OK, track D tools
+   reale e trasporto git remoto NOT TESTED; 182 tools su
+   M17, +2 check SWARM2 track E glibc2, +1 check SWARM2
+   track C CPython 3.12.12 musl statico COMPAT-PYTHON-OK,
+   track D tools
    COMPAT-TOOLS-OK, /etc/tools-test.sh exit 54; M17 peer
    socket-netdev porta host effimera: DNS
    getaddrinfo/TCP/UDP musl-net exit 53, TLS 1.3 Mbed TLS
    musl-tls exit 54 + wrong-host rifiutato, resolv.conf
    da lease DHCP; Internet reale/slirp egress NOT TESTED)
+   Su base originaria 30692cc la baseline track B era
+   **BOOT-TESTS PASS=183 FAIL=0 SKIP=0** (182
+   tools+M17, +1 check SWARM3 track B git: git 2.47.1 +
+   zlib 1.3.1 statici musl NO_CURL/NO_EXPAT/NO_OPENSSL,
+   /etc/git-test.sh exit 55, COMPAT-GIT-OK; prima 181 main
+   M16+audit G+M17, +1 check SWARM2 track D tools: GNU
+   make/tar/gzip + curl HTTP-only statici musl,
+   /etc/tools-test.sh exit 54, COMPAT-TOOLS-OK; M17 peer
+   socket-netdev porta host effimera: DNS getaddrinfo/TCP/UDP
+   musl-net exit 53, TLS 1.3 Mbed TLS musl-tls exit 54 +
+   wrong-host rifiutato, resolv.conf da lease DHCP; Internet
+   reale/slirp egress NOT TESTED)
    (165 su main con fuzz hardening + Lua/SQLite + BusyBox +
    IPC epoll/unix/inet, +1 check M14 musl-userspace exit 46,
    +2 check track C glibc: app ld-linux exit 51-53 con uname
@@ -88,8 +105,10 @@ un test non eseguito si dichiara NOT TESTED.
    187/0/0; con SWARM3 track A timestamp (+1 check) il
    gate era 188/0/0; con SWARM2 track E hardening (+1
    check) il gate era 189/0/0; con SWARM3 track F curl
-   HTTPS integrato su 350b7e3 (+5 check) il gate corrente
-   e' 194/0/0 a macchina scarica/CI.
+   HTTPS integrato su 350b7e3 (+5 check) il gate era
+   194/0/0; con SWARM3 track B git integrato su f905c62
+   (+1 check) il gate corrente e' 195/0/0 a macchina
+   scarica/CI.
    Prova integrazione hardening su main 6859b6f in worktree:
    host completa 1103/0 18 suite, build rc=0, boot mirato
    disco M6 completo (marker hardening/random/ASLR +
@@ -380,7 +399,7 @@ trigger push/pull_request/workflow_dispatch, log come artifact
    failure), `make test-boot` — QEMU UEFI M1-M10 inclusi compat
    Linux/Windows, installer e update A/B/rollback/recovery, che
    stanno dentro la suite boot — con assert
-   `BOOT-TESTS PASS>=194 FAIL=0 SKIP=0` (peer M17 su porta
+   `BOOT-TESTS PASS>=195 FAIL=0 SKIP=0` (peer M17 su porta
    host effimera). Artifact: log, seriali,
    screendump PPM, WAV.
 3. **release** (timeout 20m): apt come host (inclusi pacchetti
