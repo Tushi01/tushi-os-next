@@ -137,7 +137,7 @@ static void dispatch(uint32_t id, uint16_t opcode,
     }
     if (id == id_xdg && opcode == 0 && len >= 4) { /* ping */
         msg_t m;
-        m_begin(&m, id_xdg, 2); /* pong */
+        m_begin(&m, id_xdg, 3); /* pong */
         m_u32(&m, rd32(args));
         m_send(&m);
         return;
@@ -314,7 +314,7 @@ int main(void)
     m_u32(&m, id_surface);
     CHECK(m_send(&m) == 0, 19);
     id_xdg_surface = new_id();
-    m_begin(&m, id_xdg, 1); /* get_xdg_surface */
+    m_begin(&m, id_xdg, 2); /* get_xdg_surface */
     m_u32(&m, id_xdg_surface);
     m_u32(&m, id_surface);
     CHECK(m_send(&m) == 0, 20);

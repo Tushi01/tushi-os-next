@@ -147,8 +147,9 @@ certificato+hostname (musl-net exit 53, musl-tls exit 54 vs
 peer harness); Internet reale/slirp egress NOT TESTED, listen
 esterno EOPNOTSUPP; pool 32 oggetti, dgram locale <=1024 B /
 esterno <=1472 B, ring stream 4 KiB, epoll 32 entry/maxevents 128,
-SCM_RIGHTS solo di un memfd verso il bridge Wayland
-(generico EINVAL), epoll annidato EINVAL. Pathname AF_UNIX:
+SCM_RIGHTS solo memfd/pipe verso il bridge Wayland (max 4
+fd per sendmsg, fd anche server->client per keymap/
+clipboard; generico altrove EINVAL), epoll annidato EINVAL. Pathname AF_UNIX:
 connect/sendto verificano identity inode+generation del
 file socket e write permission (audit G); bind su symlink
 dangling EADDRINUSE.

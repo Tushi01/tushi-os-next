@@ -310,6 +310,66 @@ int64_t sys_shm_map_for(uint64_t id, uint64_t expected_owner,
                ? 0 : -TUSHI_EFAULT;
 }
 
+int sys_shm_ref(int64_t id, uint64_t *size_out)
+{
+    display_lock_init();
+    mutex_lock(&g_display_mutex);
+    shm_obj_t *o = shm_find(id);
+    if (!o) {
+        mutex_unlock(&g_display_mutex);
+        return -1;
+    }
+    o->refs++;
+    if (size_out)
+        *size_out = o->pages * PAGE;
+    mutex_unlock(&g_display_mutex);
+    return 0;
+}
+void sys_shm_unref(int64_t id)
+{
+    display_lock_init();
+    mutex_lock(&g_display_mutex);
+    shm_obj_t *o = shm_find(id);
+    if (o) {
+        o->refs--;
+        shm_maybe_free(o);
+    }
+    mutex_unlock(&g_display_mutex);
+}
+int64_t sys_shm_map_granted(uint64_t id, uint64_t user_out)
+{
+    display_lock_init();
+    task_t *t = task_current();
+    if (!t->is_user)
+        return -TUSHI_EPERM;
+    if (!user_range_writable(user_out, sizeof(tushi_shm_info_t)))
+        return -TUSHI_EFAULT;
+    mutex_lock(&g_display_mutex);
+    shm_obj_t *o = shm_find((int64_t)id);
+    if (!o) {
+        mutex_unlock(&g_display_mutex);
+        return -TUSHI_ENOENT;
+    }
+    int64_t va = process_map_frames(o->frames, o->pages, 0);
+    if (va < 0) {
+        mutex_unlock(&g_display_mutex);
+        return va;
+    }
+    if (proc_record_shm(t->proc, o->id, (uint64_t)va, o->pages) != 0) {
+        process_unmap_frames((uint64_t)va, o->pages);
+        mutex_unlock(&g_display_mutex);
+        return -TUSHI_ENOSPC;
+    }
+    o->refs++;
+    tushi_shm_info_t info;
+    info.addr = (uint64_t)va;
+    info.size = o->pages * PAGE;
+    info.id = o->id;
+    mutex_unlock(&g_display_mutex);
+    return copy_to_user(user_out, &info, sizeof(info)) == 0
+               ? 0 : -TUSHI_EFAULT;
+}
+
 int64_t sys_shm_unmap(uint64_t addr)
 {
     display_lock_init();

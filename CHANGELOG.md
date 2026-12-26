@@ -1,5 +1,47 @@
 # Changelog — Tushi OS NEXT
 
+## WAYLAND2: libwayland vero (integrato su main 24cfd08, 2026-12-26)
+- Client upstream libwayland-client 1.22.0 + xdg-shell
+  (wayland-protocols 1.32) + libffi 3.4.4 vendored pinned
+  (MIT, docs/THIRD-PARTY.md), musl statico
+  /bin/musl-wayland-real exit 41, oltre al client grezzo
+  musl-wayland exit 39. Nessun claim GTK/Qt/Firefox.
+- Server: wl_output v4, wl_subcompositor (una subsurface
+  sync/desync), wl_data_device_manager clipboard (selection
+  + pipe fd), wl_seat v7 con keymap xkb via fd shm
+  server->client, xdg opcode corretti (get_xdg_surface 2,
+  pong 3), set/unset_maximized onorati con configure
+  resize/restore.
+- Kernel: SCM_RIGHTS multi-fd (max 4/cmsg, libwayland li
+  raggruppa) memfd+pipe solo su bridge Wayland, fd
+  server->client (keymap/clipboard) con ancillary ordinato
+  prima dei byte; union con audit G: unqueue anche su
+  send 0 byte (niente leak coda SCM), title sanitised.
+- Prova su candidato tools 30692cc: host 1058 PASS/0 FAIL
+  17 suite (1037+21, WAYLAND-HOST 52), build completa
+  rc=0, boot QEMU mirato shell: globals n=7, output
+  1280x800 keymap=ok, clipboard tushi-clip-42, resize
+  1264x620, input key=30, restore 480x320, screendump
+  magenta 376197/cyan 376382/yellow 14476.
+- Integrazione union (rebase --onto) su main `24cfd08`
+  (SWARM2 track C CPython su glibc2 `4aa7c5c` su tools
+  `30692cc`): conflitti ci.yml/TESTING/docs risolti union,
+  nessuna feature/test perso. Baseline union: host 1061
+  PASS (1040 main +21 wayland2), boot 187/0/0 (185 main
+  +2 wayland2). Prove locali integrazione: host completo
+  1061 PASS/0 FAIL 17 suite (parser CI), build completa
+  rc=0, boot QEMU mirato M6 (COMPAT-PYTHON-OK,
+  COMPAT-TOOLS-OK, GLIBC-DLOPEN-OK, GLIBC-SYSCALL-OK,
+  nessun panic) + sessione shell wayland-real (globals
+  n=7, output 1280x800 keymap=ok, clipboard
+  tushi-clip-42, resize 1264x620, input key=30, restore
+  480x320, LIBWAYLAND-DONE, screendump magenta
+  376192/cyan 376375/yellow 14476). Suite boot completa
+  187 NOT TESTED in locale (contesa swarm), gate CI.
+- Limiti: toolkit/client terzi, xkbcommon guest, popup/
+  drag&drop/touch/axis, >1 subsurface, clipboard
+  cross-client in boot, hardware reale NOT TESTED.
+
 ## SWARM2 track C: CPython reale musl (integrato su main glibc2 4aa7c5c, 2026-12-26)
 - CPython 3.12.12 ufficiale non modificato, statico musl,
   tarball pinnato SHA-256+MD5 (`tests/linux-compat/python/`,

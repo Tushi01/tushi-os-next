@@ -22,7 +22,7 @@ STATIC = ["musl-hello", "musl-fileio", "musl-stress",
           "musl-time-signal", "musl-proc", "musl-pthread",
           "musl-syscall", "musl-review",
           "musl-epoll", "musl-unix", "musl-inet",
-          "musl-wayland"]
+          "musl-wayland", "musl-wayland-real"]
 DYN_LD_MUSL = ["musl-dyn-hello", "musl-dyn-lib", "musl-dlopen",
                "musl-dyn-tls"]
 BADINTERP = {

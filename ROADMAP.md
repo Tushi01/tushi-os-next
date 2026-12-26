@@ -257,13 +257,18 @@ claim generica "compatibile glibc".
 
 ## M20 — Wayland — PARZIALE + TESTATO (subset dichiarato)
 Server wl_* (display/registry/compositor/shm/xdg_wm_base/
-seat) nel desktop nativo, client musl-wayland exit 39 su
-AF_UNIX `/run/user/1000/wayland-0` con memfd+SCM_RIGHTS,
-finestra vera + input evdev + screendump assertito; host
-31 check. Gap: libwayland e client di terze parti NOT
-TESTED, niente wl_output/keymap/dmabuf/popup/subsurface/
-clipboard, una finestra per client, resize dal WM provato
-solo host-side. Dettaglio: docs/WAYLAND.md.
+seat v7/output v4/subcompositor/data-device) nel desktop
+nativo, client grezzo musl-wayland exit 39 + client
+libwayland 1.22.0 vero musl-wayland-real exit 41 su AF_UNIX
+`/run/user/1000/wayland-0` con memfd/pipe SCM_RIGHTS (max
+4 fd, anche server->client per keymap/clipboard), finestra
+vera + subsurface + clipboard self + maximize/resize +
+input evdev + screendump assertito; host 52 check. Gap:
+toolkit GTK/Qt/Firefox e client terzi NOT TESTED,
+xkbcommon guest NOT TESTED, niente dmabuf/popup/drag&drop/
+touch/axis, una finestra+una subsurface per client,
+clipboard cross-client solo host-side. Dettaglio:
+docs/WAYLAND.md.
 
 ## Audit swarm2 G (2026-12-26)
 Tabella M13-M20 stato/prova/gap in docs/DEVELOPMENT_STATUS.md;
@@ -281,6 +286,9 @@ sopra tools (30692cc): boot 184/0/0 (182+2), host 1040
 (1037+3). SWARM2 track C CPython 3.12.12 musl statico
 integrato sopra main glibc2 (4aa7c5c): boot 185/0/0
 (184+1), host 1040.
+WAYLAND2 libwayland vero integrato sopra main 24cfd08
+(CPython+glibc2+tools): host 1061 (1040+21), boot
+187/0/0 (185+2).
 
 ## Oltre M20 (non fatto, dichiarato)
 Hardware reale con Tushi (boot su ASUS/Acer, HCL vera),
