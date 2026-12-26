@@ -80,6 +80,12 @@ un test non eseguito si dichiara NOT TESTED.
    185/0/0; con WAYLAND2 (libwayland vero, +2 check) era
    187/0/0; con SWARM3 track A timestamp (+1 check) il
    gate corrente e' 188/0/0 a macchina scarica/CI.
+   Prova integrazione timestamps su 442e894 in worktree:
+   host completa 1081/0 17 suite, build rc=0, boot mirato
+   M6 completo (marker timestamps/touch/make-mtime/
+   tar-mtime + python/glibc2) + secondo boot stesso disco
+   + shell wayland-real LIBWAYLAND-DONE; suite boot
+   completa 188 NOT TESTED in locale, gate CI.
    Senza QEMU/OVMF la suite esce 1: uno skip non e' un pass.
    Performance compositor misurata in QEMU/TCG (frame full-screen,
    `GFX-OK frame_ticks_x10`, decimi di tick da 10 ms): 1280x800

@@ -289,6 +289,9 @@ integrato sopra main glibc2 (4aa7c5c): boot 185/0/0
 WAYLAND2 libwayland vero integrato sopra main 24cfd08
 (CPython+glibc2+tools): host 1061 (1040+21), boot
 187/0/0 (185+2).
+SWARM3 track A timestamp FS veri integrato sopra
+442e894 (WAYLAND2): host 1081 (1061+20), boot 188/0/0
+(187+1).
 
 ## Oltre M20 (non fatto, dichiarato)
 Hardware reale con Tushi (boot su ASUS/Acer, HCL vera),

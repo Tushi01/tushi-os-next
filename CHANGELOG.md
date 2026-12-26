@@ -1,5 +1,40 @@
 # Changelog — Tushi OS NEXT
 
+## SWARM3 track A: timestamp FS veri (integrato su 442e894, 2026-12-26)
+- atime/mtime/ctime reali TushiFS nel tail reserved
+  dell'inode (immagini vecchie epoch->veri al primo tocco),
+  realtime ancorato RTC+PIT monotono, utimensat/futimens/
+  utimes/utime veri con permessi Linux (esplicito
+  owner-only, UTIME_NOW write-o-owner), stat/statx con
+  tempi (btime fuori mask, niente birth time dichiarato),
+  relatime, mtime genitore, rename ctime.
+- Prove nominate: musl-timestamps exit 55
+  (MUSL-TIMESTAMPS-OK), BusyBox touch (-t/-r/now), GNU
+  make rebuild-by-mtime vero in-guest (touch sorgente ->
+  rebuild selettivo, senza -> up-to-date), GNU tar restore
+  mtime senza -m.
+- Integrazione union (rebase --onto 442e894 30692cc) su
+  WAYLAND2 libwayland vero su main `24cfd08` (CPython su
+  glibc2 su tools/M17): conflitti Makefile (lista
+  MUSL_STATIC) e ci.yml/TESTING/docs risolti union,
+  nessuna feature/test/assert perso (boot check 88+1=89).
+  Baseline union: host 1081 PASS (1061 base +20 timestamp),
+  boot 188/0/0 (187 base +1 timestamps).
+- Prove locali integrazione: host completo 1081 PASS/0
+  FAIL 17 suite (parser CI, WAYLAND-HOST 52), build
+  completa rc=0, boot QEMU mirato M6 completo
+  (MUSL-TIMESTAMPS-OK, BUSYBOX-TOUCH-*, TOOLS-MAKE-MTIME/
+  REBUILD/UPTODATE2, TOOLS-TAR-MTIME, COMPAT-PYTHON-OK,
+  GLIBC-SYSCALL/PTHREAD2, COMPAT-GLIBC2-SYS-OK, nessun
+  FAIL/panic) + secondo boot stesso disco (PERSIST-OK,
+  SQLITE-PERSIST-OK, MUSL-TIMESTAMPS-OK) + sessione shell
+  wayland-real (globals n=7, clipboard tushi-clip-42,
+  resize, input key=30, restore, LIBWAYLAND-DONE).
+  Suite boot completa 188 NOT TESTED in locale, gate CI.
+- Limiti: niente birth time, mount read-only senza
+  scritture atime, niente journaling TushiFS, hardware
+  reale NOT TESTED.
+
 ## WAYLAND2: libwayland vero (integrato su main 24cfd08, 2026-12-26)
 - Client upstream libwayland-client 1.22.0 + xdg-shell
   (wayland-protocols 1.32) + libffi 3.4.4 vendored pinned
