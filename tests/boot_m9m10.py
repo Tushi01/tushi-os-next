@@ -27,6 +27,14 @@ import threading
 import time
 import wave
 
+# Same budget as boot_test.FULL_BOOT_TIMEOUT: sessions on the
+# populated disk traverse the full gated M3-M6+M9 self-test
+# chain before their markers; PR #19 CI truncated mid-M6 at
+# 180 s (60 s for some waits) under TCG. Marker-driven waits
+# exit on the marker, so the cap only bounds a real hang.
+# Installed-disk boots (SELFTEST-SKIP, no M6) keep 60/120 s.
+FULL_BOOT_TIMEOUT = 420
+
 
 class Qemu:
     def __init__(self, build, find_ovmf, name, extra_args,
@@ -679,7 +687,7 @@ def m9_boot(check, build, find_ovmf, esp, disk, ahci_img, wav_path,
                  "-device", "nvme,drive=nv0,serial=tushi-nvme0"]
     q = Qemu(build, find_ovmf, name, args)
     try:
-        usb_ready = q.wait("USB-READY", 60)
+        usb_ready = q.wait("USB-READY", FULL_BOOT_TIMEOUT)
         check(f"{name}: usb hid enumerated", usb_ready,
               q.serial()[-500:])
         if usb_ready:
@@ -688,7 +696,7 @@ def m9_boot(check, build, find_ovmf, esp, disk, ahci_img, wav_path,
                 time.sleep(0.3)
                 q.mon_cmd("mouse_move 10 5")
                 time.sleep(0.3)
-        ok = q.wait("TUSHI-NEXT-M9-OK", 180)  # swarm CPU contention
+        ok = q.wait("TUSHI-NEXT-M9-OK", 300)  # post-USB-READY remainder, CI TCG
         serial = q.serial()
         check(f"{name}: M9-OK all devices", ok, serial[-800:])
         for marker in ["ACPI-OK", "AHCI-OK", "AHCI-TUSHIFS-OK",
@@ -847,7 +855,7 @@ def run_m9_m10(check, build, find_ovmf, read_ppm, esp, disk):
             "-device", "virtio-blk-pci,drive=vd0",
         ])
         try:
-            ok = q.wait("TUSHI-NEXT-BOOT-OK", 60)
+            ok = q.wait("TUSHI-NEXT-BOOT-OK", FULL_BOOT_TIMEOUT)
             serial = q.serial()
             check("m10: GPT ESP image boots slot A",
                   ok and "[boot] kernel slot A loaded" in serial,
@@ -870,7 +878,8 @@ def run_m9_m10(check, build, find_ovmf, read_ppm, esp, disk):
         "-device", "virtio-blk-pci,drive=vd1",
     ], serial_socket=True)
     try:
-        q.shell_commands(["admin installer 1 --yes tushi --with-test-update-fixtures"], 120)
+        q.shell_commands(["admin installer 1 --yes tushi --with-test-update-fixtures"],
+                         FULL_BOOT_TIMEOUT)  # waits out full self-test boot to prompt
         ok = q.wait("INSTALL-OK", 180)  # swarm CPU contention; installer alone ~9s post-prompt
         check("m10: installer completes", ok, q.serial()[-800:])
     finally:

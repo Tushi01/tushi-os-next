@@ -28,6 +28,19 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.path.join(ROOT, "build")
 passed = failed = skipped = 0
 
+# Sessions booting the populated disk run the whole gated
+# self-test chain (M3-M6 incl. CPython/GNU tools/glibc2/
+# timestamps, then M9) before BOOT-OK/M7/desktop markers.
+# PR #19 CI: 4 boot runs truncated mid-M6 at the old 180 s
+# (gui/m9 waits were 60 s) under TCG -- the guest was still
+# progressing, just slower than the budget. All such waits
+# are marker-driven and exit as soon as the marker lands, so
+# a generous cap costs nothing on a passing run and only
+# bounds a real hang (CI boot job cap is 60 min). Short
+# post-boot interaction waits and no-selftest boots
+# (installed/corrupt/m5/negative/fault) keep their budgets.
+FULL_BOOT_TIMEOUT = 420
+
 
 def check(name, cond, detail=""):
     global passed, failed
@@ -155,7 +168,7 @@ def esp_variant(esp, name, files):
     return img
 
 
-def run_qemu_shell(esp_img, disk_img, timeout=180):
+def run_qemu_shell(esp_img, disk_img, timeout=600):
     """Boot with serial on a unix socket, drive the interactive
     native shell with real UART input, return the transcript.
 
@@ -206,7 +219,9 @@ def run_qemu_shell(esp_img, disk_img, timeout=180):
     cannot race the screendump, and the guest putc poll bound
     is raised with pause (drivers/serial.c). Assertions
     unchanged; no marker is duplicated.
-    Timeout 180 s (was 120): nine shell commands including a
+    Timeout 600 s (was 180, before 120): the session first
+    traverses the full gated self-test boot (see
+    FULL_BOOT_TIMEOUT), then nine shell commands including a
     desktop crash client and a Win32 GUI app under CI TCG; the
     per-event idle bounds below remain the real anti-hang guard.
     """
@@ -623,7 +638,7 @@ def run_gui_scenario(esp):
     g = GuiSession(esp, disk, os.path.join(BUILD, "serial-gui1.log"))
     try:
         check("gui boot: desktop+welcome+explorer (M7)",
-              g.wait("TUSHI-NEXT-M7-OK", 60)
+              g.wait("TUSHI-NEXT-M7-OK", FULL_BOOT_TIMEOUT)
               and g.wait("APP-WELCOME-OK", 10)
               and g.wait("APP-EXPLORER-OK", 10)
               and "GFX-OK" in g.serial()
@@ -733,7 +748,7 @@ def run_gui_scenario(esp):
     g = GuiSession(esp, disk, os.path.join(BUILD, "serial-gui2.log"))
     try:
         check("gui reboot: light theme persisted",
-              g.wait("DESKTOP-OK theme=light", 60),
+              g.wait("DESKTOP-OK theme=light", FULL_BOOT_TIMEOUT),
               g.serial().strip()[-200:])
         g.calibrate()
         g.dock_click(3)
@@ -755,7 +770,8 @@ def run_hw_scenarios(esp):
     disk = os.path.join(BUILD, "test-disk-smp.img")
     shutil.copy(os.path.join(BUILD, "disk.img"), disk)
     serial = run_qemu(esp, os.path.join(BUILD, "serial-smp4.log"),
-                      wait_marker="TUSHI-NEXT-M7-OK", timeout=180,
+                      wait_marker="TUSHI-NEXT-M7-OK",
+                      timeout=FULL_BOOT_TIMEOUT,
                       disk_img=disk, extra_args=["-smp", "4"])
     m = re.search(r"SMP-OK cpus=4 ap_timer_ticks=(\d+) ipi=ok jobs=(\d+)",
                   serial)
@@ -772,8 +788,8 @@ def run_hw_scenarios(esp):
     disk = os.path.join(BUILD, "test-disk-noapic.img")
     shutil.copy(os.path.join(BUILD, "disk.img"), disk)
     serial = run_qemu(img, os.path.join(BUILD, "serial-noapic.log"),
-                      wait_marker="TUSHI-NEXT-M7-OK", timeout=180,
-                      disk_img=disk)
+                      wait_marker="TUSHI-NEXT-M7-OK",
+                      timeout=FULL_BOOT_TIMEOUT, disk_img=disk)
     check("m11 fallback: NOAPIC -> PIC+PIT, desktop ok",
           "APIC-FALLBACK reason=forced-noapic pic-pit" in serial
           and "SMP-SKIP reason=apic-inactive" in serial
@@ -792,7 +808,7 @@ def run_hw_scenarios(esp):
                        os.path.join(BUILD, f"serial-video{w}.log"),
                        width=w, height=h)
         try:
-            ok = g.wait("TUSHI-NEXT-M7-OK", 180)
+            ok = g.wait("TUSHI-NEXT-M7-OK", FULL_BOOT_TIMEOUT)
             serial = g.serial()
             m = re.search(rf"GFX-OK {w}x{h} frame_ticks_x10=(\d+)",
                           serial)
@@ -1014,12 +1030,12 @@ def main():
     # Review: wait for BOOT-OK (end of M5/M6 self-tests), not
     # M4-OK: the checks below assert M6 markers that only appear
     # seconds after M4, so the old marker raced the 1s grace.
-    # Timeout 180 (was 60): M6 now also runs real CPython
-    # (SWARM2 track C), and TCG under parallel swarm load
-    # already starved the 60 s budget before Python.
+    # Timeout FULL_BOOT_TIMEOUT (was 180, before 60): M6
+    # grew CPython/tools/glibc2/timestamps and PR #19 CI
+    # truncated this session mid-M6 4 runs in a row.
     serial = run_qemu(esp, os.path.join(BUILD, "serial-disk1.log"),
-                      wait_marker="TUSHI-NEXT-BOOT-OK", timeout=180,
-                      disk_img=disk)
+                      wait_marker="TUSHI-NEXT-BOOT-OK",
+                      timeout=FULL_BOOT_TIMEOUT, disk_img=disk)
     check("disk boot1: pci+virtio+persist wrote",
           all(m in serial for m in ["PCI-OK", "VIRTIO-BLK-OK",
               "PERSIST-WROTE", "TUSHIFS-OK", "VFS-OK",
@@ -1234,7 +1250,7 @@ def main():
         os.unlink(ppm4)
     serial = run_qemu(esp, os.path.join(BUILD, "serial-disk2.log"),
                       screendump=ppm4, wait_marker="TUSHI-NEXT-M7-OK",
-                      timeout=180, disk_img=disk)
+                      timeout=FULL_BOOT_TIMEOUT, disk_img=disk)
     check("disk boot2: persistence verified",
           "PERSIST-OK" in serial and "PERSIST-WROTE" not in serial
           and "TUSHI-NEXT-M4-OK" in serial
