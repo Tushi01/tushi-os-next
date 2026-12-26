@@ -15,10 +15,15 @@
 - Integrazione union (rebase --onto) su main `4aa7c5c`
   (glibc2 track E su tools/M17 `30692cc`): conflitti
   ci.yml/Makefile/TESTING/docs risolti union, nessuna
-  feature/test perso. disk.img resta 32 MiB (blocchi
-  liberi verificati a build integrazione, vedi Makefile).
-- Baseline union: host 1040 PASS, boot 185/0/0 (184
-  glibc2/tools/M17 +1 check CPython). Limiti in matrice (dlopen assente,
+  feature/test perso. disk.img resta 32 MiB: 2083/8126
+  blocchi liberi (~8,1 MiB, mkimage 2026-12-26).
+- Baseline union: host 1040 PASS (verificato locale, 17
+  suite, 0 FAIL), boot 185/0/0 (184 glibc2/tools/M17 +1
+  check CPython). Boot mirato locale (contesa swarm):
+  COMPAT-TOOLS-OK, PYTHON-*/COMPAT-PYTHON-OK (python3
+  exit 54), GLIBC-DLOPEN-OK exit 54, GLIBC-SYSCALL-OK
+  exit 55; suite boot completa 185 NOT TESTED in locale
+  (timeout mirato durante glibc-pthread2), gate CI. Limiti in matrice (dlopen assente,
   shrink Py_Finalize, installer non copia python3/zip).
 
 ## SWARM2 track E glibc2 integrato su tools/M17 (30692cc, 2026-12-26)

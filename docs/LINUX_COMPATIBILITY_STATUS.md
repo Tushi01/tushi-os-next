@@ -293,7 +293,9 @@ host 969, boot 162 (storico; corrente 1037/182).
   inode_counts), boot 172/0/0 (170+2 check glibc2);
   integrato su 30692cc (tools/M17): host 1040 (1037+3),
   boot 184/0/0 (182+2), gate CI 1040/184; CI installa
-  anche coreutils/mawk/libattr1.
+  anche coreutils/mawk/libattr1. Sopra questa base (main
+  4aa7c5c) integrato CPython track C: host 1040, boot
+  185/0/0, gate CI 1040/185.
 
 ## Limiti dichiarati (non fake)
 
