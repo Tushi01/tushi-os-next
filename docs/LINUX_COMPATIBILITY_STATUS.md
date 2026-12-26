@@ -47,7 +47,7 @@ App nominate: `docs/LINUX_APPLICATION_MATRIX.md`.
   tushifs.h), truncate/
   ftruncate, fsync/fdatasync (flush device), umask+mode di
   creazione, statx (mask senza timestamp: TushiFS non li ha),
-  readlink EINVAL (niente symlink), link/symlink EPERM onesto,
+  readlink (symlink veri da M14, vedi sotto), link EPERM onesto,
   chmod/fchmod/fchmodat, chown root-only, faccessat con mode
   verificato (fix audit), pwrite senza muovere l'offset (fix
   dichiarato M11), open O_CREAT mode 0 riesce come Linux.
@@ -96,8 +96,9 @@ App nominate: `docs/LINUX_APPLICATION_MATRIX.md`.
   all'exit non al reap (deadlock command substitution ash);
   exit_group multithread chiude all'ultimo reap, dichiarato.
   Integrazione su main (fuzz hardening + Lua/SQLite,
-  boot 164, host 979): baseline finale boot 165 con il
-  check BusyBox (gate CI `>=165`).
+  boot 164, host 979): baseline boot 165 con il check
+  BusyBox; integrazione M14 successiva: host 996, boot 166
+  (gate CI `>=166`).
 
 ## Fatto in track D IPC/epoll/socket (base M13 `fee81f5`)
 
@@ -165,7 +166,8 @@ App nominate: `docs/LINUX_APPLICATION_MATRIX.md`.
   memorizzati ma MAI onorati a exec, dichiarato: nessuna
   escalation, AT_SECURE=0), sticky imposto su unlink/rename
   (provato contro file root in /tmp), mkdir/chmod 01777.
-- Baseline: host 986, boot 163/0/0 (suite piena rc=0).
+- Baseline integrata su main: host 996 (979+17), boot
+  166/0/0 (165+1 check musl-userspace), 16 suite host.
 
 ## Limiti dichiarati (non fake)
 

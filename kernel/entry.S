@@ -4,7 +4,7 @@
  * linked higher-half, ADR-006) with RDI = tushi_boot_info* (physical)
  * and interrupts masked. Before calling C we install a temporary
  * trampoline mapping in the firmware page tables: the kernel's
- * higher-half VA range (4 MiB) mapped RWX onto its physical load
+ * higher-half VA range (8 MiB) mapped RWX onto its physical load
  * address. That makes absolute higher-half pointers (globals, string
  * tables, function pointers) valid during early boot while we still
  * execute at the physical alias. The mapping is replaced wholesale
@@ -25,10 +25,11 @@ _start:
     mov %rax, %cr0
     /* Kernel loads at 1 MiB (not 2 MiB aligned), so the trampoline
      * uses 4 KiB PTs: early_pt[i] = (0x100000 + i*4096) | P|W for
-     * i in 0..1023 (4 MiB window, two PT pages, PD entries 0-1). */
+     * i in 0..2047 (8 MiB window, four PT pages, PD entries 0-3;
+     * raised from 4 MiB at M14 integration: IPC+M14 image >4 MiB). */
     lea early_pt(%rip), %rax
     mov $0x100003, %rcx
-    mov $1024, %rdx
+    mov $2048, %rdx
 1:  mov %rcx, (%rax)
     add $4096, %rcx
     add $8, %rax
@@ -40,6 +41,10 @@ _start:
     mov %rax, (%rcx)
     add $4096, %rax
     mov %rax, 8(%rcx)
+    add $4096, %rax
+    mov %rax, 16(%rcx)
+    add $4096, %rax
+    mov %rax, 24(%rcx)
     mov %rcx, %rax
     /* early_pdpt[510] = phys(early_pd) | P|W  (VA 0xFFFFFFFF80000000) */
     lea early_pdpt(%rip), %rcx
@@ -70,7 +75,7 @@ early_pdpt:
 early_pd:
     .skip 4096
 early_pt:
-    .skip 8192
+    .skip 16384
     .align 16
 boot_stack:
     .skip 16384

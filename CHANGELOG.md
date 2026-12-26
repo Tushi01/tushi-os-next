@@ -1,5 +1,20 @@
 # Changelog — Tushi OS NEXT
 
+## M14 Userspace (2026-12-25)
+- FHS completo a build/install/seed: /bin /usr/bin /usr/lib
+  /lib /etc (passwd/group/resolv.conf) /tmp sticky 01777
+  /var/tmp /home /root, symlink mtab/sh/libc.
+- /dev virtuale (null/zero/full/random/urandom/tty, isatty
+  vero via TIOCGWINSZ, st_rdev 64-bit) e /proc reale
+  (self/cmdline/stat/status, meminfo/cpuinfo/uptime/version/
+  mounts; self/exe+fd+maps ENOENT dichiarato).
+- Symlink veri TushiFS+VFS: follow component-wise, ELOOP,
+  O_NOFOLLOW/lstat/readlink, dangling, exec/PT_INTERP via
+  link; perms 12 bit, sticky su unlink/rename, setuid/setgid
+  memorizzati mai onorati. Hardlink EPERM onesto.
+- App musl-userspace (exit 46, /usr/bin) in self-test M6;
+  uname 0.14.0. Baseline integrata: host 996, boot 166.
+
 ## Track D IPC/epoll/socket (base M13, 2026-12-25)
 - epoll (ET/ONESHOT/MOD/DEL, pwait/pwait2), eventfd, timerfd
   (mono/realtime/boottime, ABSTIME, intervallo), signalfd,

@@ -24,15 +24,16 @@ niente push/PR senza Tushi.
   mounts), symlink veri TushiFS+VFS (ELOOP/NOFOLLOW/lstat),
   sticky /tmp, app musl-userspace exit 46 in /usr/bin.
   Dettaglio: LINUX_COMPATIBILITY_STATUS.md.
-- Baseline nuove: host 986 PASS, boot 163/0/0 (suite piena
-  nel worktree M14, 2026-12-25).
+- Baseline integrate su main (fuzz+Lua/SQLite+BusyBox+IPC):
+  host 996 PASS (979+17), boot 166/0/0 (165+1 check
+  musl-userspace), 16 suite host.
   CI installa musl-tools in tutti i job; assenza toolchain =
   failure rumoroso, mai skip. Nessun blob musl nel repo.
 
 ## Prossimo gap: M15 Ecosystem
 
-Shell POSIX-ish o BusyBox musl statico come app nominata
-terza, coreutils musl nominate una a una, /proc/self/exe+fd
+BusyBox musl statico e' gia' app nominata (main); coreutils
+musl nominate una a una, /proc/self/exe+fd
 se serve a ldso/BusyBox, getdents oltre 64 entry, fd oltre
 32 se BusyBox lo richiede, MAP_SHARED anonimo se
 process-shared richiesto, socket Linux solo se prioritizzato.

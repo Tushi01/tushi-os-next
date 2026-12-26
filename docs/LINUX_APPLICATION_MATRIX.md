@@ -119,7 +119,7 @@ log seriale.
 | test, true, false | `-f`/`-d`/`-e`, numerico, stringa, exit 0/1 | PASS |
 | env | `env BBVAR=xyz42 sh -c 'echo $BBVAR'` | PASS |
 | id | `id -u`=1000, `id` uid=1000 (numerico: niente /etc/passwd) | PASS |
-| uname | `-s`=TushiOS, `-m`=x86_64, `-r`=0.13.0 | PASS |
+| uname | `-s`=TushiOS, `-m`=x86_64, `-r`=0.14.0 | PASS |
 | date | `+%Y-%m-%d` forma ISO (RTC reale), `+%s` > 1e9 | PASS |
 | tr, rm, rm -rf | pipe `tr a-z A-Z`, rimozione file e albero | PASS |
 
