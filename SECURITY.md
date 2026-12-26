@@ -7,16 +7,65 @@ Audit e finding: `docs/M11-AUDIT.md` (F1 uid0, F2 catena fiducia,
 F3 trial-boot, F4 self-test produzione, F5 FB claim per nome).
 Fase 3 M11 li chiude come sotto; limiti residui dichiarati in fondo.
 
-## Randomness non crittografica (dichiarata)
+## Randomness, ASLR, SMAP/SMEP (track E hardening)
 
-`getrandom` e i byte `AT_RANDOM` dell'auxv sono generati da un
-xorshift seedato con tick/pid/TSC: **non sono crittografici** e
-non devono essere usati per chiavi, token o nonce. Sono presenti
-perche' le libc li richiedono (stack canary, hash seed), con la
-stessa dichiarazione in docs/LINUX_RUNTIME.md e
-docs/COMPAT-LINUX.md. Nessuna sorgente di entropia hardware
-(RDRAND/virtio-rng) e' ancora collegata: NOT TESTED/assente,
-non un successo finto.
+`getrandom`, `/dev/random`, `/dev/urandom` e i byte
+`AT_RANDOM` dell'auxv sono output di un DRBG HMAC-SHA256
+(counter mode, ratchet per blocco, `kernel/random_core.h`)
+seedato a boot da `kernel/random.c`. La forza e' quella
+della sorgente dichiarata nella riga di boot
+`RANDOM source=... entropy_est_bits=...`:
+
+- **rdseed** (CPUID leaf 7 EBX.18): seed 256 bit da RDSEED.
+  In QEMU TCG (harness con `+rdseed,+rdrand`) e' backed
+  dall'host getrandom: classe crittografica, fiducia
+  nell'host/CPU dichiarata.
+- **rdrand** (leaf 1 ECX.30, RDSEED assente o fallente):
+  seed 256 bit dall'output condizionato del DRNG CPU.
+- **weak-jitter** (nessun RNG hardware, es. `qemu64` senza
+  flag o CPU vecchia): solo jitter TSC misurato a boot
+  (distinct low-byte su 512 campioni, stima cappata a
+  <=16 bit; misurato 5-9 distinct nei boot TCG di prova,
+  stima dichiarata 1 bit) piu'
+  mixing continuo del jitter IRQ del timer (non
+  quantificato, mai contato). **Non e' un CSPRNG** in
+  questa configurazione: output vario ma modellabile da
+  chi conosce timing/boot; non usarlo per chiavi. Le libc
+  lo ricevono comunque (canary/hash seed), come prima ma
+  con dichiarazione esplicita della classe.
+
+Reseed: hardware fresco ogni 1 MiB di output o 60 s;
+jitter IRQ mischiato a blocchi di >=64 campioni. Niente
+virtio-rng: NOT TESTED/assente, non un successo finto.
+GRND_RANDOM/GRND_NONBLOCK accettati sulla stessa sorgente
+(pool seedato a boot, mai bloccante); len > 1 MiB EINVAL.
+
+**ASLR per-exec** (draw dal DRBG, granularita' pagina):
+stack top 18 bit (finestra 1 GiB sotto 0x7FFFFFFFE000),
+inizio arena mmap anon 28 bit (1 TiB sopra 0x700000000000),
+bias PIE ET_DYN ~17 bit (finestra [0x10000000,0x30000000)
+meno immagine e finestra brk 16 MiB: mai collisioni ne'
+exec falliti per piazzamento), bias interp ~17 bit
+([0x30000000,0x50000000) meno immagine; AT_BASE = bias).
+Fork eredita il layout, execve ri-tira tutto. Limiti
+dichiarati: ET_EXEC e PE preferred-base fissi (come Linux
+senza PIE), brk eredita solo l'entropia PIE, niente KASLR,
+con seed weak-jitter il piazzamento e' vario ma prevedibile
+a chi modella il seed. Prova: `musl-hardening` exit 56
+(static-PIE: finestre, exec-self con stack/mmap/main/
+AT_RANDOM diversi, puntatori ostili EFAULT).
+
+**SMAP/SMEP**: CR4.SMEP+SMAP attivi se CPUID leaf 7 li
+dichiara (log `HARDENING smap=on smep=on`; in QEMU serve
+`+smap,+smep`, gia' in run-qemu/boot harness). L'unico
+accesso ring-0 a pagine user e' `copy_user_chunked`
+(validato per pagina + cli): stac/clac attorno al chunk
+esatto. Entry chiuse: SFMASK include AC, clac in
+isr_dispatch (AC via popf), sigreturn azzera AC. AP
+allineati al BSP. Senza feature CPU: off, dichiarato nel
+log, validazione puntatori invariata (EFAULT provato da
+musl-hardening in entrambe le configurazioni). Hardware
+reale NOT TESTED.
 
 ## Confine di privilegio (ADR-010)
 
@@ -200,8 +249,9 @@ restano enforced).
 - Kill da segnale fatale di un task bloccato dentro una syscall
   (mutex/IPC) e' rinviata al ritorno dalla syscall: ucciderlo
   con lock kernel tenuti wedgerebbe il sistema (review M11).
-- Niente **SMAP/SMEP** verificato, niente **KASLR/ASLR**, niente
-  stack protector kernel, random non crittografico.
+- Niente **KASLR**, niente stack protector kernel; SMAP/SMEP,
+  ASLR user e random crittografico solo con le feature CPU
+  dichiarate sopra (weak-jitter altrimenti).
 - Verifica Ed25519 non constant-time (solo input pubblici; non
   riusare per firma o segreti).
 - TushiFS senza journaling (power-loss NOT TESTED), permessi senza

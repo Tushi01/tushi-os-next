@@ -18,6 +18,22 @@ Baseline dopo integrazione: **host 1084 PASS / 0 FAIL**
 (17 suite; 1061 base +23 check timestamp host),
 **boot 188/0/0** (187 base +1 check timestamps).
 Internet reale/slirp egress NOT TESTED.
+
+Track E hardening (branch feat/next-hardening su 30692cc):
+DRBG HMAC-SHA256 per getrandom//dev/random/AT_RANDOM, seed
+RDSEED/RDRAND se CPUID li dichiara (256 bit; QEMU harness
+`+rdrand,+rdseed,+smap,+smep`, TCG backed da host getrandom)
+altrimenti weak-jitter dichiarato (misurato distinct 5-9,
+stima 1 bit, NON CSPRNG); ASLR per-exec stack 18 bit / mmap
+28 bit / PIE+interp ~17 bit; SMAP/SMEP CR4 se CPUID li
+dichiara, stac/clac solo in copy_user_chunked. Prova:
+musl-hardening exit 56 (finestre, exec-self diverso,
+puntatori ostili EFAULT) + stage M6 completo verde in boot
+mirato (musl/BusyBox/tools/glibc/desktop) in entrambe le
+configurazioni CPU; host **1056 PASS / 0 FAIL** (18 suite,
++19 random). Boot suite completa NON rieseguita in questo
+track: atteso 183 check (+1 hardening). Dettaglio e limiti:
+SECURITY.md.
 Dettaglio finding: SECURITY.md. Dettaglio syscall/runtime/app:
 LINUX_SYSCALL_STATUS.md, LINUX_RUNTIME.md,
 LINUX_APPLICATION_MATRIX.md, LINUX_COMPATIBILITY_STATUS.md.
