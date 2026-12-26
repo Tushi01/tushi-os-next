@@ -32,9 +32,10 @@ README/docs, prove insufficienti · `MISSING` assente/non trovato.
 
 ### ⚠️ Asimmetria delle evidenze (leggere prima delle tabelle)
 
-1. **FreeTNU non è stato buildato né eseguito in questo audit.** Il clone ha
-   fallito un controllo di rischio esecuzione: solo lettura testo, nessuna
-   esecuzione. Per FreeTNU `TESTED` significa quindi *"esiste un test
+1. **FreeTNU non è stato buildato né eseguito in questo audit** (solo
+   lettura testo del clone). I benchmark QEMU FreeTNU sono stati cancellati
+   per decisione di Tushi (2026-12-26 19:10 CET): TCG senza KVM, valore
+   limitato; confronto serio rimandato a hardware reale. Per FreeTNU `TESTED` significa quindi *"esiste un test
    specifico nel repo"* (path citato), **esito non verificato da noi**.
    Per Tushi `TESTED` significa test QEMU/host con baseline asserita in CI.
    Confrontare i due `TESTED` come equivalenti sarebbe un errore: la colonna
@@ -46,7 +47,7 @@ README/docs, prove insufficienti · `MISSING` assente/non trovato.
 3. README ≠ verificato, per entrambi. Dove docs e codice divergono, vale il
    codice e la divergenza è segnalata (per Tushi: elenco in
    [ARCHITECTURAL_GAP_ANALYSIS.md](ARCHITECTURAL_GAP_ANALYSIS.md) §10).
-4. Nessun benchmark è stato eseguito: tutti `NOT TESTED`
+4. Nessun benchmark è stato eseguito (decisione Tushi, sopra): tutti `NOT TESTED`
    ([BENCHMARK_PLAN.md](BENCHMARK_PLAN.md)). Nessuna riga di questa matrice
    afferma prestazioni.
 
