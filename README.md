@@ -23,9 +23,9 @@ Windows e non e' una simulazione web.
 | M8 — App native | IMPLEMENTATO + TESTATO (screenshot docs/m8-desktop.png) |
 | M9 — Hardware + networking | IMPLEMENTATO + TESTATO in QEMU (AHCI, USB UHCI HID, AC97, virtio-net + stack IPv4; HCL docs/HARDWARE.md, screenshot docs/m9-desktop.png) |
 | M10 — Release engineering | IMPLEMENTATO + TESTATO in QEMU (immagine GPT/ESP FAT32, installer su disco virtuale, update A/B con rollback/recovery, release candidate locale 0.1.0-rc1; screenshot docs/m10-desktop.png) |
-| M11 — Stabilizzazione/sicurezza | IMPLEMENTATO + TESTATO in QEMU (multiuser/capability, update Ed25519, trial boot, Secure Boot OVMF chiavi TEST, APIC/SMP/NVMe; hardware reale NOT TESTED) |
+| M11 — Stabilizzazione/sicurezza | IMPLEMENTATO + TESTATO in QEMU (multiuser/capability, update Ed25519, trial boot, Secure Boot OVMF chiavi TEST, APIC/SMP/NVMe); hardware reale TESTED limitato: primo boot ASUS X541U da USB 2026-12-26 (bootloader UEFI/kernel/GOP/mappa RAM, schermata identità statica; desktop da USB/xHCI/input/storage su hardware reale NOT TESTED, docs/HARDWARE.md) |
 | M12-M14 — Linux foundation/musl/userspace | IMPLEMENTATO + TESTATO in QEMU (execve/dirfd, musl vera statica+dinamica, FHS//dev//proc/symlink) |
-| M15-M20 — Ecosystem/IPC/net/CLI/glibc/Wayland | PARZIALE + TESTATO solo app nominate (BusyBox/Lua/SQLite, socket loopback, pgid/jobctl+MAP_SHARED/shm, glibc sed/grep, Wayland subset; tabella in docs/DEVELOPMENT_STATUS.md) |
+| M15-M20 — Ecosystem/IPC/net/CLI/glibc/Wayland | PARZIALE + TESTATO solo app nominate in QEMU (BusyBox/Lua/SQLite/CPython 3.12, TCP/UDP esterni persistenti vs peer harness + TLS mbedTLS/curl HTTPS vs peer locale, git 2.47.1 senza trasporto remoto, GNU make/tar/gzip, cairo/fontconfig, pgid/jobctl+MAP_SHARED/shm, glibc ld-linux vero + binari Ubuntu nominati, libwayland 1.22/xdg-shell subset, installer che installa l'userspace Linux vero; Internet reale NOT TESTED; tabella in docs/DEVELOPMENT_STATUS.md, baseline host 1103/boot 197) |
 
 Niente viene dichiarato funzionante se non e' implementato **e** testato.
 Dettagli: `ROADMAP.md`. Architettura: `ARCHITECTURE.md`.
@@ -47,6 +47,7 @@ Tushi OS NEXT e' software libero: puoi ridistribuirlo e/o modificarlo
 secondo i termini della GNU General Public License versione 3, come
 pubblicata dalla Free Software Foundation. Vedi `LICENSE` per il testo
 completo. Codice originale del progetto (header UEFI, font e driver
-scritti da noi); musl/glibc/BusyBox/Lua/SQLite sono copie
-build-time da toolchain/sorgenti pinnati per le app di prova
-nominate, nessun blob nel repo (docs/THIRD-PARTY.md).
+scritti da noi); musl/glibc/BusyBox/Lua/SQLite/CPython/git/curl/mbedTLS/
+cairo e le altre librerie nominate sono copie build-time da
+toolchain/sorgenti pinnati per le app di prova nominate,
+nessun blob nel repo (docs/THIRD-PARTY.md).
