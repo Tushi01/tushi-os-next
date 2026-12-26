@@ -110,8 +110,16 @@ void vector_register(uint8_t vector, irq_handler_t fn)
         g_vector_handlers[vector] = fn;
 }
 
+int g_smap_enabled;
+
 void isr_dispatch(regs_t *r)
 {
+    /* A user task can enter with RFLAGS.AC=1 (popf): close
+     * the SMAP window before any handler runs. The asm stub
+     * before this only pushes registers on the kernel stack.
+     * Syscall entry gets the same via SFMASK. */
+    if (g_smap_enabled)
+        hal_clac();
     if (r->int_no < 32) {
         /* Ring-3 fault: terminate only the faulting process (M3).
          * Kernel #BP is resumable; other kernel exceptions fatal. */

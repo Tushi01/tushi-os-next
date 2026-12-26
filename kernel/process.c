@@ -10,6 +10,7 @@
 #include "process.h"
 #include "kernel.h"
 #include "hal.h"
+#include "idt.h"
 #include "log.h"
 #include "serial.h"
 #include "pit.h"
@@ -18,6 +19,7 @@
 #include "pe32.h"
 #include "tushi/syscall.h"
 #include "compat.h"
+#include "random.h"
 
 #define PAGE 4096ULL
 #define USER_STACK_TOP 0x00007FFFFFFFE000ULL
@@ -38,9 +40,50 @@
 #define EXEC_SCRATCH 0xFFFFC00000000000ULL
 #define EXEC_SCRATCH_DLL (EXEC_SCRATCH + 0x800000ULL)
 #define EXEC_IMAGE_MAX (4ULL * 1024 * 1024)
-#define ELF_DYN_BIAS 0x10000000ULL
-#define ELF_INTERP_BIAS 0x30000000ULL
 #define SIG_RESTORER_VA 0x00007FFFE0000000ULL
+
+/* ASLR (track E): per-exec placement entropy, page granular.
+ * Stack top: 18 bits (1 GiB window below USER_STACK_TOP).
+ * mmap arena start: 28 bits (1 TiB window above MMAP_BASE).
+ * PIE main image: window [0x10000000, 0x30000000) minus image
+ * and the 16 MiB brk growth window (~17 bits for small
+ * images); interp: [0x30000000, 0x50000000) minus image.
+ * Draws come from the kernel DRBG; with a weak-jitter seed
+ * the placement is still varied per exec but predictable to
+ * whoever can model the seed (declared in SECURITY.md).
+ * ET_EXEC images and PE preferred bases stay fixed, as on
+ * Linux without PIE; brk inherits PIE entropy only. */
+#define STACK_ASLR_PAGES (1ULL << 18)
+#define MMAP_ASLR_PAGES (1ULL << 28)
+#define PIE_MAIN_MIN 0x10000000ULL
+#define PIE_INTERP_MIN 0x30000000ULL
+#define PIE_INTERP_LIMIT 0x50000000ULL
+#define BRK_WINDOW (16ULL * 1024 * 1024)
+
+static uint64_t align_up(uint64_t v, uint64_t a);
+
+static uint64_t aslr_stack_top(void)
+{
+    return USER_STACK_TOP - random_below(STACK_ASLR_PAGES) * PAGE;
+}
+static uint64_t aslr_mmap_next(void)
+{
+    return MMAP_BASE + random_below(MMAP_ASLR_PAGES) * PAGE;
+}
+/* Random page-aligned bias in [min, limit) such that the
+ * whole image (load_max from vaddr 0) plus `extra` bytes
+ * after it still fit below limit: placement can therefore
+ * never collide with the next window or fail the exec. */
+static uint64_t aslr_pie_bias(uint64_t load_max, uint64_t extra,
+                              uint64_t min, uint64_t limit)
+{
+    uint64_t need = align_up(load_max, PAGE) + extra;
+    if (need >= limit - min)
+        return min; /* oversized image: fixed base, the
+                     * existing overlap checks decide */
+    uint64_t slots = (limit - min - need) / PAGE;
+    return min + random_below(slots) * PAGE;
+}
 
 _Noreturn void enter_user(uint64_t rip, uint64_t rsp, uint64_t arg,
                           uint64_t arg2);
@@ -319,7 +362,7 @@ static uint64_t build_user_stack(process_t *p, int argc,
     /* Static, but only ever called from load_program_image
      * under g_exec_mutex (review H1 audit). */
     static uint8_t buf[8192];
-    uint64_t top = USER_STACK_TOP;
+    uint64_t top = p->stack_top ? p->stack_top : USER_STACK_TOP;
     uint64_t sp = top;
     /* Strings first, growing down from the top. We stage the whole
      * block in buf[] indexed from its end. */
@@ -334,17 +377,10 @@ static uint64_t build_user_stack(process_t *p, int argc,
         while (g_env[envc])
             envc++;
     }
-    /* AT_RANDOM bytes. */
+    /* AT_RANDOM bytes: DRBG output (stack canary / hash
+     * seed material; strength = declared source class). */
     off -= 16;
-    uint64_t rng = pit_ticks() * 0x9e3779b97f4a7c15ULL ^
-                   (uint64_t)(uint32_t)p->task->id * 0xbf58476d1ce4e5b9ULL ^
-                   0x2545f4914f6cdd1dULL;
-    for (int i = 0; i < 16; i++) {
-        rng ^= rng << 13;
-        rng ^= rng >> 7;
-        rng ^= rng << 17;
-        buf[off + i] = (uint8_t)rng;
-    }
+    random_fill(buf + off, 16);
     uint64_t random_va = top - (sizeof(buf) - off);
     for (int i = envc - 1; i >= 0; i--) {
         uint64_t n = kstrlen(envp[i]) + 1;
@@ -641,9 +677,10 @@ static int win_range_free(process_t *p, uint64_t base, uint64_t size)
         return 0;
     /* Fixed regions: TEB/PEB/heap/stub/TLS blocks, stack, mmap
      * bump arena and the signal restorer page. */
-    static const uint64_t fixed[][2] = {
+    uint64_t stop = p->stack_top ? p->stack_top : USER_STACK_TOP;
+    const uint64_t fixed[][2] = {
         {WIN_REGION, WIN_TLS_BLOCK_BASE + 0x100000ULL},
-        {USER_STACK_TOP - USER_STACK_PAGES * PAGE, USER_STACK_TOP},
+        {stop - USER_STACK_PAGES * PAGE, stop},
         {MMAP_BASE, MMAP_LIMIT},
         {SIG_RESTORER_VA, SIG_RESTORER_VA + PAGE},
     };
@@ -1087,8 +1124,9 @@ static int setup_windows_env(process_t *p, uint64_t image_base,
         return rc;
     uint8_t teb[0x100];
     memset(teb, 0, sizeof(teb));
-    uint64_t stack_base = USER_STACK_TOP;
-    uint64_t stack_limit = USER_STACK_TOP - USER_STACK_PAGES * PAGE;
+    uint64_t stack_base = p->stack_top ? p->stack_top
+                                       : USER_STACK_TOP;
+    uint64_t stack_limit = stack_base - USER_STACK_PAGES * PAGE;
     memcpy(teb + 0x08, &stack_base, 8);   /* NtTib.StackBase */
     memcpy(teb + 0x10, &stack_limit, 8);  /* NtTib.StackLimit */
     uint64_t self = WIN_TEB;
@@ -1522,7 +1560,8 @@ static process_t *proc_begin_stack(const char *name, int uid, int gid,
         }
         t->did_exec = 1;
     }
-    p->mmap_next = MMAP_BASE;
+    p->mmap_next = aslr_mmap_next();
+    p->stack_top = with_stack ? aslr_stack_top() : 0;
 
     uint64_t pml4 = frame_alloc_zero();
     if (!pml4 || proc_track(p, pml4) != 0) {
@@ -1540,7 +1579,7 @@ static process_t *proc_begin_stack(const char *name, int uid, int gid,
     vmm_t v;
     proc_vmm(p, &v);
     for (uint32_t i = 0; with_stack && i < USER_STACK_PAGES; i++) {
-        uint64_t va = USER_STACK_TOP - (uint64_t)(i + 1) * PAGE;
+        uint64_t va = p->stack_top - (uint64_t)(i + 1) * PAGE;
         int rc = map_user_page(p, &v, va,
                                VMM_PRESENT | VMM_USER | VMM_WRITE |
                                    VMM_NX);
@@ -1603,7 +1642,7 @@ int process_create(const uint8_t *elf, uint64_t elf_size, uint64_t arg,
     p->entry = entry;
     p->arg = arg;
     p->arg2 = 0;
-    p->user_stack_top = USER_STACK_TOP - 8; /* rsp%16==8 legacy */
+    p->user_stack_top = p->stack_top - 8; /* rsp%16==8 legacy */
     p->task->personality = PERSONALITY_NATIVE;
     p->brk_base = p->brk_cur = align_up(info.load_max, PAGE);
     return proc_start(p);
@@ -1779,7 +1818,11 @@ static int load_program_image(process_t *p, const char *path,
             goto out_fail;
         }
         uint64_t bias = (info.type == 3 && info.load_min < PAGE)
-                            ? ELF_DYN_BIAS : 0;
+                            ? aslr_pie_bias(info.load_max,
+                                            BRK_WINDOW,
+                                            PIE_MAIN_MIN,
+                                            PIE_INTERP_MIN)
+                            : 0;
         uint64_t entry = 0;
         rc = load_elf_image(p, buf, size, bias, &info, &entry);
         if (rc != 0)
@@ -1855,8 +1898,11 @@ static int load_program_image(process_t *p, const char *path,
                      * page granularity (review M13 M4): mapping
                      * rounds to pages, so byte ranges that only
                      * share a page still collide. */
-                    uint64_t i0 = ELF_INTERP_BIAS + iinfo.load_min;
-                    uint64_t i1 = ELF_INTERP_BIAS + iinfo.load_max;
+                    uint64_t ibias = aslr_pie_bias(
+                        iinfo.load_max, 0, PIE_INTERP_MIN,
+                        PIE_INTERP_LIMIT);
+                    uint64_t i0 = ibias + iinfo.load_min;
+                    uint64_t i1 = ibias + iinfo.load_max;
                     uint64_t m0 = bias + info.load_min;
                     uint64_t m1 = bias + info.load_max;
                     uint64_t brk0 = align_up(m1, PAGE);
@@ -1867,12 +1913,11 @@ static int load_program_image(process_t *p, const char *path,
                         rc = -TUSHI_ENOEXEC;
                     else {
                         rc = load_elf_image(p, ibuf, isize,
-                                            ELF_INTERP_BIAS,
-                                            &iinfo, &entry);
+                                            ibias, &iinfo, &entry);
                         if (rc == 0)
                             /* AT_BASE is the load bias, not
                              * bias+load_min (review M13 M4). */
-                            interp_base = ELF_INTERP_BIAS;
+                            interp_base = ibias;
                     }
                 }
                 scratch_free(EXEC_SCRATCH_DLL, inframes);
@@ -1944,11 +1989,11 @@ static int load_program_image(process_t *p, const char *path,
         *personality_out = PERSONALITY_WINDOWS;
         /* Fake return address 0 at [rsp], rsp%16==8 like a call. */
         uint64_t zero = 0;
-        if (proc_write_bytes(p, USER_STACK_TOP - 8, &zero, 8) != 0) {
+        if (proc_write_bytes(p, p->stack_top - 8, &zero, 8) != 0) {
             rc = -TUSHI_ENOEXEC;
             goto out_fail;
         }
-        p->user_stack_top = USER_STACK_TOP - 8;
+        p->user_stack_top = p->stack_top - 8;
         p->arg = base;   /* RCX = image base */
         p->arg2 = p->peb; /* RDX = PEB */
     } else {
@@ -2012,7 +2057,8 @@ static process_t *proc_alloc_image(task_t *borrowed, int *err)
     p->task = borrowed;
     p->refcount = 1;
     p->leader_pid = borrowed->id;
-    p->mmap_next = MMAP_BASE;
+    p->mmap_next = aslr_mmap_next();
+    p->stack_top = aslr_stack_top();
     mutex_init(&p->fd_mutex); /* itimer stays disarmed (M2) */
     uint64_t pml4 = frame_alloc_zero();
     if (!pml4 || proc_track(p, pml4) != 0) {
@@ -2030,7 +2076,7 @@ static process_t *proc_alloc_image(task_t *borrowed, int *err)
     vmm_t v;
     proc_vmm(p, &v);
     for (uint32_t i = 0; i < USER_STACK_PAGES; i++) {
-        uint64_t va = USER_STACK_TOP - (uint64_t)(i + 1) * PAGE;
+        uint64_t va = p->stack_top - (uint64_t)(i + 1) * PAGE;
         if (map_user_page(p, &v, va,
                           VMM_PRESENT | VMM_USER | VMM_WRITE |
                               VMM_NX) != 0) {
@@ -2535,12 +2581,21 @@ static int copy_user_chunked(uint64_t user, void *kern, uint64_t len,
             return -TUSHI_EFAULT;
         uint64_t flags = hal_read_rflags();
         hal_cli();
+        /* The one sanctioned ring-0 access to user pages:
+         * open the SMAP window for exactly this validated,
+         * interrupt-masked chunk, then close it. Some
+         * callers pass a user VA as the "kernel" side too
+         * (memfd map_addr); AC covers both. */
+        if (g_smap_enabled)
+            hal_stac();
         if (to_user)
             memcpy((void *)(uintptr_t)cur,
                    (const uint8_t *)kern + done, (size_t)chunk);
         else
             memcpy((uint8_t *)kern + done,
                    (const void *)(uintptr_t)cur, (size_t)chunk);
+        if (g_smap_enabled)
+            hal_clac();
         if (flags & (1ULL << 9))
             hal_sti();
         done += chunk;
@@ -2735,6 +2790,7 @@ int process_fork_stack(syscall_frame_t *frame, uint64_t child_stack)
     child->brk_base = pp->brk_base;
     child->brk_cur = pp->brk_cur;
     child->mmap_next = pp->mmap_next;
+    child->stack_top = pp->stack_top; /* fork keeps layout */
     child->peb = pp->peb;
     child->teb = pp->teb;
     child->sig_restorer_va = pp->sig_restorer_va;

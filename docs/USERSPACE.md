@@ -21,7 +21,7 @@ restano solo per i self-test M3/M4 dichiarati.
 Stack iniziale SysV: `[rsp]=argc`, argv, NULL, envp
 (`PATH=/bin`, `TERM=serial`, `HOME=/`), NULL, auxv
 (AT_PHDR/PHENT/PHNUM/PAGESZ/ENTRY/UID/EUID/GID/EGID/RANDOM).
-AT_RANDOM e' xorshift da tick/pid: non crittografico.
+AT_RANDOM e' output del DRBG kernel (sorgente dichiarata a boot, SECURITY.md).
 
 ## Syscall native (ABI v1, ADR-007/008)
 

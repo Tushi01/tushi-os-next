@@ -42,6 +42,7 @@
 #include "acpi.h"
 #include "apic.h"
 #include "smp.h"
+#include "random.h"
 #include "hwinfo.h"
 
 #ifndef FAULT_MODE
@@ -344,8 +345,23 @@ static void cpu_enable_protections(void)
     hal_wrmsr(HAL_MSR_PAT, 0x0007040100070406ULL); /* PA4=WC, rest default */
     /* PAE|PGE|OSFXSR|OSXMMEXCPT: FXSAVE/FXRSTOR + SSE for ring 3,
      * saved/restored per task by the scheduler (M3 review). */
-    hal_write_cr4(hal_read_cr4() | (1ULL << 5) | (1ULL << 7) |
-                  (1ULL << 9) | (1ULL << 10));
+    uint64_t cr4 = hal_read_cr4() | (1ULL << 5) | (1ULL << 7) |
+                   (1ULL << 9) | (1ULL << 10);
+    /* SMEP/SMAP when CPUID advertises them (track E): ring 0
+     * may not execute or touch user pages outside the
+     * stac/clac window in copy_user_chunked. QEMU qemu64
+     * needs +smap,+smep (scripts/run-qemu.sh); without the
+     * feature this stays off and the log says so. */
+    cpu_hardening_t hf = cpu_hardening_features();
+    if (hf.smep)
+        cr4 |= HAL_CR4_SMEP;
+    if (hf.smap) {
+        cr4 |= HAL_CR4_SMAP;
+        g_smap_enabled = 1;
+    }
+    hal_write_cr4(cr4);
+    klog(LOG_INFO, "hardening", "HARDENING smap=%s smep=%s",
+         hf.smap ? "on" : "off", hf.smep ? "on" : "off");
     hal_write_cr0((hal_read_cr0() | HAL_CR0_WP | (1ULL << 1)) &
                   ~(1ULL << 2)); /* WP|MP, EM=0 */
     hal_write_cr3(g_vmm.pml4_phys); /* flush stale PAT/TLB state */
@@ -821,6 +837,9 @@ void kernel_main_high(void)
 
     pic_remap();
     pit_init(100);
+    /* Entropy before any process exists: AT_RANDOM, ASLR and
+     * getrandom all draw from this DRBG (track E). */
+    random_init();
     hal_sti();
     __asm__ volatile("int3"); /* resumable #BP self-test */
     serial_puts("IDT-OK\n");

@@ -6,9 +6,9 @@
  *   null    read = EOF, write discards
  *   zero    read = zero bytes, write discards
  *   full    read = zero bytes, write = ENOSPC
- *   random  read = bytes from the kernel xorshift generator,
- *   urandom same generator: NOT cryptographic (declared in
- *           SECURITY.md, same source as getrandom)
+ *   random  read = bytes from the kernel DRBG (random.c),
+ *   urandom same DRBG as getrandom; strength is the boot-
+ *           declared source class (SECURITY.md)
  *   tty     the serial console (COM1): read/write go to the
  *           same UART ring/serial lock as fd 0/1/2. There is
  *           no termios/line discipline: TCGETS is ENOTTY and

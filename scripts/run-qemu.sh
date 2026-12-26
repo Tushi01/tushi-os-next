@@ -12,7 +12,7 @@ OVMF_VARS_SRC=${OVMF_VARS:-/usr/share/OVMF/OVMF_VARS_4M.fd}
 [ -f "$OVMF_VARS_SRC" ] || OVMF_VARS_SRC=/usr/share/OVMF/OVMF_VARS.fd
 mkdir -p build
 cp "$OVMF_VARS_SRC" build/OVMF_VARS.fd
-set -- -machine q35 -m 256 -cpu qemu64 \
+set -- -machine q35 -m 256 -cpu qemu64,+rdrand,+rdseed,+smap,+smep \
     -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE" \
     -drive if=pflash,format=raw,file=build/OVMF_VARS.fd \
     -drive format=raw,file="$IMG" \

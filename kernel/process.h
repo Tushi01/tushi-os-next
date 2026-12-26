@@ -56,6 +56,7 @@ typedef struct process {
     uint64_t pml4_phys;
     uint64_t entry;
     uint64_t user_stack_top; /* initial RSP in ring 3 */
+    uint64_t stack_top;      /* ASLR-randomized stack VMA top */
     uint64_t arg;            /* RDI/RCX at entry */
     uint64_t arg2;           /* RSI/RDX at entry */
     uint64_t image_base;     /* loaded image base VA */

@@ -26,6 +26,7 @@
 #include "ipc_sock.h"
 #include "path_resolve.h"
 #include "tushifs.h" /* statfs geometry (SWARM2 track E) */
+#include "random.h"
 
 /* Frame built by syscall_entry (arch/x86_64/switch.S); the type
  * lives in compat.h so signal delivery can rewrite it. */
@@ -59,7 +60,7 @@ void syscall_init(uint64_t init_kernel_rsp)
     hal_wrmsr(MSR_FS_BASE, 0);
     hal_wrmsr(MSR_STAR, (0x10ULL << 48) | (0x08ULL << 32));
     hal_wrmsr(MSR_LSTAR, (uint64_t)(uintptr_t)syscall_entry);
-    hal_wrmsr(MSR_SFMASK, 0x700);
+    hal_wrmsr(MSR_SFMASK, 0x700 | HAL_RFLAGS_AC); /* TF|IF|DF|AC: syscall entry closes the SMAP window */
     hal_wrmsr(HAL_MSR_EFER, hal_rdmsr(HAL_MSR_EFER) | EFER_SCE);
     /* Serial RX for stdin (M5): IRQ4 into the ring buffer. */
     irq_register(4, serial_irq);
@@ -1028,43 +1029,26 @@ static int64_t linux_stat_common(uint64_t user_path, uint64_t user_buf,
     return linux_stat_fill(&st, linux_mode_of(&st), user_buf);
 }
 
-static uint64_t g_random_state;
+/* getrandom: DRBG output (kernel/random.c). Strength is the
+ * declared source class from the boot log / SECURITY.md:
+ * cryptographic with RDSEED/RDRAND, weak-jitter otherwise.
+ * GRND_RANDOM/GRND_NONBLOCK accepted with the same source
+ * (the pool is seeded at boot, never blocks). */
 static int64_t linux_getrandom(uint64_t user_buf, uint64_t len)
 {
-    if (len > 4096)
+    if (len > 1024ULL * 1024)
         return -L_EINVAL;
     if (!user_range_writable(user_buf, len))
         return -L_EFAULT;
-    if (!g_random_state) {
-        uint32_t lo, hi;
-        __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
-        g_random_state = ((uint64_t)hi << 32 | lo) ^
-                         pit_ticks() * 0x9e3779b97f4a7c15ULL;
-        if (!g_random_state)
-            g_random_state = 0x123456789abcdefULL;
-    }
-    g_random_state ^= (uint64_t)task_current()->id *
-                      0x2545f4914f6cdd1dULL;
     uint8_t buf[256];
     uint64_t done = 0;
     while (done < len) {
         uint64_t chunk = len - done;
         if (chunk > sizeof(buf))
             chunk = sizeof(buf);
-        /* Generate under cli: the shared state must not be
-         * interleaved by a preempted second caller. */
-        uint64_t fl = hal_read_rflags();
-        hal_cli();
-        for (uint64_t i = 0; i < chunk; i++) {
-            g_random_state ^= g_random_state << 13;
-            g_random_state ^= g_random_state >> 7;
-            g_random_state ^= g_random_state << 17;
-            buf[i] = (uint8_t)(g_random_state >> 32);
-        }
-        if (fl & (1ULL << 9))
-            hal_sti();
+        random_fill(buf, chunk);
         if (copy_to_user(user_buf + done, buf, chunk) != 0)
-            return -L_EFAULT;
+            return done ? (int64_t)done : -L_EFAULT;
         done += chunk;
     }
     return (int64_t)len;
@@ -4874,9 +4858,8 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         return linux_utimens_common(t, -100, a1, 1, 0,
                                     am, &at, mm, &mt);
     }
-    case 318: /* getrandom: flags validated; the generator is
-                 non-cryptographic (declared), GRND_RANDOM is
-                 accepted with the same source */
+    case 318: /* getrandom: flags validated; source class
+                 declared at boot (SECURITY.md) */
         if (a3 & ~(uint64_t)7)
             return -L_EINVAL;
         return linux_getrandom(a1, a2);

@@ -1,6 +1,6 @@
 # Compatibilita' Linux — copertura (M13-M20, audit swarm2 G)
 
-> Stati aggiornati SWARM3 track A timestamp FS integrato (rebase union) su 442e894 WAYLAND2 libwayland vero su main 24cfd08 (SWARM2 track C CPython su glibc2 track E su 30692cc track D tool su main M17, 2026-12-26, host 1081/boot 188, M16+audit G+M17+tools+glibc2+CPython+wayland2 inclusi);
+> Stati aggiornati SWARM2 track E hardening integrato (rebase union) su main 6859b6f (=1a91b65 SWARM3 track A timestamp +3 fix CI PR19) su 442e894 WAYLAND2 su main 24cfd08 (CPython/glibc2/tools/M17, 2026-12-26, host 1103/boot 189, M16+audit G+M17+tools+glibc2+CPython+wayland2+timestamps+hardening inclusi);
 > tabella M13-M20 in docs/DEVELOPMENT_STATUS.md.
 > Tabella syscall completa: docs/LINUX_SYSCALL_STATUS.md;
 > stato generale: docs/LINUX_COMPATIBILITY_STATUS.md.
@@ -38,8 +38,9 @@ BASE/EXECFN/FLAGS/HWCAP vero/CLKTCK=100/SECURE=0`). Per le app
 dinamiche `AT_BASE` = load bias dell'interp (0x30000000,
 anche con load_min != 0: provato da musl-dyn-loadmin),
 `AT_PHDR/AT_ENTRY` quelli del programma principale.
-`AT_RANDOM`/`getrandom` sono xorshift da tick/pid/TSC:
-**non crittografici**, dichiarati (SECURITY.md).
+`AT_RANDOM`/`getrandom` sono output del DRBG kernel
+(RDSEED/RDRAND se CPUID li dichiara, weak-jitter dichiarato
+altrimenti: SECURITY.md).
 
 ## Dynamic linking (ld-tushi, nostro)
 
@@ -165,7 +166,7 @@ provato dalle app musl dinamiche nominate.
 | 203/204/309 | affinity/getcpu | SUPPORTATA+TESTATA | solo CPU 0 dichiarato; mask con altre CPU o size<8 EINVAL, getcpu tcache non-NULL EINVAL (musl-review) |
 | 324 | membarrier | SUPPORTATA+TESTATA | QUERY=0 onesto, resto EINVAL |
 | 334/435 | rseq/clone3 | NON IMPLEMENTATA | ENOSYS onesto, fallback caller |
-| 318 | getrandom | SUPPORTATA+TESTATA | **non crittografico** (xorshift tick/pid/TSC, come AT_RANDOM), dichiarato in SECURITY.md |
+| 318 | getrandom | SUPPORTATA+TESTATA | DRBG HMAC-SHA256, seed RDSEED/RDRAND o weak-jitter dichiarato (SECURITY.md); musl-hardening exit 56 |
 | altro | — | NON IMPLEMENTATA | `-ENOSYS` (provato con 999) |
 
 Path relativi/cwd/dirfd TushiFS; niente `/proc`, `/dev`, symlink. Socket

@@ -1121,7 +1121,7 @@ void signal_deliver_syscall(syscall_frame_t *f)
     f->rdx = sp + UCONTEXT_OFF;
     f->rcx = handler;
     f->user_rsp = sp;
-    f->r11 = (ctx.rflags & ~0x100ULL) | 0x202ULL; /* IF on, TF off */
+    f->r11 = (ctx.rflags & ~0x40100ULL) | 0x202ULL; /* IF on, TF+AC off */
 }
 
 int signal_deliver_regs(regs_t *r, int forced_sig)
@@ -1157,7 +1157,7 @@ int signal_deliver_regs(regs_t *r, int forced_sig)
     r->rdx = sp + UCONTEXT_OFF;
     r->rip = handler;
     r->rsp = sp;
-    r->rflags = (ctx.rflags & ~0x100ULL) | 0x202ULL;
+    r->rflags = (ctx.rflags & ~0x40100ULL) | 0x202ULL;
     return 1;
 }
 
@@ -1200,7 +1200,7 @@ int64_t signal_sigreturn(syscall_frame_t *f)
         }
     }
     f->r8 = gregs[0]; f->r9 = gregs[1]; f->r10 = gregs[2];
-    f->r11 = (rflags & ~0x100ULL) | 0x202ULL;
+    f->r11 = (rflags & ~0x40100ULL) | 0x202ULL;
     f->r12 = gregs[4]; f->r13 = gregs[5]; f->r14 = gregs[6];
     f->r15 = gregs[7]; f->rdi = gregs[8]; f->rsi = gregs[9];
     f->rbp = gregs[10]; f->rbx = gregs[11]; f->rdx = gregs[12];

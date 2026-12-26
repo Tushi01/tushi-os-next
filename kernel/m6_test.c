@@ -193,6 +193,7 @@ int m6_selftest(int level)
             {"/bin/musl-epoll", 48},
             {"/bin/musl-unix", 49},
             {"/bin/musl-inet", 50},
+            {"/bin/musl-hardening", 56},
         };
         for (unsigned i = 0;
              i < sizeof(musl_static) / sizeof(musl_static[0]);

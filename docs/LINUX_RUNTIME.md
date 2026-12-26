@@ -7,7 +7,7 @@ Come un binario Linux gira su Tushi OS NEXT (musl M13, glibc M19, audit G 2026-1
 ELF64 x86-64 ET_EXEC/ET_DYN senza PT_NOTE Tushi = personality
 Linux (`kernel/process.c:load_program_image`). Segmenti PT_LOAD
 mappati W^X (W+X mai), bias 0x10000000 per ET_DYN con
-load_min < 1 pagina, interp a bias 0x30000000. PT_DYNAMIC senza
+load_min < 1 pagina, interp a bias ASLR in [0x30000000,0x50000000). PT_DYNAMIC senza
 interp su ET_DYN = static-PIE self-relocante, gira (musl
 `-static-pie` provato); su ET_EXEC = ENOEXEC.
 
@@ -39,10 +39,13 @@ lo overflowava, fix guidato SWARM2 track C) con guard implicita. Auxv: AT_PHDR/
 PHENT/PHNUM/PAGESZ/ENTRY/UID/EUID/GID/EGID/RANDOM/BASE/EXECFN/
 FLAGS=0/HWCAP (CPUID leaf1 EDX vero)/CLKTCK=100/SECURE=0/NULL.
 Per le app dinamiche AT_PHDR/AT_ENTRY sono del programma
-principale, AT_BASE e' il load bias dell'interp (0x30000000,
+principale, AT_BASE e' il load bias ASLR dell'interp,
 anche con load_min != 0: fixture interp-loadmin exit 47).
-AT_RANDOM e' xorshift da tick/pid: non crittografico,
-dichiarato (SECURITY.md). Env di
+AT_RANDOM e' output del DRBG kernel; forza = sorgente
+dichiarata a boot (rdseed/rdrand crittografica, weak-jitter
+altrimenti: SECURITY.md). ASLR per-exec: stack 18 bit, mmap
+28 bit, bias PIE/interp ~17 bit (AT_BASE nel range
+[0x30000000,0x50000000)). Env di
 default allo spawn kernel: PATH/TERM/HOME/USER fissi; execve usa
 argv/envp del chiamante (max 32+32).
 
@@ -183,7 +186,7 @@ PROT_NONE, reloc RELA/GOT/PLT lazy, IRELATIVE/IFUNC
 need/def, TLS con DTV e `__tls_get_addr`, RELRO via mprotect
 (osservato su libc/ld-linux/exe), ctor/init array, poi
 `__libc_start_main`. Il kernel fornisce: PT_INTERP
-generalizzato (interp ET_DYN a bias 0x30000000, AT_BASE),
+generalizzato (interp ET_DYN a bias ASLR, AT_BASE=bias),
 auxv (AT_PHDR/ENTRY/BASE/RANDOM/HWCAP/PAGESZ/UID...; niente
 AT_SYSINFO_EHDR: nessun vDSO, glibc ricade sulle syscall,
 provato), arch_prctl SET_FS, set_tid_address,

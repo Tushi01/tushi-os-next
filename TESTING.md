@@ -3,19 +3,19 @@
 Regole: ogni feature ha una strategia di test; SKIP non e' mai PASS;
 un test non eseguito si dichiara NOT TESTED.
 
-## Suite (stato attuale M13-M20 + audit swarm2 G + tools track D + glibc2 track E)
+## Suite (stato attuale M13-M20 + audit swarm2 G + tools track D + glibc2 track E + hardening track E)
 
-1. **Host unit test** (`make test-host`, 17 suite in `tests/host/`,
+1. **Host unit test** (`make test-host`, 18 suite in `tests/host/`,
    ASan/UBSan): logica pura condivisa — ELF64/PE32+ ostili, PMM/VMM/
    heap/GDT/IDT, PCI/VirtIO decode, TushiFS, FAT32+SHA256/legacy
    pkg rifiutato, GPT, ACPI, net parser, gfx/scancode,
    AHCI/UHCI/AC97/NVMe decode, **security** (cred/capability,
    SHA-512 FIPS, Ed25519 RFC 8032 + negativi, pacchetto v2).
-   Baseline: **1084 PASS / 0 FAIL** totali (1061 base
-   WAYLAND2 su main 24cfd08: 1040 main M16+audit G+M17+
-   tools+glibc2+CPython +21 WAYLAND2 WAYLAND-HOST 31->52;
-   +23 check timestamp TushiFS SWARM3 track A (20 +
-   3 relatime atime==ctime, PR19 round3); fuzz: 920k
+   Baseline: **1103 PASS / 0 FAIL** totali (1084 base
+   main 6859b6f: 1061 WAYLAND2 su main 24cfd08 + 23 check
+   timestamp TushiFS SWARM3 track A incl. 3 relatime
+   atime==ctime PR19 round3; +19 RANDOM-HOST DRBG
+   HMAC-SHA256 SWARM2 track E hardening; fuzz: 920k
    input mutati deterministici su ELF64/PE32+/TushiFS/
    path_resolve/sockaddr/proc-dev/wayland-wire,
    `tools/fuzz.sh [scale]` per run piu' lunghi;
@@ -38,13 +38,13 @@ un test non eseguito si dichiara NOT TESTED.
    `-smp 4` SMP-OK cpus=4 (contatori/IPI/job), fallback `\NOAPIC`
    PIC+PIT, GOP 1024x768 e 1920x1080 via `\video.cfg`
    (screendump dimensioni+pixel, click dock scalato).
-   Baseline: **BOOT-TESTS PASS=188 FAIL=0 SKIP=0** (187
-   base WAYLAND2 su main 24cfd08: 185 main M16+audit G+
-   M17+tools+glibc2+CPython +2 check WAYLAND2 client
-   libwayland vero /bin/musl-wayland-real exit 41 +
-   screendump checker+subsurface gialla; +1 check SWARM3
-   track A timestamps: musl-timestamps exit 55, BusyBox
-   touch, GNU make rebuild-by-mtime, tar restore mtime;
+   Baseline: **BOOT-TESTS PASS=189 FAIL=0 SKIP=0** (188
+   base timestamp su main 6859b6f: 187 WAYLAND2 su main 24cfd08
+   +1 check SWARM3 track A timestamps musl-timestamps
+   exit 55/touch/make-mtime/tar-mtime; +1 check SWARM2
+   track E hardening: musl-hardening exit 56, marker
+   RANDOM source=/HARDENING smap=on smep=on/ASLR addr
+   parent!=child, CPU qemu64,+rdrand,+rdseed,+smap,+smep;
    182 tools su M17, +2 check SWARM2 track E glibc2, +1
    check SWARM2 track C CPython 3.12.12 musl statico
    COMPAT-PYTHON-OK, track D tools COMPAT-TOOLS-OK; M17
@@ -80,13 +80,16 @@ un test non eseguito si dichiara NOT TESTED.
    184/0/0; con SWARM2 track C CPython (+1 check) era
    185/0/0; con WAYLAND2 (libwayland vero, +2 check) era
    187/0/0; con SWARM3 track A timestamp (+1 check) il
-   gate corrente e' 188/0/0 a macchina scarica/CI.
-   Prova integrazione timestamps su 442e894 in worktree:
-   host completa 1081/0 17 suite, build rc=0, boot mirato
-   M6 completo (marker timestamps/touch/make-mtime/
-   tar-mtime + python/glibc2) + secondo boot stesso disco
-   + shell wayland-real LIBWAYLAND-DONE; suite boot
-   completa 188 NOT TESTED in locale, gate CI.
+   gate era 188/0/0; con SWARM2 track E hardening (+1
+   check) il gate corrente e' 189/0/0 a macchina
+   scarica/CI.
+   Prova integrazione hardening su main 6859b6f in worktree:
+   host completa 1103/0 18 suite, build rc=0, boot mirato
+   disco M6 completo (marker hardening/random/ASLR +
+   timestamps/touch/make-mtime/tar-mtime + python/glibc/
+   tools/busybox, nessun MUSL-FAIL/M6-SELFTEST-FAIL/
+   PANIC); suite boot completa 189 NOT TESTED in locale,
+   gate CI.
    Senza QEMU/OVMF la suite esce 1: uno skip non e' un pass.
    Performance compositor misurata in QEMU/TCG (frame full-screen,
    `GFX-OK frame_ticks_x10`, decimi di tick da 10 ms): 1280x800
@@ -345,8 +348,8 @@ trigger push/pull_request/workflow_dispatch, log come artifact
    copiati a build time, `make
    glibc-verify` prerequisito immagine: assenza/divergenza =
    failure rumoroso, mai skip),
-   `make` completa, `make test-host` con assert conteggi: 17 suite,
-   PASS totale >= 1084, FAIL = 0.
+   `make` completa, `make test-host` con assert conteggi: 18 suite,
+   PASS totale >= 1103, FAIL = 0.
 2. **boot** (timeout job 60m, step 50m): apt come sopra +
    qemu-system-x86/ovmf/python3-pil/sbsigntool + pacchetti glibc
    host come sopra (PIL apposta: niente
@@ -356,7 +359,7 @@ trigger push/pull_request/workflow_dispatch, log come artifact
    failure), `make test-boot` — QEMU UEFI M1-M10 inclusi compat
    Linux/Windows, installer e update A/B/rollback/recovery, che
    stanno dentro la suite boot — con assert
-   `BOOT-TESTS PASS>=188 FAIL=0 SKIP=0` (peer M17 su porta
+   `BOOT-TESTS PASS>=189 FAIL=0 SKIP=0` (peer M17 su porta
    host effimera). Artifact: log, seriali,
    screendump PPM, WAV.
 3. **release** (timeout 20m): apt come host (inclusi pacchetti

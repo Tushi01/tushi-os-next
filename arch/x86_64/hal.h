@@ -16,6 +16,12 @@
 /* CR0 bits */
 #define HAL_CR0_WP   (1ull << 16) /* write protect: ring 0 honours RO pages */
 
+/* CR4 bits (track E hardening) */
+#define HAL_CR4_SMEP (1ull << 20) /* ring 0 cannot exec user pages */
+#define HAL_CR4_SMAP (1ull << 21) /* ring 0 cannot touch user pages
+                                   * unless RFLAGS.AC=1 (stac) */
+#define HAL_RFLAGS_AC (1ull << 18)
+
 /* --- port I/O --- */
 
 static inline void hal_outb(uint16_t port, uint8_t value)
@@ -161,6 +167,17 @@ static inline void hal_wrmsr(uint32_t msr, uint64_t value)
                      : "c"(msr), "a"((uint32_t)value),
                        "d"((uint32_t)(value >> 32))
                      : "memory");
+}
+
+/* SMAP user-access window. STAC/CLAC #UD on CPUs without
+ * SMAP, so callers must gate on g_smap_enabled (idt.h). */
+static inline void hal_stac(void)
+{
+    __asm__ volatile("stac" ::: "memory");
+}
+static inline void hal_clac(void)
+{
+    __asm__ volatile("clac" ::: "memory");
 }
 
 /* --- flags --- */

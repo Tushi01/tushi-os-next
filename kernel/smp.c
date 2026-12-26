@@ -8,6 +8,7 @@
 #include "kernel.h"
 #include "log.h"
 #include "pit.h"
+#include "random.h"
 #include "vmm.h"
 
 #define TRAMP_PA 0x8000ULL
@@ -246,6 +247,16 @@ static _Noreturn void ap_entry(int idx)
     /* Same PAT as the BSP (framebuffer WC entry); CR4/EFER/CR0
      * protections were set by the trampoline. */
     hal_wrmsr(HAL_MSR_PAT, 0x0007040100070406ULL);
+    /* Same SMEP/SMAP posture as the BSP (track E). */
+    {
+        cpu_hardening_t hf = cpu_hardening_features();
+        uint64_t cr4 = hal_read_cr4();
+        if (hf.smep)
+            cr4 |= HAL_CR4_SMEP;
+        if (hf.smap)
+            cr4 |= HAL_CR4_SMAP;
+        hal_write_cr4(cr4);
+    }
     ap_load_gdt(idx);
     idt_load();
     apic_init_ap();

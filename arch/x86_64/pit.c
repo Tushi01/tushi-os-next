@@ -4,6 +4,7 @@
 #include "idt.h"
 #include "pic.h"
 #include "apic.h"
+#include "random.h"
 
 #define PIT_CHANNEL0 0x40
 #define PIT_COMMAND  0x43
@@ -26,6 +27,7 @@ void pit_set_tick_callback(void (*cb)(void))
 void pit_tick_isr(void)
 {
     g_ticks++;
+    random_irq_jitter(hal_rdtsc());
     if (g_tick_cb)
         g_tick_cb();
 }

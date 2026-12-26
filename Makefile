@@ -32,7 +32,7 @@ KERN_SRCS := kernel/main.c kernel/log.c kernel/sched.c \
              kernel/process.c kernel/syscall.c kernel/compat.c kernel/ipc_sock.c kernel/display.c kernel/m3_test.c \
              kernel/m4_test.c kernel/m5_test.c kernel/m6_test.c \
              kernel/m9_test.c kernel/net.c kernel/acpi.c kernel/sha256.c \
-             kernel/smp.c kernel/hwinfo.c \
+             kernel/smp.c kernel/hwinfo.c kernel/random.c \
              exec/elf64.c exec/pe32.c \
              drivers/serial.c drivers/ps2.c drivers/pci.c drivers/virtio_blk.c \
              drivers/ahci.c drivers/nvme.c drivers/uhci.c drivers/ac97.c \
@@ -336,7 +336,7 @@ MUSL_STATIC := musl-hello musl-fileio musl-stress \
     musl-wayland musl-wayland-real musl-jobctl musl-net \
     musl-timestamps
 MUSL_DYN := musl-dyn-hello musl-dyn-lib musl-dlopen musl-dyn-tls \
-    musl-static-pie musl-dyn-loadmin
+    musl-static-pie musl-dyn-loadmin musl-hardening
 MUSL_BADINTERP := musl-badinterp-foreign musl-badinterp-malformed \
     musl-badinterp-nonexec musl-badinterp-relative \
     musl-badinterp-etexec musl-badinterp-selfinterp
@@ -475,6 +475,12 @@ $(BUILD)/compat/musl-static-pie: $(MUSL_SRC)/musl_static_pie.c \
 	mkdir -p $(dir $@)
 	$(MUSL_CC) $(MUSL_CFLAGS) -static-pie -o $@ \
 	    $(MUSL_SRC)/musl_static_pie.c
+# Track E hardening app: static-PIE so the PIE bias is visible.
+$(BUILD)/compat/musl-hardening: $(MUSL_SRC)/musl_hardening.c \
+    $(MUSL_SRC)/musl_common.h $(MUSL_TOOLCHAIN_DEPS) | musl-toolchain-check $(BUILD)
+	mkdir -p $(dir $@)
+	$(MUSL_CC) $(MUSL_CFLAGS) -static-pie -o $@ \
+	    $(MUSL_SRC)/musl_hardening.c
 # Real ld-musl + libc.so from the toolchain (same bytes: the
 # interpreter IS libc; DT_NEEDED of dynamic apps is libc.so).
 $(BUILD)/compat/ld-musl-x86_64.so.1: $(wildcard $(MUSL_LIBC)) \
@@ -1050,6 +1056,7 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(BUILD)/compat/musl-badinterp-etexec:/bin/musl-badinterp-etexec \
     $(BUILD)/compat/musl-badinterp-selfinterp:/bin/musl-badinterp-selfinterp \
     $(BUILD)/compat/musl-static-pie:/bin/musl-static-pie \
+    $(BUILD)/compat/musl-hardening:/bin/musl-hardening \
     $(BUILD)/compat/ld-musl-x86_64.so.1:/lib/ld-musl-x86_64.so.1 \
     $(BUILD)/compat/libc.so:/lib/libc.so \
     $(BUILD)/compat/libmusltest.so:/lib/libmusltest.so \
@@ -1237,6 +1244,11 @@ test-host: | $(BUILD)
 	    tests/host/test_wayland.c compositor/wayland_server.c \
 	    -o $(BUILD)/host-tests-wayland
 	./$(BUILD)/host-tests-wayland
+	$(HOST_CC) -std=c11 $(WARN) -fsanitize=address,undefined \
+	    -Ikernel \
+	    tests/host/test_random.c kernel/sha256.c \
+	    -o $(BUILD)/host-tests-random
+	./$(BUILD)/host-tests-random
 
 test-boot: $(ESP) $(FAULT_ELFS) $(BUILD)/disk.img $(BUILD)/disk-m5.img $(BUILD)/tushi-gpt.img
 	$(PYTHON) tests/boot_test.py
