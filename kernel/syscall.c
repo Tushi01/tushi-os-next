@@ -4903,14 +4903,18 @@ static int64_t linux_dispatch(syscall_frame_t *f)
             fd_unpin(encoded);
             return -L_EINVAL;
         }
-        int32_t scm_shm_id = -1;
-        int scm_kind = 0;
+        /* Up to 4 SCM_RIGHTS fds per sendmsg (libwayland batches
+         * every queued fd into one cmsg: two create_pool calls
+         * in one flush carry two memfds). */
+        int32_t scm_ids[4];
+        int scm_kinds[4];
+        int n_scm = 0;
         /* MSG_CMSG_CLOEXEC is consumed here (ancillary fd flags),
          * never passed to the IPC stack. */
         int ipc_msg_flags = (int)(int32_t)a3 & ~0x40000000;
         int anc_cloexec = ((int)(int32_t)a3 & 0x40000000) != 0;
         if (num == 46 && controllen > 0) {
-            /* SCM_RIGHTS: one fd, only on a bridged Wayland
+            /* SCM_RIGHTS: up to 4 fds, only on a bridged Wayland
              * connection: a memfd (translated to the native shm
              * id the desktop maps) or a pipe end (clipboard
              * receive, reference pinned until delivery).
@@ -4924,57 +4928,78 @@ static int64_t linux_dispatch(syscall_frame_t *f)
             }
             int level = (int)(cmsg[1] & 0xffffffffu);
             int type = (int)(cmsg[1] >> 32);
-            int32_t passed_fd;
             if (level != 1 || type != 1 || cmsg[0] < 20 ||
                 cmsg[0] > controllen ||
-                copy_from_user(&passed_fd, control_ptr + 16,
-                               4) != 0) {
+                !wl_is_bridge_client(encoded)) {
                 fd_unpin(encoded);
                 return -L_EINVAL;
             }
-            wl_memfd_t *m = passed_fd >= 0
-                                ? wl_memfd_of(t, passed_fd)
-                                : NULL;
-            if (!wl_is_bridge_client(encoded)) {
+            int want = (int)((cmsg[0] - 16) / 4);
+            if (want < 1 || want > 4) {
                 fd_unpin(encoded);
                 return -L_EINVAL;
             }
-            if (m && m->shm_id != 0 && !m->granted) {
-                scm_shm_id = (int32_t)m->shm_id;
-                scm_kind = WL_FD_KIND_SHM;
-            } else if (passed_fd >= 0 &&
-                       FD_IS_PIPE(wl_fd_encoded(t, passed_fd))) {
-                int pin_flags = 0;
-                int pin = fd_pin(t, passed_fd, &pin_flags);
-                if (!FD_IS_PIPE(pin)) {
-                    fd_unpin(encoded);
-                    return -L_EINVAL;
+            for (int i = 0; i < want; i++) {
+                int32_t passed_fd;
+                if (copy_from_user(&passed_fd,
+                                   control_ptr + 16 + 4 * i,
+                                   4) != 0) {
+                    goto scm_fail;
                 }
-                scm_shm_id = pin; /* encoded pipe, ref held */
-                scm_kind = WL_FD_KIND_PIPE;
-            } else {
-                fd_unpin(encoded);
-                return -L_EINVAL; /* only memfd/pipe pass */
+                wl_memfd_t *m = passed_fd >= 0
+                                    ? wl_memfd_of(t, passed_fd)
+                                    : NULL;
+                if (m && m->shm_id != 0 && !m->granted) {
+                    scm_ids[n_scm] = (int32_t)m->shm_id;
+                    scm_kinds[n_scm] = WL_FD_KIND_SHM;
+                } else if (passed_fd >= 0 &&
+                           FD_IS_PIPE(wl_fd_encoded(t,
+                                                    passed_fd))) {
+                    int pin_flags = 0;
+                    int pin = fd_pin(t, passed_fd, &pin_flags);
+                    if (!FD_IS_PIPE(pin))
+                        goto scm_fail;
+                    scm_ids[n_scm] = pin; /* pipe, ref held */
+                    scm_kinds[n_scm] = WL_FD_KIND_PIPE;
+                } else {
+                    goto scm_fail; /* only memfd/pipe pass */
+                }
+                n_scm++;
             }
             /* Queue before the bytes enter the stream: the
              * desktop pump can then never process create_pool
              * ahead of its fd (fd_queue is FIFO, so attaching
              * to an earlier fragment is harmless). Removed
              * again if the send itself fails. */
-            if (wl_bridge_queue_fd(encoded, scm_shm_id,
-                                   scm_kind) != 0) {
-                if (scm_kind == WL_FD_KIND_PIPE)
-                    fd_unpin(scm_shm_id);
-                fd_unpin(encoded);
-                return -L_EINVAL;
+            for (int i = 0; i < n_scm; i++) {
+                if (wl_bridge_queue_fd(encoded, scm_ids[i],
+                                       scm_kinds[i]) != 0) {
+                    for (int j = 0; j < i; j++)
+                        wl_bridge_unqueue_fd(encoded,
+                                             scm_ids[j],
+                                             scm_kinds[j]);
+                    for (int j = i; j < n_scm; j++)
+                        if (scm_kinds[j] == WL_FD_KIND_PIPE)
+                            fd_unpin(scm_ids[j]);
+                    fd_unpin(encoded);
+                    return -L_EINVAL;
+                }
             }
+            goto scm_done;
+        scm_fail:
+            for (int j = 0; j < n_scm; j++)
+                if (scm_kinds[j] == WL_FD_KIND_PIPE)
+                    fd_unpin(scm_ids[j]);
+            fd_unpin(encoded);
+            return -L_EINVAL;
+        scm_done:;
         }
         struct { uint64_t base, len; } iov[64];
         for (uint64_t i = 0; i < iovlen; i++)
             if (copy_from_user(&iov[i], iov_ptr + i * 16, 16) != 0) {
-                if (scm_kind)
-                    wl_bridge_unqueue_fd(encoded, scm_shm_id,
-                                         scm_kind);
+                for (int j = 0; j < n_scm; j++)
+                    wl_bridge_unqueue_fd(encoded, scm_ids[j],
+                                         scm_kinds[j]);
                 fd_unpin(encoded);
                 return -L_EFAULT;
             }
@@ -4984,9 +5009,9 @@ static int64_t linux_dispatch(syscall_frame_t *f)
             alen = linux_copy_sockaddr_in(t, name_ptr, namelen,
                                           addr);
             if (alen < 0) {
-                if (scm_kind)
-                    wl_bridge_unqueue_fd(encoded, scm_shm_id,
-                                         scm_kind);
+                for (int j = 0; j < n_scm; j++)
+                    wl_bridge_unqueue_fd(encoded, scm_ids[j],
+                                         scm_kinds[j]);
                 fd_unpin(encoded);
                 return alen;
             }
@@ -5098,12 +5123,13 @@ static int64_t linux_dispatch(syscall_frame_t *f)
             }
             mutex_unlock(&msg_mutex);
             fd_unpin(encoded);
-            /* Union audit G + WAYLAND2: src==0 also unqueues
-             * (no SCM queue leak); kind-aware unqueue drops
-             * the pipe pin reference. */
-            if (num == 46 && src <= 0 && scm_kind)
-                wl_bridge_unqueue_fd(encoded, scm_shm_id,
-                                     scm_kind);
+            /* Union audit G + WAYLAND2 multi-fd: src==0 also
+             * unqueues every queued fd (no SCM queue leak);
+             * kind-aware unqueue drops pipe pin references. */
+            if (num == 46 && src <= 0)
+                for (int i = 0; i < n_scm; i++)
+                    wl_bridge_unqueue_fd(encoded, scm_ids[i],
+                                         scm_kinds[i]);
             if (num == 46 && src > 0)
                 wl_bridge_pump();
             return src;
@@ -5118,10 +5144,11 @@ static int64_t linux_dispatch(syscall_frame_t *f)
                                        name_ptr ? addr : NULL,
                                        (uint32_t)alen);
                 if (src < 0) {
-                    if (total == 0 && scm_kind)
-                        wl_bridge_unqueue_fd(encoded,
-                                             scm_shm_id,
-                                             scm_kind);
+                    if (total == 0)
+                        for (int j = 0; j < n_scm; j++)
+                            wl_bridge_unqueue_fd(
+                                encoded, scm_ids[j],
+                                scm_kinds[j]);
                     fd_unpin(encoded);
                     return total ? total : src;
                 }
@@ -5164,10 +5191,12 @@ static int64_t linux_dispatch(syscall_frame_t *f)
             copy_to_user(a2 + 48, &mflags, 4); /* msg_flags */
         }
         fd_unpin(encoded);
-        /* Union: total==0 unqueues even for zero-length iov
-         * (audit G leak fix), kind-aware (WAYLAND2). */
-        if (num == 46 && total == 0 && scm_kind)
-            wl_bridge_unqueue_fd(encoded, scm_shm_id, scm_kind);
+        /* Union: total==0 unqueues all fds even for
+         * zero-length iov (audit G leak fix). */
+        if (num == 46 && total == 0)
+            for (int i = 0; i < n_scm; i++)
+                wl_bridge_unqueue_fd(encoded, scm_ids[i],
+                                     scm_kinds[i]);
         if (num == 46 && total > 0)
             wl_bridge_pump();
         return total;

@@ -160,6 +160,8 @@ typedef struct {
     int fd_head, fd_count;
     uint32_t serial;
     int dead;            /* protocol error / closed: host drops us */
+    uint32_t err_object, err_code; /* last wl_display.error */
+    char err_msg[48];
     int mapped;
     uint32_t toplevel_id;
     uint32_t surface_id;
@@ -199,6 +201,8 @@ void wl_server_feed_fd_kind(wl_server_t *s, int64_t token, int kind);
 /* Feed raw wire bytes from the client. */
 void wl_server_feed(wl_server_t *s, const uint8_t *data, uint32_t len);
 int wl_server_dead(const wl_server_t *s);
+/* Last protocol error as "obj=<id> code=<n> <msg>" (static buf). */
+const char *wl_server_last_error(const wl_server_t *s);
 int wl_server_mapped(const wl_server_t *s);
 /* Host composited the committed buffer(s): complete frame
  * callbacks and release buffers. time_ms is the callback arg. */

@@ -1338,8 +1338,12 @@ static void wl_on_fragment(int64_t pid, const wl_fragment_t *frag)
         wl_client_drop(c, "close");
         return;
     }
-    if (wl_server_dead(c->srv))
+    if (wl_server_dead(c->srv)) {
+        printf("WAYLAND-PROTOCOL-ERROR pid=%d obj=%u code=%u %s\n",
+               (int)pid, c->srv->err_object, c->srv->err_code,
+               wl_server_last_error(c->srv));
         wl_client_drop(c, "protocol-error");
+    }
 }
 /* Tushi key code -> evdev keycode (wl_keyboard.key). */
 static uint32_t wl_evdev_key(int32_t code)

@@ -314,6 +314,18 @@ static void send_error(wl_server_t *s, uint32_t object, uint32_t code,
     out_string(&m, message);
     out_send(s, &m);
     s->dead = 1;
+    s->err_object = object;
+    s->err_code = code;
+    uint32_t i = 0;
+    while (message[i] && i + 1 < sizeof(s->err_msg)) {
+        s->err_msg[i] = message[i];
+        i++;
+    }
+    s->err_msg[i] = 0;
+}
+const char *wl_server_last_error(const wl_server_t *s)
+{
+    return s->err_msg;
 }
 /* wl_display.error codes: 0 invalid_object, 1 invalid_method,
  * 3 implementation. */
