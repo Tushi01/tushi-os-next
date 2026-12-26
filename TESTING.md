@@ -39,7 +39,7 @@ un test non eseguito si dichiara NOT TESTED.
    PIC+PIT, GOP 1024x768 e 1920x1080 via `\video.cfg`
    (screendump dimensioni+pixel, click dock scalato).
    Baseline: **BOOT-TESTS PASS=197 FAIL=0 SKIP=0 attesi**
-   (196 base cairo su f697de9 +1 check SWARM3 track D
+   (196 base cairo su b36aca6 +1 check SWARM3 track D
    installer installed-linux: install+reboot da installato,
    /etc/installed-linux-check.sh INSTALLED-LINUX-OK;
    boot mirato PASS, suite completa da confermare a
@@ -115,8 +115,10 @@ un test non eseguito si dichiara NOT TESTED.
    HTTPS integrato su 350b7e3 (+5 check) il gate era
    194/0/0; con SWARM3 track B git integrato su f905c62
    (+1 check) il gate era 195/0/0; con SWARM3 track C
-   cairo integrato su a00a587 (+1 check) il gate
-   corrente e' 196/0/0 a macchina scarica/CI.
+   cairo integrato su a00a587 (+1 check) il gate era
+   196/0/0; con SWARM3 track D installer integrato su
+   b36aca6 (+1 check installed-linux) il gate corrente
+   e' 197/0/0 attesi a macchina scarica/CI.
    Prova integrazione hardening su main 6859b6f in worktree:
    host completa 1103/0 18 suite, build rc=0, boot mirato
    disco M6 completo (marker hardening/random/ASLR +
@@ -165,6 +167,21 @@ un test non eseguito si dichiara NOT TESTED.
    GTK NOT TESTED (solo stack grafico/font).
    (Su base originaria 30692cc la suite boot completa
    locale track C era 183/0/0 rc=0, host 1037/0.)
+   Prova integrazione installer su b36aca6 in worktree
+   (rebase --onto b36aca6 da f697de9, nessun conflitto;
+   prima integrazione su f697de9 conflitti UNION
+   TESTING/ci/boot_m9m10): host completa 1103/0
+   18 suite (parser CI), make all rc=0 (disk.img 48 MiB,
+   4013/12190 blocchi liberi), boot QEMU mirato installer:
+   install su disco virtuale blank 128 MiB (payload
+   25 MiB, root 86 MiB, INSTALL-OK) + reboot dal solo
+   disco installato (INSTALLED-USER-OK) +
+   /etc/installed-linux-check.sh uid 1000
+   INSTALLED-LINUX-OK + [exit 0], sotto-marker
+   PYTHON/GIT/CAIRO/CA-BUNDLE/CURL-HTTPS/TOUCH/
+   GLIBC-LS/MAWK-OK, nessun INSTALLED-LINUX-FAIL/PANIC;
+   suite boot completa 197 NOT TESTED in locale, gate CI.
+   Solo immagini QEMU, hardware reale NOT TESTED.
    Senza QEMU/OVMF la suite esce 1: uno skip non e' un pass.
    Performance compositor misurata in QEMU/TCG (frame full-screen,
    `GFX-OK frame_ticks_x10`, decimi di tick da 10 ms): 1280x800
@@ -393,8 +410,11 @@ quota shm per processo, lock output seriale unico klog/console.
   boot dal solo disco installato (INSTALLED-USER-OK, desktop
   non-blank, screenshot docs/m10-desktop.png); check userspace
   Linux da installato (`/etc/installed-linux-check.sh` uid 1000:
-  applet BusyBox, make/tar/gzip, curl, Lua, SQLite, sed/grep
-  glibc, ld-musl; INSTALLED-LINUX-OK + exit 0); update corrotto
+  applet BusyBox incl. touch, make/tar/gzip, curl HTTPS +
+  bundle CA, Lua, SQLite, CPython selftest exit 54, git repo
+  cycle, cairo/font exit 55, sed/grep/ls/mawk glibc, ld-musl;
+  INSTALLED-LINUX-OK + sotto-marker PYTHON/GIT/CAIRO/
+  CA-BUNDLE/CURL-HTTPS/TOUCH-OK + exit 0); update corrotto
   rifiutato, update buono
   slot B, reboot slot B, rollback, reboot slot A, KERNEL.ELF
   corrotto host-side -> recovery slot B (RECOVERY-OK).

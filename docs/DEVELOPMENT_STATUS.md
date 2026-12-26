@@ -82,20 +82,32 @@ Dettaglio finding: SECURITY.md. Dettaglio syscall/runtime/app:
 LINUX_SYSCALL_STATUS.md, LINUX_RUNTIME.md,
 LINUX_APPLICATION_MATRIX.md, LINUX_COMPATIBILITY_STATUS.md.
 
-SWARM3 track D (sistema installato completo): l'installer
-copia l'userspace Linux vero (BusyBox+link applet,
-make/tar/gzip/curl, Lua, SQLite, sed/grep glibc,
-ld-musl/libc.so, ld-linux+lib glibc, FHS /etc//proc//dev),
-preflight payload vs root prima di cancellare; prova:
+SWARM3 track D (sistema installato completo), integrato su
+base b36aca6 (main, cairo f697de9 +2 fix CI staging/
+zlib-fetch; python/git/cairo/curl-https/timestamps/
+hardening): l'installer copia l'userspace Linux vero
+(BusyBox+link applet incl. touch/sleep, make/tar/gzip,
+curl HTTPS+bundle CA Mozilla, Lua, SQLite, CPython 3.12 +
+python312.zip, git 2.47.1, cairo-test+font DejaVu+
+fonts.conf, tool glibc sed/grep+glibc2, ld-musl/libc.so,
+ld-linux+lib glibc+locale, FHS /etc//proc//dev), preflight
+payload/cap per-file vs root prima di cancellare; prova:
 install su disco virtuale, reboot da installato,
 `/etc/installed-linux-check.sh` uid 1000 con marker
-INSTALLED-LINUX-OK + exit 0 nel boot test (payload 9 MiB,
-root 86 MiB su disco virtuale 128 MiB). python3/zip NON
-installati: assenti dall'userspace live (dichiarato).
-Prove track: host 1037 PASS/0 FAIL (17 suite), boot mirato
-installer PASS (install+reboot da installato+check); suite
-boot completa attesa 183 (182+1 check nuovo), da confermare
-a integrazione/CI.
+INSTALLED-LINUX-OK + exit 0 nel boot test (sotto-marker
+PYTHON/GIT/CAIRO/CA-BUNDLE/CURL-HTTPS/TOUCH; payload
+25 MiB, root 86 MiB su disco virtuale 128 MiB; copia lenta
+sotto TCG, wait boot test alzato a 600s). Esclusioni dichiarate: binari
+zip/unzip assenti dal live, cert CA di test M17 mai spedito,
+fixture di test live-only. Prove integrazione: host
+1103 PASS/0 FAIL (18 suite, conteggio CI), boot mirato
+installer PASS (install 128 MiB + reboot da solo disco
+installato + check completo, tutti i sotto-marker);
+boot 197 attesi (196 base +1 check installed-linux),
+suite boot completa NON rieseguita in integrazione (gate
+CI); osservato 2x in boot live mirato un TOOLS-FAIL
+tar-mtime-restore preesistente su base (M6, non file
+installer), da riverificare a suite completa/CI.
 Dettaglio: LINUX_APPLICATION_MATRIX.md, installer/README.md.
 
 ## Tabella M13-M20 (stato / prova / gap)
@@ -114,7 +126,7 @@ Dettaglio: LINUX_APPLICATION_MATRIX.md, installer/README.md.
 | M15 ecosystem/BusyBox | PARZIALE+TESTATO (app nominate) | BusyBox 1.37.0 statico musl exit 48 (ash+applet elencati in matrice), Lua 5.4.8 exit 51, SQLite 3.50.4 exit 52 + persistenza | coreutils complete NO, Python NOT TESTED, applet rete/init/vi/tar/touch NOT TESTED, SQLite WAL NO |
 | M16 ABI/IPC + processi | IMPLEMENTATO+TESTATO (subset) | musl-epoll 48, musl-unix 49 (stage G audit: identity/perms), musl-inet 50; epoll/eventfd/timerfd/signalfd/select/pselect veri; musl-jobctl 54 (146 check): pgid/sid+setpgid/setsid regole Linux, stop/cont vero WUNTRACED/WCONTINUED, kill/wait per gruppo, waitid P_PGID, tty fg TIOCGPGRP/TIOCSPGRP+SIGTTIN/SIGTTOU, MAP_SHARED file page-cache+msync/writeback, shm_open POSIX, futex/mutex process-shared | SCM_RIGHTS solo memfd verso Wayland (generico EINVAL), pool 32 oggetti, dgram <=1024 B, ring 4 KiB, epoll 32 entry; job control senza termios/TOSTOP/controlling-tty per sessione/SIGHUP gruppo orfano, WNOWAIT EINVAL; MAP_SHARED anon/FIXED ENOSYS, solo file regolari max 4MiB/8 mapping, munmap shared whole-mapping, oltre EOF zeri non SIGBUS, read/write incoerenti fino a writeback, shm /tmp/.shm-* persiste a reboot e /dev/shm non listabile |
 | M17 networking/TLS | IMPLEMENTATO+TESTATO (QEMU, peer harness) | musl-net exit 53: TCP/UDP esterni persistenti vs peer 10.0.2.2/10.0.2.3, DNS getaddrinfo UDP, refused/RST/timeout/opzioni; musl-tls exit 54: TLS 1.3 Mbed TLS 3.6.2, verifica catena+hostname, wrong-host rifiutato | Internet reale/slirp egress NOT TESTED, listen esterno EOPNOTSUPP, dgram esterno <=1472B senza frammentazione, ring 4 KiB, niente probe keepalive |
-| M18 musl CLI | PARZIALE+TESTATO (app nominate) | BusyBox ash/applet, Lua, SQLite CLI --version, GNU make/tar/gzip + curl HTTP-only exit 54, git 2.47.1+zlib exit 55 (init/config/add/commit/log/status/diff/branch/checkout/merge/fsck) | nessuna suite coreutils nominata oltre BusyBox, shell POSIX di sistema assente (ash solo via BusyBox di prova), locale/keymap assenti, git senza trasporto http/https/ssh (NO_CURL) |
+| M18 musl CLI | PARZIALE+TESTATO (app nominate) | BusyBox ash/applet, Lua, SQLite CLI --version, GNU make/tar/gzip + curl HTTPS exit 54/55, git 2.47.1+zlib exit 55 (init/config/add/commit/log/status/diff/branch/checkout/merge/fsck) | nessuna suite coreutils nominata oltre BusyBox, shell POSIX di sistema assente (ash solo via BusyBox di prova), locale/keymap assenti, git senza trasporto http/https/ssh (NO_CURL) |
 | M19 glibc | PARZIALE+TESTATO (app nominate) | glibc-hello/fileio/pthread exit 51-53 via ld-linux reale, sed/grep di sistema non modificati exit 0 | statfs/sigaltstack/sendfile ENOSYS con fallback, niente ld.so.cache/NSS/locale archive, dlopen moduli glibc NOT TESTED, nessuna claim generica |
 | M20 Wayland | PARZIALE+TESTATO (subset) | host 31 check, musl-wayland exit 39: finestra vera, configure/ack, frame/release, input evdev, screendump pattern | libwayland/client terzi NOT TESTED, niente wl_output/keymap/dmabuf/popup/subsurface/clipboard, una finestra/client, resize WM provato solo host-side |
 

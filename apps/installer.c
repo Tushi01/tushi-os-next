@@ -6,9 +6,12 @@
  * (FAT32: EFI/BOOT/BOOTX64.EFI, KERNEL.ELF slot A, TUSHI.CFG) and a
  * TushiFS root partition with /bin, /lib, /etc, the initial user
  * config and the real Linux userspace the live system carries
- * (BusyBox + applet links, GNU make/tar/gzip, curl, Lua, SQLite,
- * system sed/grep, ld-musl/libc.so, ld-linux + glibc libraries:
- * SWARM3 track D). Payloads come from the live filesystem
+ * (BusyBox + applet links, GNU make/tar/gzip, curl HTTPS + CA
+ * bundle, Lua, SQLite, CPython 3.12 + stdlib zip, git, cairo/
+ * fontconfig + DejaVu font, system glibc tools, ld-musl/libc.so,
+ * ld-linux + glibc libraries: SWARM3 track D, extended at
+ * integration onto the python/git/cairo/curl-https base).
+ * Payloads come from the live filesystem
  * (install dir for bootloader+kernel, bin/lib dirs for the
  * system). Refuses to run without
  * --yes (explicit confirmation), on the mounted root disk, or as
@@ -160,22 +163,47 @@ static const char *const system_files[] = {
 /* Real Linux userspace (SWARM3 track D): the same named apps
  * the live image proves in the M6 self-test, copied so the
  * INSTALLED system is a complete system, not a native-only
- * shell. BusyBox 1.37.0 + GNU make/tar/gzip + curl (HTTP-only)
- * + Lua 5.4.8 + SQLite 3.50.4 are static musl; sed-sys/grep-sys
- * are the unmodified host glibc binaries. NOT installed, by
- * declaration: python3 and zip/unzip do not exist in the live
- * userspace at all (Python NOT TESTED in the matrix, BusyBox
- * built without unzip), so the installer cannot copy them;
- * test fixtures (musl-*, glibc-hello/fileio/pthread,
- * sqlite-test, tools-httpd, busybox/tools test scripts) stay
- * live-only. /bin/sh stays the native Tushi shell (session
- * shell); BusyBox ash is /bin/ash and /bin/busybox sh. */
+ * shell. BusyBox 1.37.0 + GNU make/tar/gzip + curl 8.11.1
+ * (HTTPS, mbedTLS, Mozilla CA bundle at its compiled-in
+ * default path) + Lua 5.4.8 + SQLite 3.50.4 + CPython 3.12.12
+ * (stdlib subset in /usr/lib/python312.zip + os.py landmark +
+ * lib-dynload/.keep, exactly as live) + git 2.47.1 (builtin
+ * subcommands, NO_CURL: no https transport, declared) +
+ * cairo-test (cairo/pixman/fontconfig/freetype stack, DejaVu
+ * Sans font + /etc/fonts/fonts.conf) are static musl;
+ * *-sys are the unmodified host glibc binaries (sed/grep +
+ * glibc2 ls/cat/cp/mkdir/rm/head/wc/mawk). Every file fits
+ * the TushiFS per-file cap (preflight asserts it; git and
+ * python3 are the largest, under 4 MiB). NOT installed, by
+ * declaration: zip/unzip binaries do not exist in the live
+ * userspace (BusyBox built without unzip; archive = tar+gzip,
+ * python312.zip is the CPython stdlib, not a zip tool); the
+ * M17 test CA cert (/etc/ssl/certs/tushi-test-ca.crt) is a
+ * build-time fixture trust anchor and never ships installed;
+ * test fixtures (musl-*, glibc-hello/fileio/pthread/dlopen/
+ * syscall/pthread2, sqlite-test, tools-httpd, busybox/tools/
+ * git/curl-https test scripts) stay live-only. /bin/sh stays
+ * the native Tushi shell (session shell); BusyBox ash is
+ * /bin/ash and /bin/busybox sh. */
 struct payload_file { const char *path; int exec; };
 static const struct payload_file linux_files[] = {
     {"/bin/busybox", 1}, {"/bin/make", 1}, {"/bin/tar", 1},
     {"/bin/gzip", 1}, {"/bin/curl", 1}, {"/bin/lua", 1},
-    {"/bin/sqlite3", 1}, {"/bin/sed-sys", 1}, {"/bin/grep-sys", 1},
-    {"/usr/share/lua/selftest.lua", 0}, {NULL, 0}
+    {"/bin/sqlite3", 1}, {"/bin/python3", 1}, {"/bin/git", 1},
+    {"/bin/cairo-test", 1},
+    {"/bin/sed-sys", 1}, {"/bin/grep-sys", 1},
+    {"/bin/ls-sys", 1}, {"/bin/cat-sys", 1}, {"/bin/cp-sys", 1},
+    {"/bin/mkdir-sys", 1}, {"/bin/rm-sys", 1},
+    {"/bin/head-sys", 1}, {"/bin/wc-sys", 1},
+    {"/bin/mawk-sys", 1},
+    {"/usr/share/lua/selftest.lua", 0},
+    {"/usr/lib/python312.zip", 0},
+    {"/usr/lib/python3.12/os.py", 0},
+    {"/usr/lib/python3.12/lib-dynload/.keep", 0},
+    {"/usr/share/python/selftest.py", 0},
+    {"/usr/share/fonts/DejaVuSans.ttf", 0},
+    {"/etc/fonts/fonts.conf", 0},
+    {"/etc/ssl/certs/ca-certificates.crt", 0}, {NULL, 0}
 };
 
 /* BusyBox applet links (only applets compiled into the live
@@ -186,7 +214,7 @@ static const char *const busybox_applets[] = {
     "ash", "echo", "ls", "cat", "mkdir", "rm", "cp", "mv",
     "grep", "egrep", "fgrep", "sed", "wc", "head", "tail",
     "printf", "test", "true", "false", "pwd", "env", "id",
-    "uname", "date", "tr", NULL
+    "uname", "date", "tr", "touch", "sleep", NULL
 };
 
 /* Compat runtime libraries (review: user32/dynamic loader were
@@ -194,9 +222,11 @@ static const char *const busybox_applets[] = {
  * dynamically linked Linux apps at all), plus the Linux dynamic
  * loaders/libraries sed-sys/grep-sys and any musl-dynamic app
  * need: ld-musl + libc.so (same bytes, as on live), ld-linux +
- * glibc libc and the DT_NEEDED closure of sed/grep (pcre2 for
- * grep, acl/selinux for both). Loaders/libc keep 0755 like the
- * live image. Test apps/fixtures stay live-only. */
+ * glibc libc and the DT_NEEDED closure of the *-sys tools
+ * (pcre2 for grep, acl/selinux/attr for ls/cp/mkdir/rm, libm
+ * for mawk, nss_files + locale C.utf8 for glibc2, libgcc_s).
+ * Loaders/libc keep 0755 like the live image. Test
+ * apps/fixtures (libglibctest.so) stay live-only. */
 static const struct payload_file lib_files[] = {
     {"/lib/kernel32.dll", 0}, {"/lib/user32.dll", 0},
     {"/lib/ld-tushi.so.1", 0}, {"/lib/libtushilinux.so.1", 0},
@@ -205,7 +235,24 @@ static const struct payload_file lib_files[] = {
     {"/lib/x86_64-linux-gnu/libc.so.6", 1},
     {"/lib/x86_64-linux-gnu/libpcre2-8.so.0", 0},
     {"/lib/x86_64-linux-gnu/libacl.so.1", 0},
-    {"/lib/x86_64-linux-gnu/libselinux.so.1", 0}, {NULL, 0}
+    {"/lib/x86_64-linux-gnu/libselinux.so.1", 0},
+    {"/lib/x86_64-linux-gnu/libattr.so.1", 0},
+    {"/lib/x86_64-linux-gnu/libm.so.6", 0},
+    {"/lib/x86_64-linux-gnu/libnss_files.so.2", 0},
+    {"/lib/x86_64-linux-gnu/libgcc_s.so.1", 0},
+    {"/usr/lib/locale/C.utf8/LC_ADDRESS", 0},
+    {"/usr/lib/locale/C.utf8/LC_COLLATE", 0},
+    {"/usr/lib/locale/C.utf8/LC_CTYPE", 0},
+    {"/usr/lib/locale/C.utf8/LC_IDENTIFICATION", 0},
+    {"/usr/lib/locale/C.utf8/LC_MEASUREMENT", 0},
+    {"/usr/lib/locale/C.utf8/LC_MONETARY", 0},
+    {"/usr/lib/locale/C.utf8/LC_NAME", 0},
+    {"/usr/lib/locale/C.utf8/LC_NUMERIC", 0},
+    {"/usr/lib/locale/C.utf8/LC_PAPER", 0},
+    {"/usr/lib/locale/C.utf8/LC_TELEPHONE", 0},
+    {"/usr/lib/locale/C.utf8/LC_TIME", 0},
+    {"/usr/lib/locale/C.utf8/LC_MESSAGES/SYS_LC_MESSAGES", 0},
+    {NULL, 0}
 };
 
 /* Installed-system Linux check, written to
@@ -217,9 +264,13 @@ static const struct payload_file lib_files[] = {
  * prints INSTALLED-LINUX-FAIL <what> and exits 1. It is a
  * shipped diagnostic, not a test fixture: it proves the
  * installed userspace on the user's own disk. curl is
- * version-only here (no server on an installed boot; the
- * loopback fetch is proven on live), ld-musl is run directly
- * (no dynamic-musl userspace app ships; static apps above). */
+ * version + CA-bundle presence here (no server on an
+ * installed boot; verified HTTPS vs the local peer and the
+ * loopback fetch are proven on live), ld-musl is run directly
+ * (no dynamic-musl userspace app ships; static apps above).
+ * CPython runs its shipped selftest (exit 54), git does a
+ * real init/add/commit/log/fsck cycle, cairo-test renders
+ * text through fontconfig/DejaVu to PNG (exit 55). */
 static const char installed_check[] =
     "#!/bin/busybox sh\n"
     "BB=/bin/busybox\n"
@@ -279,9 +330,18 @@ static const char installed_check[] =
     "eq TAR-GZIP \"alpha\nbeta\" \"$($BB cat out/tree/a.txt)\"\n"
     "# versions of the named upstream tools\n"
     "out=$(/bin/curl --version) || fail curl-version-exit\n"
-    "case \"$out\" in \"curl 8.11.1\"*) "
+    "case \"$out\" in \"curl 8.11.1\"*\"mbedTLS/3.6.2\"*) "
     "echo INSTALLED-CURL-OK ;; "
     "*) fail \"curl-version got=[$out]\" ;; esac\n"
+    "case \"$out\" in *\"Protocols: http https\"*) "
+    "echo INSTALLED-CURL-HTTPS-OK ;; "
+    "*) fail \"curl-protocols got=[$out]\" ;; esac\n"
+    "$BB test -s /etc/ssl/certs/ca-certificates.crt "
+    "|| fail ca-bundle-missing\n"
+    "out=$($BB grep -c \"BEGIN CERTIFICATE\" "
+    "/etc/ssl/certs/ca-certificates.crt) || fail ca-bundle-grep\n"
+    "[ \"$out\" -gt 50 ] || fail \"ca-bundle-count got=$out\"\n"
+    "echo INSTALLED-CA-BUNDLE-OK\n"
     "out=$(/bin/make --version) || fail make-version-exit\n"
     "case \"$out\" in \"GNU Make 4.4.1\"*) "
     "echo INSTALLED-MAKE-VERSION-OK ;; "
@@ -305,6 +365,57 @@ static const char installed_check[] =
     "/bin/grep-sys -q installato /etc/motd "
     "|| fail grep-sys-exit\n"
     "echo INSTALLED-GLIBC-GREP-OK\n"
+    "# CPython 3.12 + stdlib zip: shipped selftest, exit 54\n"
+    "out=$(/bin/python3 /usr/share/python/selftest.py); code=$?\n"
+    "[ \"$code\" = 54 ] || fail \"python-exit code=$code\"\n"
+    "case \"$out\" in *PYTHON-APP-OK*) "
+    "echo INSTALLED-PYTHON-OK ;; "
+    "*) fail \"python got=[$out]\" ;; esac\n"
+    "# git: real repo cycle on the installed disk\n"
+    "export GIT_CONFIG_NOSYSTEM=1 GIT_PAGER=cat PAGER=cat "
+    "TERM=dumb\n"
+    "out=$(/bin/git --version) || fail git-version-exit\n"
+    "eq GIT-VERSION \"git version 2.47.1\" \"$out\"\n"
+    "/bin/git init -q -b main --template= repo "
+    "|| fail git-init\n"
+    "cd repo || fail git-cd\n"
+    "/bin/git config user.name \"Tushi Test\" "
+    "|| fail git-config-name\n"
+    "/bin/git config user.email tushi@example.invalid "
+    "|| fail git-config-email\n"
+    "/bin/git config gc.auto 0 || fail git-config-gc\n"
+    "$BB printf 'installed git\\n' > hello.txt "
+    "|| fail git-write\n"
+    "/bin/git add hello.txt || fail git-add\n"
+    "/bin/git commit -q -m \"installed commit\" "
+    "|| fail git-commit\n"
+    "eq GIT-LOG \"installed commit\" "
+    "\"$(/bin/git log -1 --format=%s)\"\n"
+    "out=$(/bin/git status --porcelain) || fail git-status\n"
+    "eq GIT-CLEAN \"\" \"$out\"\n"
+    "/bin/git fsck --strict >/dev/null 2>&1 || fail git-fsck\n"
+    "echo INSTALLED-GIT-OK\n"
+    "cd \"$DIR\" || fail git-cd-back\n"
+    "# cairo/fontconfig/freetype + DejaVu: render+PNG, exit 55\n"
+    "out=$(/bin/cairo-test); code=$?\n"
+    "[ \"$code\" = 55 ] || fail \"cairo-exit code=$code\"\n"
+    "case \"$out\" in *CAIRO-FONTCONFIG-OK*CAIRO-APP-OK*) "
+    "echo INSTALLED-CAIRO-OK ;; "
+    "*) fail \"cairo got=[$out]\" ;; esac\n"
+    "$BB rm -f /home/cairo-test.png || fail cairo-cleanup\n"
+    "$BB rm -rf /home/.cache || fail cairo-cache-cleanup\n"
+    "# glibc2 system tools via installed ld-linux\n"
+    "out=$(/bin/ls-sys /bin) || fail ls-sys-exit\n"
+    "case \"$out\" in *cairo-test*git*python3*) "
+    "echo INSTALLED-GLIBC-LS-OK ;; "
+    "*) fail \"ls-sys got=[$out]\" ;; esac\n"
+    "out=$(echo \"a b c\" | /bin/mawk-sys '{print $2}') "
+    "|| fail mawk-exit\n"
+    "eq GLIBC-MAWK b \"$out\"\n"
+    "# touch applet link (timestamps track)\n"
+    "/bin/touch touched.txt || fail touch-exit\n"
+    "$BB test -f touched.txt || fail touch-missing\n"
+    "echo INSTALLED-TOUCH-OK\n"
     "# ld-musl present and executable (direct run: banner, "
     "exit 1)\n"
     "out=$(/lib/ld-musl-x86_64.so.1 2>&1); code=$?\n"
@@ -325,6 +436,8 @@ static int copy_to_tushifs(tushifs_t *fs, const char *path, int exec)
         printf("installer: cannot read %s\n", path);
         return -1;
     }
+    printf("installer: copy %s (%llu bytes)\n", path,
+           (unsigned long long)len);
     int rc = tushifs_create(fs, path, 0);
     uint64_t wrote = 0;
     if (rc == 0)
@@ -495,9 +608,17 @@ int main(int argc, char **argv)
     tushifs_set_clock(&fs, installer_clock, NULL);
     /* FHS skeleton (M14), same as mkimage/kernel seed. */
     const char *dirs[] = {"/bin", "/usr", "/usr/bin", "/usr/lib",
+                          "/usr/lib/python3.12",
+                          "/usr/lib/python3.12/lib-dynload",
+                          "/usr/lib/locale",
+                          "/usr/lib/locale/C.utf8",
+                          "/usr/lib/locale/C.utf8/LC_MESSAGES",
                           "/usr/share", "/usr/share/lua",
+                          "/usr/share/python", "/usr/share/fonts",
                           "/lib", "/lib64",
-                          "/lib/x86_64-linux-gnu", "/etc", "/tmp",
+                          "/lib/x86_64-linux-gnu", "/etc",
+                          "/etc/fonts", "/etc/ssl",
+                          "/etc/ssl/certs", "/tmp",
                           "/var", "/var/tmp", "/dev", "/proc",
                           "/run", "/run/user", "/root",
                           "/home", "/update", NULL};
@@ -540,8 +661,9 @@ int main(int argc, char **argv)
                       0755) != 0)
         return fail("installed check write");
     printf("installer: linux userspace installed "
-           "(busybox+applets, make/tar/gzip/curl, lua, sqlite3, "
-           "sed/grep glibc, ld-musl, ld-linux)\n");
+           "(busybox+applets, make/tar/gzip/curl-https+CA, lua, "
+           "sqlite3, python3+zip, git, cairo/font, glibc tools, "
+           "ld-musl, ld-linux)\n");
     /* Initial user + config. */
     char home[64];
     strcpy(home, "/home/");

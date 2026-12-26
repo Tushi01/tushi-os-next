@@ -326,8 +326,9 @@ startup) e tracking frame per-processo riusa slot liberati
 frame liberi) e warmup scratch exec anche a +2 MiB
 (prima immagine main >2 MiB: 1 frame PT kernel
 trattenuto = leak apparente); immagine disco 16->32 MiB. L'installer
-non copia python3/zip nel sistema installato (lista file
-fissa): binario di prova sul disco live/test.
+copia python3 + python312.zip + os.py landmark +
+lib-dynload/.keep + selftest nel sistema installato
+(SWARM3 track D integrato, vedi "Sistema installato").
 
 ## Stack grafico/font cairo (SWARM3 track C, GTK-prep)
 
@@ -417,15 +418,24 @@ L'installer ring 3 (`apps/installer.c`) copia sul disco
 installato, oltre al sistema nativo, l'userspace Linux vero
 che il live contiene: `/bin/busybox` 1.37.0 + link applet
 (ash/echo/ls/cat/mkdir/rm/cp/mv/grep/egrep/fgrep/sed/wc/
-head/tail/printf/test/true/false/pwd/env/id/uname/date/tr;
-`sh` resta la shell nativa, ash e' `/bin/ash`), GNU
-make/tar/gzip, curl 8.11.1 HTTP-only, Lua 5.4.8 +
-`/usr/share/lua/selftest.lua`, SQLite 3.50.4 CLI, sed/grep
-di sistema glibc, `/lib/ld-musl-x86_64.so.1` + `/lib/libc.so`
+head/tail/printf/test/true/false/pwd/env/id/uname/date/tr/
+touch/sleep; `sh` resta la shell nativa, ash e' `/bin/ash`),
+GNU make/tar/gzip, curl 8.11.1 HTTPS (mbedTLS) + bundle CA
+Mozilla `/etc/ssl/certs/ca-certificates.crt` (path default
+compilato), Lua 5.4.8 + `/usr/share/lua/selftest.lua`,
+SQLite 3.50.4 CLI, CPython 3.12.12 `/bin/python3` +
+`/usr/lib/python312.zip` + `/usr/lib/python3.12/os.py` +
+`lib-dynload/.keep` + `/usr/share/python/selftest.py`, git
+2.47.1 (builtin, NO_CURL dichiarato), cairo-test (stack
+cairo/pixman/fontconfig/freetype) + DejaVuSans.ttf +
+`/etc/fonts/fonts.conf`, tool glibc di sistema sed/grep +
+glibc2 ls/cat/cp/mkdir/rm/head/wc/mawk (`*-sys`),
+`/lib/ld-musl-x86_64.so.1` + `/lib/libc.so`
 (+ symlink `/usr/lib/libc.so`), `/lib64/ld-linux-x86-64.so.2`
-+ libc.so.6/libpcre2/libacl/libselinux in
-`/lib/x86_64-linux-gnu/`, skeleton FHS con /etc, /proc, /dev
-(overlay kernel). Preflight prima di cancellare: ogni file
++ libc.so.6/libpcre2/libacl/libselinux/libattr/libm/
+libnss_files/libgcc_s in `/lib/x86_64-linux-gnu/` + locale
+C.utf8, skeleton FHS con /etc, /proc, /dev (overlay kernel).
+Preflight prima di cancellare: ogni file
 stat'ato, cap per-file TushiFS (~4 MiB) e payload totale vs
 root (cap 240 MiB TushiFS v1, +8 MiB slack) verificati; disco
 troppo piccolo = rifiuto prima della GPT.
@@ -436,18 +446,30 @@ installato, `run /bin/busybox sh
 /etc/installed-linux-check.sh` (diagnostico spedito
 nell'installato, uid 1000) asserisce output+exit di applet
 link, ash, /proc/version, /dev/null, make (recipe ash),
-tar+gzip roundtrip, curl/make version, Lua selftest
-(exit 51), SQLite DB reale, sed/grep glibc via ld-linux
-installato, ld-musl diretto (banner, exit 1):
-marker `INSTALLED-LINUX-OK` + `[exit 0]`.
+tar+gzip roundtrip, curl version HTTPS/mbedTLS + bundle CA
+presente (>50 cert), make version, Lua selftest (exit 51),
+SQLite DB reale, sed/grep/ls/mawk glibc via ld-linux
+installato, CPython selftest spedito (exit 54,
+PYTHON-APP-OK), git init/config/add/commit/log/status
+pulito/fsck su repo vero, cairo-test render testo
+fontconfig/DejaVu -> PNG (exit 55, CAIRO-APP-OK), touch,
+ld-musl diretto (banner, exit 1): marker
+`INSTALLED-LINUX-OK` + `[exit 0]` (sotto-marker
+INSTALLED-PYTHON/GIT/CAIRO/CA-BUNDLE/CURL-HTTPS/TOUCH-OK).
 
-Limiti dichiarati: python3 e zip/unzip NON installati
-perche' non esistono nell'userspace live (Python NOT
-TESTED; BusyBox senza unzip; archivio = tar+gzip); curl su
-installato provato solo `--version` (fetch loopback provato
-su live, nessun server sul boot installato); ld-musl provato
-a esecuzione diretta, nessuna app musl-dinamica di sistema
-spedita (le app installate sono statiche musl o glibc);
-fixture di test (musl-*, glibc-hello/fileio/pthread,
-sqlite-test, tools-httpd, script busybox/tools) restano
-live-only; hardware reale NOT TESTED, solo immagini QEMU.
+Limiti dichiarati: binari zip/unzip NON installati perche'
+non esistono nell'userspace live (BusyBox senza unzip;
+archivio = tar+gzip; python312.zip e' la stdlib CPython,
+non un tool zip); cert CA di test M17
+(`/etc/ssl/certs/tushi-test-ca.crt`) NON installato:
+ancora di fiducia fixture build-time, mai spedita; curl su
+installato provato version+CA (HTTPS verificato vs peer e
+fetch loopback provati su live, nessun server sul boot
+installato; Internet reale NOT TESTED); git senza trasporto
+https (NO_CURL, come live); ld-musl provato a esecuzione
+diretta, nessuna app musl-dinamica di sistema spedita (le
+app installate sono statiche musl o glibc); fixture di test
+(musl-*, glibc-hello/fileio/pthread/dlopen/syscall/pthread2,
+sqlite-test, tools-httpd, script busybox/tools/git/
+curl-https) restano live-only; hardware reale NOT TESTED,
+solo immagini QEMU.
