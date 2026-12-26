@@ -40,12 +40,12 @@ boot completa 189 NOT TESTED in locale, gate CI.
 Dettaglio e limiti: SECURITY.md.
 
 SWARM3 track F curl HTTPS integrato (rebase union su
-824c5bd hardening): curl 8.11.1 HTTPS vero (mbedTLS 3.6.2
+350b7e3 hardening su main 6859b6f): curl 8.11.1 HTTPS vero (mbedTLS 3.6.2
 pin M17, CA bundle Mozilla cacert-2026-12-03 pinnato+
 SHA-256 in /etc/ssl/certs/ca-certificates.crt default
 compilato) sopra SWARM2 track D tool (GNU make/tar/gzip +
 curl statici musl, COMPAT-TOOLS-OK). Baseline: **host
-1100 PASS / 0 FAIL** (18 suite, track F +0 host), **boot
+1103 PASS / 0 FAIL** (18 suite, track F +0 host), **boot
 194/0/0** (189 +5 check curl-https: GET verificato
 200/body esatto vs peer locale, wrong-host, CA non fidata
 e bundle-default-vs-test-CA rifiutati exit 60, script exit

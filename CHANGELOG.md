@@ -1,5 +1,27 @@
 # Changelog — Tushi OS NEXT
 
+## SWARM3 track F curl HTTPS: integrazione su 350b7e3 (2026-12-26)
+- Rebase --onto 350b7e3 (hardening su main 6859b6f =
+  timestamps+3 fix CI PR19/WAYLAND2/CPython/glibc2/tools/
+  M17) da 824c5bd, conflitti union:
+  Makefile (deps/immagine python + curl-https-test.sh/CA
+  test), ci.yml/CHANGELOG/ROADMAP/TESTING/
+  DEVELOPMENT_STATUS/THIRD-PARTY (baseline e sezioni
+  entrambe preservate); nessuna feature/test/assert perso.
+  Exit 55 curl-https (scenario M17) e musl-timestamps
+  (self-test M6) in scenari distinti, marker univoci.
+- Baseline: host 1103 PASS/0 FAIL 18 suite (track F +0
+  host), boot 194/0/0 (189 base +5 check curl-https).
+- Prove locali integrazione: test-host completo 1103/0
+  (parser CI), build esp+disk rc=0, boot mirato M17
+  15/15 PASS (musl-net 53, musl-tls 54, curl-https GET
+  verificato + wrong-host/CA non fidata/bundle default
+  rifiutati exit 60, script exit 55, nessun FAIL/panic).
+  Suite boot completa 194 NOT TESTED in locale, gate CI.
+- Limiti: Internet reale/slirp egress NOT TESTED (solo
+  peer TLS locale), redirect/auth/cookie/proxy/HTTP2
+  NOT TESTED, hardware reale NOT TESTED.
+
 ## SWARM3 track F: curl HTTPS vero (mbedTLS + CA Mozilla, 2026-12-26)
 - curl 8.11.1 statico musl rebuild `--with-mbedtls` contro
   Mbed TLS 3.6.2 (stesso pin M17, verificato in build-tools.sh:
@@ -19,7 +41,7 @@
   peer locale); CA di test (solo cert pubblico) in immagine
   fuori dal bundle default per l'harness; redirect/auth/
   cookie/proxy/HTTP2 NOT TESTED. Baseline integrazione su
-  824c5bd: host 1100, boot 194/0/0 (189+5; su base
+  350b7e3: host 1103, boot 194/0/0 (189+5; su base
   originaria 30692cc era 187/0/0 = 182+5, host 1037).
 
 ## SWARM3 track A: timestamp FS veri (integrato su 442e894, 2026-12-26)

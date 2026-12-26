@@ -1,14 +1,17 @@
 # Linux compatibility status
 
-Stato sincronizzato SWARM2 track E hardening integrato
-(rebase union) su main `6859b6f` (=`1a91b65` SWARM3 track A timestamp +3 fix CI PR19) su
+Stato sincronizzato SWARM3 track F curl HTTPS integrato
+(rebase union) su `350b7e3` hardening su main `6859b6f`
+(=`1a91b65` SWARM3 track A timestamp +3 fix CI PR19) su
 `442e894` WAYLAND2 libwayland vero su
 main `24cfd08` (SWARM2 track C CPython 3.12.12 musl
 statico su `4aa7c5c`, track E glibc2 su `30692cc`: track
 D tool su main M17, M16 processi + audit swarm2 G + M17
 networking/TLS): tabella M13-M20 in
 DEVELOPMENT_STATUS.md.
-Baseline: host 1103 PASS (18 suite), boot 189/0/0.
+Baseline: host 1103 PASS (18 suite), boot 194/0/0
+(189 hardening su main 6859b6f +5 curl-https vs peer
+locale; Internet reale NOT TESTED).
 Dettaglio syscall:
 `docs/LINUX_SYSCALL_STATUS.md`. Runtime: `docs/LINUX_RUNTIME.md`.
 App nominate: `docs/LINUX_APPLICATION_MATRIX.md`.
@@ -131,7 +134,9 @@ host 969, boot 162 (storico; corrente 1037/182).
   boot 187; SWARM3 track A timestamp integrato su
   442e894: host 1081, boot 188; SWARM2 track E hardening
   integrato su 1a91b65: host 1100, boot 189; rebase union
-  su main 6859b6f (+3 relatime): host 1103, boot 189.
+  su main 6859b6f (+3 relatime): host 1103, boot 189;
+  SWARM3 track F curl HTTPS integrato su 350b7e3:
+  host 1103, boot 194.
 
 ## Fatto in track D IPC/epoll/socket (base M13 `fee81f5`)
 
@@ -241,7 +246,9 @@ host 969, boot 162 (storico; corrente 1037/182).
   integrato su 442e894: host 1081, boot 188/0/0; SWARM2
   track E hardening integrato su 1a91b65: host 1100, boot
   189/0/0; rebase union su main 6859b6f (+3 relatime):
-  host 1103, boot 189/0/0; CI ubuntu-24.04 installa
+  host 1103, boot 189/0/0; SWARM3 track F curl HTTPS
+  integrato su 350b7e3: host 1103, boot 194/0/0;
+  CI ubuntu-24.04 installa
   esplicitamente libc6/sed/grep/libpcre2-8-0/libacl1/
   libselinux1 + curl/openssl/bzip2 (fetch Mbed TLS + CA di
   test M17) + xz-utils/binutils (fetch sorgenti pinnate

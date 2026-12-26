@@ -97,6 +97,19 @@ un test non eseguito si dichiara NOT TESTED.
    tools/busybox, nessun MUSL-FAIL/M6-SELFTEST-FAIL/
    PANIC); suite boot completa 189 NOT TESTED in locale,
    gate CI.
+   Prova integrazione curl-https su 350b7e3 in worktree:
+   host completa 1103/0 18 suite (parser CI), build
+   esp+disk rc=0, boot mirato scenario M17 completo
+   15/15 PASS/0 FAIL/0 SKIP (10 check M17 preesistenti
+   musl-net exit 53/musl-tls exit 54 + 5 check curl-https:
+   CURL-HTTPS-VERSION-OK, CURL-CA-BUNDLE-OK,
+   CURL-HTTPS-GET-OK 200/body esatto,
+   CURL-HTTPS-WRONGHOST-REJECTED,
+   CURL-HTTPS-UNTRUSTED-REJECTED,
+   CURL-HTTPS-DEFAULT-BUNDLE-REJECTS-TESTCA, script
+   [exit 55], nessun CURL-HTTPS-FAIL/PANIC); suite boot
+   completa 194 NOT TESTED in locale, gate CI. Internet
+   reale NOT TESTED.
    Senza QEMU/OVMF la suite esce 1: uno skip non e' un pass.
    Performance compositor misurata in QEMU/TCG (frame full-screen,
    `GFX-OK frame_ticks_x10`, decimi di tick da 10 ms): 1280x800
