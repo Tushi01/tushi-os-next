@@ -189,6 +189,23 @@ def run_qemu_shell(esp_img, disk_img, timeout=180):
       requires a real SHELL-RESPAWN marker.
     - prompt counting tolerates a dropped trailing space
       ("tushi>" instead of "tushi> ").
+    Wayland CI fix (runs 51883857316/51883847941, boot 167/1):
+    reproduced locally 3/3 -- the desktop's back-to-back
+    WINDOW-OPEN / WAYLAND-WINDOW-OPEN printf burst lost ~11
+    contiguous bytes early in the second line ("WAW-OPEN ..."),
+    so the check failed although the window, configure, input
+    and screendump all worked. The guest UART putc waits for
+    THRE with a bounded poll and then writes anyway; when the
+    QEMU chardev stops draining (host driver blind-sleeping in
+    monitor ops / after a command instead of recv-ing the
+    serial socket, screendump blocking QEMU's main loop), the
+    TX FIFO stays full past the bound and bytes are dropped.
+    The driver now drains the serial socket continuously
+    (every former blind sleep is a drain wait), takes the
+    Wayland screendump BEFORE injecting the key so INPUT-OK
+    cannot race the screendump, and the guest putc poll bound
+    is raised with pause (drivers/serial.c). Assertions
+    unchanged; no marker is duplicated.
     Timeout 180 s (was 120): nine shell commands including a
     desktop crash client and a Win32 GUI app under CI TCG; the
     per-event idle bounds below remain the real anti-hang guard.
@@ -227,6 +244,12 @@ def run_qemu_shell(esp_img, disk_img, timeout=180):
                 (b"hwinfo\n", "HWREPORT-OK"),
                 (b"run /bin/crashclient\n", "WINDOW-DEAD CrashTest"),
                 (b"run /bin/win-gui.exe\n", "WINDOW-CLOSED Win32App"),
+                # Completion = desktop cleanup marker, not client
+                # DONE: sending `exit` at DONE races the async
+                # UNMAP/WINDOW-CLOSED prints against shell respawn
+                # output and can interleave/drop the marker bytes.
+                (b"run /bin/musl-wayland\n",
+                 "WINDOW-CLOSED WaylandTest"),
                 (b"exit\n", "SHELL-RESPAWN")]
     sent = 0
     prompts_seen = 0
@@ -236,8 +259,48 @@ def run_qemu_shell(esp_img, disk_img, timeout=180):
     f2_next = 0.0
     exit_resends = 0
     f2_sends = 0
+    wl_key_next = 0.0
+    wl_key_sends = 0
+    wl_shot_done = False
+    wl_ready_at = None
     prompts_at_exit = None
     respawn_at = None
+
+    def drain_for(seconds):
+        # Recv serial output for `seconds` instead of blind
+        # sleeping: an undrained chardev back-pressures the
+        # guest UART FIFO and its bounded THRE poll then drops
+        # marker bytes (see docstring).
+        nonlocal transcript, last_rx
+        end = time.time() + seconds
+        while sock is not None:
+            left = end - time.time()
+            if left <= 0:
+                break
+            sock.settimeout(left)
+            try:
+                data = sock.recv(65536)
+            except (socket.timeout, OSError):
+                break
+            if data:
+                transcript += data
+                last_rx = time.time()
+        if sock is not None:
+            sock.settimeout(0.5)
+
+    def monitor_cmd(payload, wait=0.5):
+        # Keep the monitor socket open while draining: closing
+        # it immediately after sendall can make QEMU discard
+        # the command before processing it (sendkey lost).
+        try:
+            with socket.socket(socket.AF_UNIX) as ms:
+                ms.settimeout(2)
+                ms.connect(mon_path)
+                ms.sendall(payload)
+                drain_for(wait)
+        except OSError:
+            drain_for(wait)
+
     try:
         while time.time() < deadline:
             if sock is None:
@@ -282,14 +345,37 @@ def run_qemu_shell(esp_img, disk_img, timeout=180):
                     and f2_sends < 6 and now >= f2_next:
                 f2_next = now + 4.0
                 f2_sends += 1
-                try:
-                    with socket.socket(socket.AF_UNIX) as ms:
-                        ms.settimeout(2)
-                        ms.connect(mon_path)
-                        ms.sendall(b"sendkey f2\n")
-                        time.sleep(0.5)
-                except OSError:
-                    pass
+                monitor_cmd(b"sendkey f2\n")
+                text = transcript.decode("utf-8", "replace")
+                now = time.time()
+            # Wayland client: screendump while its window is up
+            # for the magenta/cyan pattern assert, THEN inject a
+            # real PS/2 'a' via the monitor (re-send bounded, the
+            # client marker WAYLAND-INPUT-OK must still appear).
+            # Sequencing matters: key-first made the client's
+            # INPUT-OK/DONE burst race the screendump blocking
+            # QEMU's main loop. The 5 s fallback keeps the key
+            # flowing if CLIENT-OK itself was lost (the check
+            # then fails honestly on the missing marker).
+            if "WAYLAND-READY" in text and wl_ready_at is None:
+                wl_ready_at = now
+            if "WAYLAND-CLIENT-OK" in text and not wl_shot_done:
+                wl_shot_done = True
+                shot = os.path.join(BUILD, "wayland.ppm")
+                monitor_cmd(f"screendump {shot}\n".encode())
+                text = transcript.decode("utf-8", "replace")
+                now = time.time()
+            if "WAYLAND-READY" in text \
+                    and "WAYLAND-INPUT-OK" not in text \
+                    and (wl_shot_done
+                         or (wl_ready_at is not None
+                             and now - wl_ready_at > 5.0)) \
+                    and wl_key_sends < 6 and now >= wl_key_next:
+                wl_key_next = now + 4.0
+                wl_key_sends += 1
+                monitor_cmd(b"sendkey a\n")
+                text = transcript.decode("utf-8", "replace")
+                now = time.time()
             prompts = text.count("tushi>")
             prev_done = sent == 0 or commands[sent - 1][1] in text
             if sent < len(commands) and prev_done \
@@ -300,7 +386,7 @@ def run_qemu_shell(esp_img, disk_img, timeout=180):
                     prompts_at_exit = prompts
                 sent += 1
                 last_send = now
-                time.sleep(0.3)
+                drain_for(0.3)
             elif sent < len(commands) and prev_done and sent > 0 \
                     and now - last_rx > 6.0 and now - last_send > 6.0:
                 # Completion marker seen, serial idle, but no fresh
@@ -334,13 +420,7 @@ def run_qemu_shell(esp_img, disk_img, timeout=180):
                 respawn_at = now
             if respawn_at is not None and "THEME-LIGHT" in text:
                 # Drain the respawned shell prompt, then stop.
-                time.sleep(1.0)
-                try:
-                    data = sock.recv(65536)
-                    if data:
-                        transcript += data
-                except OSError:
-                    pass
+                drain_for(1.0)
                 break
             if respawn_at is not None and now - respawn_at > 30.0:
                 break  # THEME-LIGHT never came: fail honestly
@@ -359,7 +439,8 @@ def run_qemu_shell(esp_img, disk_img, timeout=180):
     # re-sends were needed. Contains no check marker strings.
     return (transcript.decode("utf-8", "replace") +
             f"\nSHELL-DRIVER f2_sends={f2_sends} "
-            f"exit_resends={exit_resends}\n")
+            f"exit_resends={exit_resends} "
+            f"wl_key_sends={wl_key_sends}\n")
 
 
 class GuiSession:
@@ -1157,6 +1238,31 @@ def main():
           and "WINDOW-OPEN Win32App" in serial
           and "WINDOW-CLOSED Win32App" in serial,
           serial.strip()[-400:])
+    check("wayland subset: musl client window+configure+input",
+          "WAYLAND-CLIENT-CONNECT" in serial
+          and "WAYLAND-CONFIGURE" in serial
+          and "WAYLAND-WINDOW-OPEN WaylandTest" in serial
+          and "WAYLAND-CLIENT-OK" in serial
+          and "WAYLAND-INPUT-OK key=30" in serial
+          and "WAYLAND-CLIENT-DONE" in serial
+          and "WINDOW-CLOSED WaylandTest" in serial
+          and "WAYLAND-PROTO-ERROR" not in serial
+          and "MUSL-FAIL musl-wayland" not in serial,
+          serial.strip()[-400:])
+    wl_ppm = os.path.join(BUILD, "wayland.ppm")
+    if os.path.exists(wl_ppm):
+        w, h, px = read_ppm(wl_ppm)
+        magenta = sum(1 for i in range(0, len(px) - 2, 3)
+                      if px[i] > 200 and px[i + 1] < 60
+                      and px[i + 2] > 200)
+        cyan = sum(1 for i in range(0, len(px) - 2, 3)
+                   if px[i] < 60 and px[i + 1] > 200
+                   and px[i + 2] > 200)
+        check("wayland screendump: magenta/cyan checker pattern",
+              magenta > 500 and cyan > 500,
+              f"{w}x{h} magenta={magenta} cyan={cyan}")
+    else:
+        check("wayland screendump exists", False, wl_ppm)
     check("m11 desktop survives crashing client",
           "APP-CRASHCLIENT-OK" in serial
           and "WINDOW-DEAD CrashTest" in serial

@@ -49,7 +49,8 @@ int main(int argc, char **argv)
     /* FHS skeleton */
     const char *dirs[] = {"/bin", "/usr/bin", "/usr/lib", "/lib",
                           "/etc", "/tmp", "/var", "/var/tmp",
-                          "/dev", "/proc", "/home", "/root"};
+                          "/dev", "/proc", "/run", "/run/user",
+                          "/home", "/root"};
     for (unsigned i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++)
         CHECK(stat(dirs[i], &st) == 0 && S_ISDIR(st.st_mode),
               2);

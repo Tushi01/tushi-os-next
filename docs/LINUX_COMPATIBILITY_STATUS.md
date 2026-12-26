@@ -6,6 +6,18 @@ Dettaglio syscall:
 `docs/LINUX_SYSCALL_STATUS.md`. Runtime: `docs/LINUX_RUNTIME.md`.
 App nominate: `docs/LINUX_APPLICATION_MATRIX.md`.
 
+Addendum track F Wayland (integrato su main con track D IPC):
+il client Wayland usa il socket AF_UNIX generico IPC verso un
+listener kernel-owned su `/run/user/1000/wayland-0` (bind/listen/
+accept veri, bridge kernel verso la mailbox del desktop nativo),
+memfd_create + MAP_SHARED su memfd (shm nativo), SCM_RIGHTS di un
+memfd tradotto in shm id; ancillary generico resta EINVAL
+dichiarato. Dettaglio e prove: `docs/WAYLAND.md`. Baseline
+integrata su main (M14+track C glibc): host 1026 PASS
+(17 suite, 996+30), boot 170/0/0 (168+2). `/run`+`/run/user` sono nello skeleton
+FHS M14 (mkimage/installer/seed kernel, 0755 root); il kernel
+crea solo `/run/user/1000` (0700 uid desktop, logind-style).
+
 ## Fatto in M12 (provato da linux-m12, exit 13, in boot test)
 
 - **Regressione CI** run 51831626310 (boot 156/2, sessione shell):
@@ -98,7 +110,8 @@ App nominate: `docs/LINUX_APPLICATION_MATRIX.md`.
   Integrazione su main (fuzz hardening + Lua/SQLite,
   boot 164, host 979): baseline boot 165 con il check
   BusyBox; integrazione M14 successiva: host 996, boot 166;
-  integrazione track C glibc: boot 168 (gate CI `>=168`).
+  integrazione track C glibc: boot 168; integrazione
+  Wayland finale: host 1026, boot 170 (gate CI `>=170`).
 
 ## Fatto in track D IPC/epoll/socket (base M13 `fee81f5`)
 
@@ -123,7 +136,8 @@ App nominate: `docs/LINUX_APPLICATION_MATRIX.md`.
 ## Fatto in M14 (provato da musl-userspace exit 46 in /usr/bin)
 
 - **FHS**: /bin /usr/bin /usr/lib /lib /etc /tmp (1777 sticky)
-  /var /var/tmp /dev /proc /home /root (0700) creati da
+  /var /var/tmp /dev /proc /run /run/user /home /root (0700)
+  creati da
   mkimage, dall'installer e dal seed kernel a mount (upgrade
   immagini vecchie, mai sovrascrive file esistenti).
   /etc/passwd+group (root + tushi 1000, niente hash/login),
@@ -187,10 +201,12 @@ App nominate: `docs/LINUX_APPLICATION_MATRIX.md`.
   accettati (copia privata, deny-write non modellato), mincore
   vero (walk PTE), copy_file_range vero (offset NULL/espliciti,
   overlap EINVAL overflow-free, >1 GiB EFBIG, cap 1 MiB/call).
-- Baseline integrata: host 996, boot 168/0/0 (166+2 check
-  glibc), gate CI `>=168`; CI ubuntu-24.04 installa
-  esplicitamente libc6/sed/grep/libpcre2-8-0/libacl1/
-  libselinux1 in tutti i job che buildano l'immagine.
+- Baseline integrata glibc: host 996, boot 168/0/0 (166+2 check
+  glibc); con l'integrazione Wayland successiva: host 1026
+  (996+30), boot 170/0/0 (168+2), 17 suite host, gate CI
+  `>=170`; CI ubuntu-24.04 installa esplicitamente
+  libc6/sed/grep/libpcre2-8-0/libacl1/libselinux1 in tutti i
+  job che buildano l'immagine.
 
 ## Limiti dichiarati (non fake)
 

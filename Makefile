@@ -115,7 +115,7 @@ $(BUILD)/kernel/m4_test.o: $(BUILD)/generated/testprog_elf.h
 # --- Native SDK programs (M5): crt0 + libtushi, Tushi PT_NOTE ---
 SDK_CFLAGS := -target x86_64-unknown-elf -ffreestanding -fno-builtin \
               -fno-stack-protector -fno-pic -mcmodel=small -mno-red-zone \
-              -mno-mmx -mno-sse -mno-sse2 $(WARN) $(COMMON_INC) -Isdk/include -O2
+              -mno-mmx -mno-sse -mno-sse2 $(WARN) $(COMMON_INC) -Isdk/include -Icompositor -O2
 $(BUILD)/sdk/crt0.o: sdk/crt0.S | $(BUILD)
 	mkdir -p $(dir $@)
 	$(CLANG) -target x86_64-unknown-elf -c $< -o $@
@@ -142,6 +142,10 @@ NATIVE_APPS := $(BUILD)/apps/hello $(BUILD)/apps/sh $(BUILD)/apps/permtest $(BUI
 $(BUILD)/sdk/gfx.o: sdk/gfx.c sdk/include/gfx.h sdk/gfx_font.h | $(BUILD)
 	mkdir -p $(dir $@)
 	$(CLANG) $(SDK_CFLAGS) -c $< -o $@
+$(BUILD)/compositor/wayland_server.o: compositor/wayland_server.c \
+    compositor/wayland.h | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CLANG) $(SDK_CFLAGS) -c $< -o $@
 $(BUILD)/sdk/gui_client.o: sdk/gui_client.c sdk/include/gui_client.h \
     sdk/include/gfx.h sdk/include/tushi.h common/include/tushi/gui.h | $(BUILD)
 	mkdir -p $(dir $@)
@@ -154,12 +158,13 @@ $(BUILD)/apps/$(1).o: apps/$(1).c sdk/include/tushi.h \
 	$$(CLANG) $$(SDK_CFLAGS) -c $$< -o $$@
 $(BUILD)/apps/$(1): $(BUILD)/apps/$(1).o $(BUILD)/sdk/crt0.o \
     $(BUILD)/sdk/libtushi.o $(BUILD)/sdk/gfx.o \
-    $(BUILD)/sdk/gui_client.o sdk/user.ld
+    $(BUILD)/sdk/gui_client.o $(2) \
+    sdk/user.ld
 	$$(LLD) -T sdk/user.ld -o $$@ $(BUILD)/sdk/crt0.o \
 	    $(BUILD)/apps/$(1).o $(BUILD)/sdk/libtushi.o \
-	    $(BUILD)/sdk/gfx.o $(BUILD)/sdk/gui_client.o
+	    $(BUILD)/sdk/gfx.o $(BUILD)/sdk/gui_client.o $(2)
 endef
-$(eval $(call GUI_APP,desktop))
+$(eval $(call GUI_APP,desktop,$(BUILD)/compositor/wayland_server.o))
 $(eval $(call GUI_APP,welcome))
 $(eval $(call GUI_APP,demo))
 $(eval $(call GUI_APP,explorer))
@@ -327,7 +332,8 @@ MUSL_SRC  := tests/compat/linux/musl
 MUSL_CFLAGS := -O2 -Wall -Wextra -Werror
 MUSL_STATIC := musl-hello musl-fileio musl-stress \
     musl-time-signal musl-proc musl-pthread musl-syscall \
-    musl-review musl-epoll musl-unix musl-inet musl-userspace
+    musl-review musl-epoll musl-unix musl-inet musl-userspace \
+    musl-wayland
 MUSL_DYN := musl-dyn-hello musl-dyn-lib musl-dlopen musl-dyn-tls \
     musl-static-pie musl-dyn-loadmin
 MUSL_BADINTERP := musl-badinterp-foreign musl-badinterp-malformed \
@@ -369,6 +375,7 @@ $(eval $(call MUSL_STATIC_RULE,musl-epoll,musl_epoll))
 $(eval $(call MUSL_STATIC_RULE,musl-unix,musl_unix))
 $(eval $(call MUSL_STATIC_RULE,musl-inet,musl_inet))
 $(eval $(call MUSL_STATIC_RULE,musl-userspace,musl_userspace))
+$(eval $(call MUSL_STATIC_RULE,musl-wayland,musl_wayland))
 
 $(BUILD)/compat/libmusltest.so: $(MUSL_SRC)/libmusltest.c \
     $(MUSL_TOOLCHAIN_DEPS) | musl-toolchain-check $(BUILD)
@@ -765,6 +772,7 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(BUILD)/compat/musl-unix:/bin/musl-unix \
     $(BUILD)/compat/musl-inet:/bin/musl-inet \
     $(BUILD)/compat/musl-userspace:/usr/bin/musl-userspace \
+    $(BUILD)/compat/musl-wayland:/bin/musl-wayland \
     $(BUILD)/compat/musl-dyn-loadmin:/bin/musl-dyn-loadmin \
     $(BUILD)/compat/interp-loadmin.so.1:/lib/interp-loadmin.so.1 \
     $(BUILD)/compat/musl-dyn-hello:/bin/musl-dyn-hello \
@@ -920,6 +928,11 @@ test-host: | $(BUILD)
 	    tests/host/test_fuzz.c exec/elf64.c exec/pe32.c fs/tushifs.c \
 	    -o $(BUILD)/host-tests-fuzz
 	./$(BUILD)/host-tests-fuzz
+	$(HOST_CC) -std=c11 $(WARN) -fsanitize=address,undefined \
+	    -Icompositor \
+	    tests/host/test_wayland.c compositor/wayland_server.c \
+	    -o $(BUILD)/host-tests-wayland
+	./$(BUILD)/host-tests-wayland
 
 test-boot: $(ESP) $(FAULT_ELFS) $(BUILD)/disk.img $(BUILD)/disk-m5.img $(BUILD)/tushi-gpt.img
 	$(PYTHON) tests/boot_test.py

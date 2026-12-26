@@ -15,6 +15,7 @@
 #include "tushi/gui.h"
 #include "gfx.h"
 #include "gui_client.h"
+#include "wayland.h"
 
 #define TITLE_H 36
 #define TOPBAR_H 34
@@ -60,6 +61,8 @@ typedef struct {
     gfx_surface_t surface;
     int64_t shm_id;
     void *shm_addr;
+    int is_wayland;  /* Wayland subset client (track F) */
+    int wl_client;   /* index into g_wl, -1 native */
 } window_t;
 
 static tushi_fb_info_t g_fb;
@@ -86,6 +89,25 @@ static int g_m8_announced;
 static tushi_time_t g_clock;
 static uint64_t g_last_clock_check;
 static uint64_t g_last_reap_check;
+
+/* Wayland subset clients (track F, compositor/wayland_server.c). */
+#define MAX_WL_CLIENTS 4
+typedef struct {
+    int used;
+    int64_t pid;
+    wl_server_t *srv;
+    int win;
+    int present_pending;
+    int pointer_inside;
+    char title[64];
+} wl_client_t;
+static wl_client_t g_wl[MAX_WL_CLIENTS];
+static uint64_t g_last_wl_ping;
+static void wl_on_fragment(int64_t pid, const wl_fragment_t *frag);
+static void wl_focus_changed(window_t *w, int focused);
+static void wl_forward_key(window_t *w,
+                           const tushi_input_event_t *ev);
+static void wl_client_drop(wl_client_t *c, const char *why);
 
 /* drag state */
 static int g_drag_win = -1;
@@ -168,6 +190,8 @@ static void send_critical(int64_t pid, const tushi_gui_msg_t *m)
 }
 static void send_simple(window_t *w, uint32_t type, int32_t a)
 {
+    if (w->is_wayland)
+        return; /* Wayland clients get protocol events, not GUI_* */
     tushi_gui_msg_t m;
     memset(&m, 0, sizeof(m));
     m.type = type;
@@ -575,13 +599,19 @@ static void set_focus(int idx)
     if (g_focus == idx)
         return;
     if (g_focus >= 0 && g_wins[g_focus].used) {
-        send_simple(&g_wins[g_focus], GUI_FOCUS, 0);
+        if (g_wins[g_focus].is_wayland)
+            wl_focus_changed(&g_wins[g_focus], 0);
+        else
+            send_simple(&g_wins[g_focus], GUI_FOCUS, 0);
         dirty_window(&g_wins[g_focus]);
     }
     g_focus = idx;
     if (idx >= 0) {
         z_raise(idx);
-        send_simple(&g_wins[idx], GUI_FOCUS, 1);
+        if (g_wins[idx].is_wayland)
+            wl_focus_changed(&g_wins[idx], 1);
+        else
+            send_simple(&g_wins[idx], GUI_FOCUS, 1);
         dirty_window(&g_wins[idx]);
     }
     gfx_rect_t top = {0, 0, (int32_t)g_fb.width, TOPBAR_H};
@@ -600,6 +630,9 @@ static void window_remove(int idx, int reap)
     }
     if (w->shm_addr)
         shm_unmap(w->shm_addr);
+    if (w->is_wayland && w->wl_client >= 0 &&
+        g_wl[w->wl_client].win == idx)
+        g_wl[w->wl_client].win = -1;
     int64_t pid = w->pid;
     z_remove(idx);
     if (g_focus == idx)
@@ -739,6 +772,7 @@ static void on_hello(int64_t pid, const tushi_gui_msg_t *m)
     w->used = 1;
     w->pid = pid;
     w->id = g_next_win_id++;
+    w->wl_client = -1;
     memcpy(w->title, m->text, sizeof(w->title));
     w->title[sizeof(w->title) - 1] = '\0';
     w->app = NULL;
@@ -894,8 +928,21 @@ static void reap_check(void)
         if (!alive) {
             printf("WINDOW-DEAD %s pid=%d\n", g_wins[i].title,
                    (int)g_wins[i].pid);
+            int wl = g_wins[i].is_wayland ? g_wins[i].wl_client : -1;
             window_remove(i, 1);
+            if (wl >= 0 && g_wl[wl].used)
+                wl_client_drop(&g_wl[wl], "dead");
         }
+    }
+    for (int i = 0; i < MAX_WL_CLIENTS; i++) {
+        if (!g_wl[i].used || g_wl[i].win >= 0)
+            continue;
+        int alive = 0;
+        for (int64_t j = 0; j < n; j++)
+            if (procs[j].pid == g_wl[i].pid && procs[j].state != 5)
+                alive = 1;
+        if (!alive)
+            wl_client_drop(&g_wl[i], "dead-nowin");
     }
     for (int i = 0; i < MAX_PENDING; i++) {
         if (!g_pending[i].pid)
@@ -903,6 +950,286 @@ static void reap_check(void)
         int32_t st;
         if (wait_nohang(g_pending[i].pid, &st) != 0)
             g_pending[i].pid = 0; /* exited before opening a window */
+    }
+}
+
+/* ---------------- Wayland subset host (track F) ----------------
+ * The protocol engine lives in compositor/wayland_server.c; this
+ * hook only translates between the desktop WM and wl actions.
+ * Clients connect over a real AF_UNIX socket to the kernel-owned
+ * wayland-0 listener; the kernel bridge fragments the stream
+ * over this mailbox (wl_fragment_t, docs/WAYLAND.md). */
+static void wl_host_send(void *user, const uint8_t *data,
+                         uint32_t len)
+{
+    wl_client_t *c = user;
+    uint32_t done = 0;
+    while (done < len) {
+        wl_fragment_t frag;
+        memset(&frag, 0, sizeof(frag));
+        frag.magic = WL_FRAG_MAGIC;
+        frag.shm_id = -1;
+        uint32_t chunk = len - done;
+        if (chunk > WL_FRAG_DATA_MAX)
+            chunk = WL_FRAG_DATA_MAX;
+        frag.len = chunk;
+        memcpy(frag.data, data + done, chunk);
+        int sent = 0;
+        for (int i = 0; i < 50 && !sent; i++) {
+            if (ipc_trysend(c->pid, &frag, sizeof(frag)) >= 0)
+                sent = 1;
+            else
+                sleep_ticks(1);
+        }
+        if (!sent)
+            return; /* client socket rx full/dead: drop, reap later */
+        done += chunk;
+    }
+}
+
+static int wl_map_surface(wl_client_t *c, window_t *w,
+                          const wl_action_t *act)
+{
+    if (act->w < 16 || act->h < 16 ||
+        act->w > (int32_t)g_fb.width ||
+        act->h > (int32_t)g_fb.height || act->stride < act->w)
+        return -1;
+    tushi_shm_info_t shm;
+    if (shm_map_for(act->shm_id, c->pid, &shm) < 0)
+        return -1;
+    uint64_t need = (uint64_t)act->offset +
+                    (uint64_t)(uint32_t)act->stride * 4 *
+                        (uint32_t)(act->h - 1) +
+                    (uint64_t)(uint32_t)act->w * 4;
+    if (need > shm.size) {
+        shm_unmap((void *)(uintptr_t)shm.addr);
+        return -1;
+    }
+    if (w->shm_addr)
+        shm_unmap(w->shm_addr);
+    w->shm_id = shm.id;
+    w->shm_addr = (void *)(uintptr_t)shm.addr;
+    w->surface.pixels =
+        (uint32_t *)(uintptr_t)(shm.addr + act->offset);
+    w->surface.w = act->w;
+    w->surface.h = act->h;
+    w->surface.stride = act->stride;
+    w->w = act->w;
+    w->h = act->h;
+    return 0;
+}
+
+static int wl_host_action(void *user, const wl_action_t *act)
+{
+    wl_client_t *c = user;
+    if (act->type == WL_ACT_TITLE) {
+        memcpy(c->title, act->title, sizeof(c->title));
+        c->title[sizeof(c->title) - 1] = '\0';
+        if (c->win >= 0) {
+            window_t *w = &g_wins[c->win];
+            memcpy(w->title, act->title, sizeof(w->title));
+            w->title[sizeof(w->title) - 1] = '\0';
+            dirty_window(w);
+        }
+        return 0;
+    }
+    if (act->type == WL_ACT_UNMAP) {
+        if (c->win >= 0) {
+            /* One write for the pair: back-to-back printfs are
+             * separate serial bursts and lost marker bytes
+             * under chardev back-pressure (CI 51883857316). */
+            printf("WAYLAND-UNMAP %s\nWINDOW-CLOSED %s\n",
+                   c->title, c->title);
+            window_remove(c->win, 0);
+            c->win = -1;
+        }
+        return 0;
+    }
+    if (act->type == WL_ACT_MAP) {
+        if (c->win >= 0)
+            return -1;
+        int idx = -1;
+        for (int i = 0; i < MAX_WINDOWS; i++)
+            if (!g_wins[i].used) {
+                idx = i;
+                break;
+            }
+        if (idx < 0)
+            return -1;
+        window_t *w = &g_wins[idx];
+        memset(w, 0, sizeof(*w));
+        w->used = 1;
+        w->pid = c->pid;
+        w->id = g_next_win_id++;
+        w->is_wayland = 1;
+        w->wl_client = (int)(c - g_wl);
+        memcpy(w->title, c->title, sizeof(w->title));
+        w->title[sizeof(w->title) - 1] = '\0';
+        if (wl_map_surface(c, w, act) != 0) {
+            memset(w, 0, sizeof(*w));
+            return -1;
+        }
+        int cascade = (idx % 5) * 36;
+        w->x = 120 + cascade;
+        w->y = 70 + cascade;
+        if (w->x + w->w > (int32_t)g_fb.width - 8)
+            w->x = (int32_t)g_fb.width - w->w - 8;
+        if (w->y + w->h + TITLE_H >
+            (int32_t)g_fb.height - DOCK_H - 20)
+            w->y = (int32_t)g_fb.height - DOCK_H - 20 - w->h -
+                   TITLE_H;
+        if (w->x < 4) w->x = 4;
+        if (w->y < TOPBAR_H + 4) w->y = TOPBAR_H + 4;
+        c->win = idx;
+        c->present_pending = 1;
+        z_raise(idx);
+        set_focus(idx);
+        dirty_window(w);
+        printf("WINDOW-OPEN %s pid=%d %dx%d\n"
+               "WAYLAND-WINDOW-OPEN %s %dx%d\n", w->title,
+               (int)c->pid, (int)w->w, (int)w->h, w->title,
+               (int)w->w, (int)w->h);
+        return 0;
+    }
+    if (act->type == WL_ACT_PRESENT) {
+        if (c->win < 0)
+            return -1;
+        window_t *w = &g_wins[c->win];
+        if (wl_map_surface(c, w, act) != 0)
+            return -1;
+        c->present_pending = 1;
+        dirty_window(w);
+        return 0;
+    }
+    return -1;
+}
+
+static wl_client_t *wl_client_by_pid(int64_t pid)
+{
+    for (int i = 0; i < MAX_WL_CLIENTS; i++)
+        if (g_wl[i].used && g_wl[i].pid == pid)
+            return &g_wl[i];
+    return NULL;
+}
+static void wl_client_drop(wl_client_t *c, const char *why)
+{
+    printf("WAYLAND-CLIENT-DROP pid=%d %s\n", (int)c->pid, why);
+    if (c->win >= 0) {
+        printf("WINDOW-CLOSED %s\n", g_wins[c->win].title);
+        window_remove(c->win, 0);
+        c->win = -1;
+    }
+    free(c->srv);
+    memset(c, 0, sizeof(*c));
+    c->win = -1;
+}
+static void wl_on_fragment(int64_t pid, const wl_fragment_t *frag)
+{
+    wl_client_t *c = wl_client_by_pid(pid);
+    if (!c) {
+        if (frag->flags & WL_FRAG_FLAG_CLOSE)
+            return;
+        for (int i = 0; i < MAX_WL_CLIENTS; i++)
+            if (!g_wl[i].used) {
+                c = &g_wl[i];
+                break;
+            }
+        if (!c)
+            return;
+        memset(c, 0, sizeof(*c));
+        c->used = 1;
+        c->pid = pid;
+        c->win = -1;
+        c->srv = malloc(sizeof(wl_server_t));
+        if (!c->srv) {
+            memset(c, 0, sizeof(*c));
+            c->win = -1;
+            return;
+        }
+        wl_host_t host = {c, wl_host_send, wl_host_action};
+        wl_server_init(c->srv, &host);
+        wl_server_set_default_size(c->srv, 480, 320);
+        printf("WAYLAND-CLIENT-CONNECT pid=%d\n", (int)pid);
+    }
+    if (frag->shm_id >= 0)
+        wl_server_feed_fd(c->srv, frag->shm_id);
+    if (frag->len > 0 && frag->len <= WL_FRAG_DATA_MAX)
+        wl_server_feed(c->srv, frag->data, frag->len);
+    if (frag->flags & WL_FRAG_FLAG_CLOSE) {
+        wl_client_drop(c, "close");
+        return;
+    }
+    if (wl_server_dead(c->srv))
+        wl_client_drop(c, "protocol-error");
+}
+/* Tushi key code -> evdev keycode (wl_keyboard.key). */
+static uint32_t wl_evdev_key(int32_t code)
+{
+    if (code >= 'a' && code <= 'z') {
+        static const uint8_t map[26] = {
+            30, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38, 50,
+            49, 24, 25, 16, 19, 31, 20, 22, 47, 17, 45, 21, 44
+        };
+        return map[code - 'a'];
+    }
+    if (code >= 'A' && code <= 'Z')
+        return wl_evdev_key(code - 'A' + 'a');
+    if (code >= '1' && code <= '9')
+        return (uint32_t)(code - '1' + 2);
+    switch (code) {
+    case '0': return 11;
+    case ' ': return 57;
+    case 13: return 28;  /* KEY_ENTER */
+    case 27: return 1;   /* KEY_ESC */
+    case 8: return 14;   /* KEY_BACKSPACE */
+    case 9: return 15;   /* KEY_TAB */
+    case 1001: return 103; /* KEY_UP */
+    case 1002: return 108; /* KEY_DOWN */
+    case 1003: return 105; /* KEY_LEFT */
+    case 1004: return 106; /* KEY_RIGHT */
+    case 1005: return 102; /* KEY_HOME */
+    case 1007: return 111; /* KEY_DELETE */
+    default:
+        if (code >= 1011 && code <= 1020) /* F1..F10 */
+            return (uint32_t)(code - 1011 + 59);
+        return 0;
+    }
+}
+static void wl_forward_key(window_t *w, const tushi_input_event_t *ev)
+{
+    wl_client_t *c = &g_wl[w->wl_client];
+    uint32_t time_ms = (uint32_t)(ticks() * 10);
+    uint32_t mods = 0;
+    if (ev->mods & TUSHI_MOD_SHIFT) mods |= 1;
+    if (ev->mods & TUSHI_MOD_CAPS) mods |= 2;
+    if (ev->mods & TUSHI_MOD_CTRL) mods |= 4;
+    if (ev->mods & TUSHI_MOD_ALT) mods |= 8;
+    wl_server_keyboard_modifiers(c->srv, mods, 0, 0, 0);
+    uint32_t code = wl_evdev_key(ev->code);
+    if (code)
+        wl_server_keyboard_key(c->srv, code,
+                               ev->type == TUSHI_EV_KEY_DOWN,
+                               time_ms);
+}
+
+static void wl_focus_changed(window_t *w, int focused)
+{
+    if (w->wl_client < 0)
+        return;
+    wl_client_t *c = &g_wl[w->wl_client];
+    if (!c->used || !c->srv)
+        return;
+    uint32_t time_ms = (uint32_t)(ticks() * 10);
+    if (focused) {
+        wl_server_keyboard_enter(c->srv, time_ms);
+        wl_server_pointer_enter(c->srv, g_mouse_x - w->x,
+                                g_mouse_y - (w->y + TITLE_H),
+                                time_ms);
+        c->pointer_inside = 1;
+    } else {
+        wl_server_keyboard_leave(c->srv, time_ms);
+        wl_server_pointer_leave(c->srv, time_ms);
+        c->pointer_inside = 0;
     }
 }
 
@@ -924,6 +1251,24 @@ static int win_at(int32_t x, int32_t y)
 static void forward_mouse(window_t *w, int32_t x, int32_t y,
                           uint32_t buttons, int32_t kind)
 {
+    if (w->is_wayland && w->wl_client >= 0) {
+        wl_client_t *c = &g_wl[w->wl_client];
+        if (!c->used || !c->srv)
+            return;
+        uint32_t time_ms = (uint32_t)(ticks() * 10);
+        int32_t lx = x - w->x;
+        int32_t ly = y - (w->y + TITLE_H);
+        if (!c->pointer_inside) {
+            wl_server_pointer_enter(c->srv, lx, ly, time_ms);
+            c->pointer_inside = 1;
+        }
+        if (kind == 0)
+            wl_server_pointer_motion(c->srv, lx, ly, time_ms);
+        else
+            wl_server_pointer_button(c->srv, 0x110 /* BTN_LEFT */,
+                                     kind == 1, time_ms);
+        return;
+    }
     tushi_gui_msg_t m;
     memset(&m, 0, sizeof(m));
     m.type = GUI_EVENT_MOUSE;
@@ -945,6 +1290,15 @@ static void request_resize(window_t *w, int32_t nw, int32_t nh)
     if (nh > maxh) nh = maxh;
     if (nw == w->w && nh == w->h)
         return;
+    if (w->is_wayland && w->wl_client >= 0) {
+        /* xdg configure; geometry adopted when the client commits
+         * a buffer of the new size (WL_ACT_PRESENT). */
+        wl_client_t *c = &g_wl[w->wl_client];
+        if (c->used && c->srv)
+            wl_server_configure(c->srv, nw, nh);
+        dirty_all();
+        return;
+    }
     tushi_gui_msg_t m;
     memset(&m, 0, sizeof(m));
     m.type = GUI_RESIZE;
@@ -1054,7 +1408,12 @@ static void on_mouse_button(int32_t x, int32_t y, int32_t button,
             if (dx * dx + dy * dy <= 100) {
                 if (i == 0) {
                     printf("WINDOW-CLOSE-REQ %s\n", w->title);
-                    send_simple(w, GUI_CLOSE_REQ, 0);
+                    if (w->is_wayland && w->wl_client >= 0 &&
+                        g_wl[w->wl_client].used)
+                        wl_server_close_request(
+                            g_wl[w->wl_client].srv);
+                    else
+                        send_simple(w, GUI_CLOSE_REQ, 0);
                 } else if (i == 1) {
                     w->minimized = 1;
                     printf("WINDOW-MINIMIZE %s\n", w->title);
@@ -1150,6 +1509,14 @@ static void on_mouse_move(int32_t x, int32_t y)
 
 static void on_key(const tushi_input_event_t *ev)
 {
+    if (ev->type == TUSHI_EV_KEY_UP) {
+        /* Native clients only ever got key-down; Wayland gets
+         * wl_keyboard.key state 0 too. */
+        if (g_focus >= 0 && g_wins[g_focus].used &&
+            g_wins[g_focus].is_wayland)
+            wl_forward_key(&g_wins[g_focus], ev);
+        return;
+    }
     if (ev->type != TUSHI_EV_KEY_DOWN)
         return;
     if (ev->code == TUSHI_KEY_F1 + 1) { /* F2: theme toggle */
@@ -1171,6 +1538,11 @@ static void on_key(const tushi_input_event_t *ev)
                 break;
             }
         }
+        return;
+    }
+    if (g_focus >= 0 && g_wins[g_focus].used &&
+        g_wins[g_focus].is_wayland) {
+        wl_forward_key(&g_wins[g_focus], ev);
         return;
     }
     if (g_focus >= 0 && g_wins[g_focus].used) {
@@ -1239,7 +1611,14 @@ int main(int argc, char **argv)
             if (sender <= 0)
                 break;
             did_work = 1;
-            if (im.len >= sizeof(tushi_gui_msg_t))
+            uint32_t magic = 0;
+            if (im.len >= 4)
+                memcpy(&magic, im.data, 4);
+            if (im.len == sizeof(wl_fragment_t) &&
+                magic == WL_FRAG_MAGIC)
+                wl_on_fragment(sender,
+                               (const wl_fragment_t *)im.data);
+            else if (im.len >= sizeof(tushi_gui_msg_t))
                 on_client_msg(sender,
                               (const tushi_gui_msg_t *)im.data);
         }
@@ -1294,7 +1673,14 @@ int main(int argc, char **argv)
                 int64_t sender = ipc_recv_timeout(&im, 0);
                 if (sender <= 0)
                     break;
-                if (im.len >= sizeof(tushi_gui_msg_t))
+                uint32_t magic = 0;
+                if (im.len >= 4)
+                    memcpy(&magic, im.data, 4);
+                if (im.len == sizeof(wl_fragment_t) &&
+                    magic == WL_FRAG_MAGIC)
+                    wl_on_fragment(sender,
+                                   (const wl_fragment_t *)im.data);
+                else if (im.len >= sizeof(tushi_gui_msg_t))
                     on_client_msg(sender,
                                   (const tushi_gui_msg_t *)im.data);
             }
@@ -1303,6 +1689,20 @@ int main(int argc, char **argv)
         if (g_dirty.w > 0 && g_dirty.h > 0) {
             composite();
             present();
+            /* Wayland frame callbacks + buffer release after the
+             * real present. */
+            for (int i = 0; i < MAX_WL_CLIENTS; i++)
+                if (g_wl[i].used && g_wl[i].present_pending) {
+                    g_wl[i].present_pending = 0;
+                    wl_server_presented(g_wl[i].srv,
+                                        (uint32_t)(now * 10));
+                }
+        }
+        if (now - g_last_wl_ping >= 500) {
+            g_last_wl_ping = now;
+            for (int i = 0; i < MAX_WL_CLIENTS; i++)
+                if (g_wl[i].used && g_wl[i].srv)
+                    wl_server_ping(g_wl[i].srv);
         }
         if (!did_work)
             sleep_ticks(1);

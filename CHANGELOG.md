@@ -1,5 +1,18 @@
 # Changelog — Tushi OS NEXT
 
+## Wayland (track F, integrato sopra M14+glibc, 2026-12-26)
+- Server Wayland subset (wl_display/registry/compositor/shm,
+  xdg_wm_base, wl_seat keyboard/pointer evdev) nel desktop
+  nativo; client musl-wayland (exit 39) su AF_UNIX generico
+  IPC verso listener kernel-owned `/run/user/1000/wayland-0`,
+  bridge kernel verso mailbox desktop, memfd_create +
+  MAP_SHARED, SCM_RIGHTS di un memfd tradotto in shm id.
+- `/run`+`/run/user` aggiunti allo skeleton FHS M14
+  (mkimage/installer/seed kernel); `/run/user/1000` 0700
+  creato dal kernel al primo connect.
+- Baseline union con main (M14+glibc): host 1026 (996+30),
+  boot 170 (168+2), 17 suite host. Dettaglio: docs/WAYLAND.md.
+
 ## Track C glibc reale (base M13, integrata su main M14, 2026-12-26)
 - ld-linux-x86-64.so.2 + libc.so.6 reali (host Ubuntu 24.04,
   glibc 2.39, copie build-time verificate `make glibc-verify`,

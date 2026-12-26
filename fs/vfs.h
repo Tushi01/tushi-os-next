@@ -33,6 +33,12 @@ int vfs_stat_kernel(const char *path, tushi_stat_t *out);
  * negative TUSHI_E*; -TUSHI_ENOMEM when the file exceeds cap. */
 int64_t vfs_read_file_kernel(const char *path, void *buf, uint64_t cap);
 int vfs_chmod_kernel(const char *path, uint32_t perms);
+/* Create a directory with explicit owner/mode, no permission
+ * check (caller enforces): runtime dirs the kernel owns, e.g.
+ * /run/user/<uid> for the Wayland display socket. EEXIST when
+ * the path is already there. */
+int64_t vfs_mkdir_kernel(const char *path, int mode, int uid,
+                         int gid);
 /* Permission check for exec: 1 when uid/gid may execute. */
 int vfs_exec_allowed(int uid, int gid, uint32_t perms,
                      uint32_t owner_uid, uint32_t owner_gid);

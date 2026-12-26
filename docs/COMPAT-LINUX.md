@@ -130,7 +130,7 @@ provato dalle app musl dinamiche nominate.
 | 34 | pause | SUPPORTATA+TESTATA | interrotto da segnale |
 | 35/230 | nanosleep/clock_nanosleep | SUPPORTATA+TESTATA | EINTR, relativo + TIMER_ABSTIME (M13) |
 | 39/110/186 | getpid/getppid/gettid | SUPPORTATA+TESTATA | getpid = tgid |
-| 41 | socket | NON IMPLEMENTATA | ENOSYS provato da linux-posix |
+| 41 | socket | IMPLEMENTATA+TESTATA | AF_UNIX/AF_INET stream+dgram generici (track D, musl-unix/musl-inet); AF_UNIX wayland-0 = bridge Wayland (musl-wayland); famiglia ignota EAFNOSUPPORT |
 | 56 | clone | SUPPORTATA+TESTATA | thread FILES condivisa; posix_spawn VM|VFORK = fork eager |
 | 57/58 | fork/vfork | SUPPORTATA+TESTATA | vfork = fork, padre non sospeso (linux-m12); durante exec EAGAIN |
 | 59 | execve | SUPPORTATA+TESTATA | rollback/CLOEXEC/de-exec, linux-m12 |
