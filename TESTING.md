@@ -38,8 +38,12 @@ un test non eseguito si dichiara NOT TESTED.
    `-smp 4` SMP-OK cpus=4 (contatori/IPI/job), fallback `\NOAPIC`
    PIC+PIT, GOP 1024x768 e 1920x1080 via `\video.cfg`
    (screendump dimensioni+pixel, click dock scalato).
-   Baseline: **BOOT-TESTS PASS=196 FAIL=0 SKIP=0** (195
-   base git su a00a587 +1 check SWARM3 track C cairo:
+   Baseline: **BOOT-TESTS PASS=197 FAIL=0 SKIP=0 attesi**
+   (196 base cairo su f697de9 +1 check SWARM3 track D
+   installer installed-linux: install+reboot da installato,
+   /etc/installed-linux-check.sh INSTALLED-LINUX-OK;
+   boot mirato PASS, suite completa da confermare a
+   integrazione/CI; 195 base git su a00a587 +1 check SWARM3 track C cairo:
    cairo/pixman/fontconfig/freetype statici musl,
    /bin/cairo-test exit 55, COMPAT-CAIRO-OK; 194
    base curl-https su f905c62 +1 check SWARM3 track B git:
@@ -385,9 +389,13 @@ quota shm per processo, lock output seriale unico klog/console.
   boot AHCI-PERSIST-OK. Input USB iniettato via monitor dopo
   USB-READY (sendkey/mouse_move), distinto dai report PS/2.
 - M10: boot immagine GPT slot A; installer da shell seriale su disco
-  virtuale blank (INSTALL-OK); boot dal solo disco installato
-  (INSTALLED-USER-OK, desktop non-blank, screenshot
-  docs/m10-desktop.png); update corrotto rifiutato, update buono
+  virtuale blank (INSTALL-OK, payload Linux userspace incluso);
+  boot dal solo disco installato (INSTALLED-USER-OK, desktop
+  non-blank, screenshot docs/m10-desktop.png); check userspace
+  Linux da installato (`/etc/installed-linux-check.sh` uid 1000:
+  applet BusyBox, make/tar/gzip, curl, Lua, SQLite, sed/grep
+  glibc, ld-musl; INSTALLED-LINUX-OK + exit 0); update corrotto
+  rifiutato, update buono
   slot B, reboot slot B, rollback, reboot slot A, KERNEL.ELF
   corrotto host-side -> recovery slot B (RECOVERY-OK).
 - Host test nuovi: acpi, net parser, fat32+sha256/hmac+update pkg,
@@ -431,7 +439,7 @@ trigger push/pull_request/workflow_dispatch, log come artifact
    failure), `make test-boot` — QEMU UEFI M1-M10 inclusi compat
    Linux/Windows, installer e update A/B/rollback/recovery, che
    stanno dentro la suite boot — con assert
-   `BOOT-TESTS PASS>=195 FAIL=0 SKIP=0` (peer M17 su porta
+   `BOOT-TESTS PASS>=197 FAIL=0 SKIP=0` (peer M17 su porta
    host effimera). Artifact: log, seriali,
    screendump PPM, WAV.
 3. **release** (timeout 20m): apt come host (inclusi pacchetti

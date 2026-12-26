@@ -138,11 +138,12 @@ churn fork/exec: `proc_start` cattura pid/log prima di
 `task_start` (il figlio poteva uscire ed essere reapato prima
 del ritorno, `p->task` NULL, panic). Limite residuo
 dichiarato: exit_group con thread fratelli vivi chiude gli fd
-all'ultimo reap, non subito. L'installer non copia
-`/bin/busybox` nel sistema installato (lista file fissa):
-e' un binario di prova sul disco live/test, non ancora
-userspace di sistema. Applet non in config (rete, init,
-mount, vi, tar) = NOT TESTED, nessuna claim.
+all'ultimo reap, non subito. L'installer copia BusyBox
+nel sistema installato con i link applet in `/bin`
+(SWARM3 track D, vedi sotto "Sistema installato"). Applet
+non in config (rete, init, mount, vi, tar BusyBox) =
+NOT TESTED, nessuna claim; touch in config e provato
+dal track timestamps.
 
 Limitazioni per app: vedi limiti dichiarati in
 LINUX_RUNTIME.md (MAP_SHARED file/memfd limiti M16/M20, robust owner-death,
@@ -409,3 +410,44 @@ owner-death, /proc senza self/exe+fd+maps; socket
 AF_UNIX/AF_INET loopback provati da app musl track D, non da
 app glibc nominate). Superficie syscall esercitata: tabella
 in LINUX_SYSCALL_STATUS.md (colonna Test).
+
+## Sistema installato completo (SWARM3 track D)
+
+L'installer ring 3 (`apps/installer.c`) copia sul disco
+installato, oltre al sistema nativo, l'userspace Linux vero
+che il live contiene: `/bin/busybox` 1.37.0 + link applet
+(ash/echo/ls/cat/mkdir/rm/cp/mv/grep/egrep/fgrep/sed/wc/
+head/tail/printf/test/true/false/pwd/env/id/uname/date/tr;
+`sh` resta la shell nativa, ash e' `/bin/ash`), GNU
+make/tar/gzip, curl 8.11.1 HTTP-only, Lua 5.4.8 +
+`/usr/share/lua/selftest.lua`, SQLite 3.50.4 CLI, sed/grep
+di sistema glibc, `/lib/ld-musl-x86_64.so.1` + `/lib/libc.so`
+(+ symlink `/usr/lib/libc.so`), `/lib64/ld-linux-x86-64.so.2`
++ libc.so.6/libpcre2/libacl/libselinux in
+`/lib/x86_64-linux-gnu/`, skeleton FHS con /etc, /proc, /dev
+(overlay kernel). Preflight prima di cancellare: ogni file
+stat'ato, cap per-file TushiFS (~4 MiB) e payload totale vs
+root (cap 240 MiB TushiFS v1, +8 MiB slack) verificati; disco
+troppo piccolo = rifiuto prima della GPT.
+
+Prova end-to-end nel boot test (`tests/boot_m9m10.py`):
+install su disco virtuale blank, reboot dal solo disco
+installato, `run /bin/busybox sh
+/etc/installed-linux-check.sh` (diagnostico spedito
+nell'installato, uid 1000) asserisce output+exit di applet
+link, ash, /proc/version, /dev/null, make (recipe ash),
+tar+gzip roundtrip, curl/make version, Lua selftest
+(exit 51), SQLite DB reale, sed/grep glibc via ld-linux
+installato, ld-musl diretto (banner, exit 1):
+marker `INSTALLED-LINUX-OK` + `[exit 0]`.
+
+Limiti dichiarati: python3 e zip/unzip NON installati
+perche' non esistono nell'userspace live (Python NOT
+TESTED; BusyBox senza unzip; archivio = tar+gzip); curl su
+installato provato solo `--version` (fetch loopback provato
+su live, nessun server sul boot installato); ld-musl provato
+a esecuzione diretta, nessuna app musl-dinamica di sistema
+spedita (le app installate sono statiche musl o glibc);
+fixture di test (musl-*, glibc-hello/fileio/pthread,
+sqlite-test, tools-httpd, script busybox/tools) restano
+live-only; hardware reale NOT TESTED, solo immagini QEMU.
