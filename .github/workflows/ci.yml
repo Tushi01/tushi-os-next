@@ -8,18 +8,26 @@ name: CI
 # se QEMU/OVMF mancano il boot test esce 1 da solo e lo step di
 # verifica dipendenze fallisce prima ancora.
 # Baseline conteggi (SWARM3 track B git integrato rebase
-# union su f905c62 = track F curl HTTPS su 350b7e3
-# hardening su main 6859b6f (=1a91b65 SWARM3 track A
-# timestamp +3 fix CI PR19) su 442e894 WAYLAND2 su main
-# 24cfd08 CPython/glibc2/tools/M17 30692cc, TESTING.md):
+# union su a00a587 = track B git su f905c62 curl HTTPS
+# (track F) su 350b7e3 hardening su main 6859b6f
+# (=1a91b65 SWARM3 track A timestamp +3 fix CI PR19) su
+# 442e894 WAYLAND2 su main 24cfd08 CPython/glibc2/tools/
+# M17 30692cc, TESTING.md):
 # host 1103 PASS totali nelle 18 suite (1084 base main:
 # 1061 + 23 check timestamp TushiFS incl. 3 relatime;
-# + 19 RANDOM-HOST hardening; track B/F +0 host), boot
-# BOOT-TESTS PASS=195 FAIL=0 SKIP=0 (194 base curl-https
-# + 1 check git reale musl COMPAT-GIT-OK; 189+5 check
-# curl-https vs peer TLS locale; Internet reale e
-# trasporto git remoto NOT TESTED; CPU harness
+# + 19 RANDOM-HOST hardening; track B/C/F +0 host), boot
+# BOOT-TESTS PASS=196 FAIL=0 SKIP=0 (195 base git su
+# curl-https + 1 check cairo stack SWARM3 track C
+# COMPAT-CAIRO-OK; 194+1 check git reale musl
+# COMPAT-GIT-OK; 189+5 check curl-https vs peer TLS
+# locale; Internet reale e trasporto git remoto
+# NOT TESTED; CPU harness
 # qemu64,+rdrand,+rdseed,+smap,+smep).
+# Cairo stack build: fetch sorgenti ufficiali pinnate
+# cairo/pixman/fontconfig/freetype/expat/libpng/zlib +
+# DejaVu (curl+sha256) in build/cairo-cache, statici musl;
+# pkg-config/gperf/unzip installati esplicitamente in ogni
+# job che builda l'immagine (gperf genera fcobjshash.h).
 # M17 build: fetch Mbed TLS 3.6.2 pinnato (curl+sha256,
 # tar.bz2) e CA di test build-time (openssl); il peer
 # socket-netdev del boot test usa una porta host effimera
@@ -75,7 +83,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang lld gcc make python3 mtools musl-tools \
-            curl openssl bzip2 xz-utils binutils \
+            curl openssl bzip2 xz-utils binutils pkg-config gperf unzip \
             libc6 sed grep libpcre2-8-0 libacl1 libselinux1 \
             coreutils mawk libattr1
       - name: Build completa (bootloader + kernel + ESP + dischi)
@@ -135,7 +143,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang lld gcc make python3 mtools \
             musl-tools qemu-system-x86 ovmf python3-pil sbsigntool \
-            curl openssl bzip2 xz-utils binutils \
+            curl openssl bzip2 xz-utils binutils pkg-config gperf unzip \
             libc6 sed grep libpcre2-8-0 libacl1 libselinux1 \
             coreutils mawk libattr1
       - name: Verifica QEMU/OVMF presenti (assenza = failure, non skip)
@@ -162,7 +170,7 @@ jobs:
           test -f /usr/share/OVMF/OVMF_CODE_4M.fd
           test -f /usr/share/OVMF/OVMF_VARS_4M.fd
           python3 -c "import PIL; print('PIL', PIL.__version__)"
-      - name: QEMU boot tests M1-M10+M17 incl. compat/installer/update (baseline PASS=195 FAIL=0 SKIP=0)
+      - name: QEMU boot tests M1-M10+M17 incl. compat/installer/update (baseline PASS=196 FAIL=0 SKIP=0)
         timeout-minutes: 50
         run: |
           mkdir -p ci-logs
@@ -178,8 +186,8 @@ jobs:
           print(f"boot: PASS={passed} FAIL={failed} SKIP={skipped}")
           if failed != 0 or skipped != 0:
               sys.exit("boot FAIL/SKIP > 0 (SKIP non e' un PASS)")
-          if passed < 195:
-              sys.exit(f"boot PASS {passed} < baseline 195: "
+          if passed < 196:
+              sys.exit(f"boot PASS {passed} < baseline 196: "
                        "copertura persa o suite parziale")
           EOF
       - name: Upload logs + seriali + screendump
@@ -206,7 +214,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang lld gcc make python3 mtools musl-tools \
-            curl openssl bzip2 xz-utils binutils \
+            curl openssl bzip2 xz-utils binutils pkg-config gperf unzip \
             libc6 sed grep libpcre2-8-0 libacl1 libselinux1 \
             coreutils mawk libattr1
       - name: Genera artefatti release + verifica SHA256SUMS

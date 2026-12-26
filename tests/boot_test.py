@@ -1225,6 +1225,18 @@ def main():
           and "GIT-FAIL" not in serial
           and "M6-SELFTEST-FAIL" not in serial,
           fail_excerpt(serial))
+    # SWARM3 track C: cairo/pixman/fontconfig/freetype stack
+    # static musl; /bin/cairo-test asserts fontconfig match,
+    # exact pixels, PNG roundtrip + deterministic hash on
+    # TushiFS, exit 55 gated in M6. GTK NOT TESTED.
+    check("cairo stack: fontconfig/pixel/png markers",
+          all(m in serial for m in ["cairo 1.16.0 pixman 0.42.2",
+              "CAIRO-FONTCONFIG-OK", "CAIRO-PIXEL-OK",
+              "CAIRO-PNG-OK", "CAIRO-APP-OK",
+              "COMPAT-CAIRO-OK"])
+          and "CAIRO-FAIL" not in serial
+          and "M6-SELFTEST-FAIL" not in serial,
+          fail_excerpt(serial))
     check("m14 userspace: FHS/dev/proc/symlink/sticky markers",
           all(m in serial for m in ["MUSL-USERSPACE-TTY",
               "MUSL-USERSPACE-CHILD-OK", "MUSL-USERSPACE-OK",

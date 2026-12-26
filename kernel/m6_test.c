@@ -437,6 +437,24 @@ int m6_selftest(int level)
     serial_puts("COMPAT-GIT-OK\n");
     task_sleep(2);
 
+    /* SWARM3 track C: cairo/fontconfig stack (static musl):
+     * real cairo 1.16.0 image surface + pixman, fontconfig
+     * 2.15.0 matching DejaVu Sans in /usr/share/fonts via
+     * /etc/fonts/fonts.conf, freetype text, PNG written to
+     * TushiFS and re-opened, pixels/dimensions/deterministic
+     * hash asserted in-app, exit 55 = all pass. See
+     * tests/linux-compat/cairo/ + docs/LINUX_APPLICATION_MATRIX.md.
+     * GTK itself NOT TESTED (this is its graphics/font stack). */
+    if (spawn_wait("/bin/cairo-test", "cairo-test", 0,
+                   &code) != 0 || code != 55) {
+        klog(LOG_ERROR, "m6", "cairo-test failed code=%d",
+             (int64_t)code);
+        serial_puts("M6-SELFTEST-FAIL\n");
+        return level;
+    }
+    serial_puts("COMPAT-CAIRO-OK\n");
+    task_sleep(2);
+
     /* SWARM track C: real glibc dynamic apps through the real
      * ld-linux (/lib64/ld-linux-x86-64.so.2 + libc.so.6 from
      * the host, build-time copies), then the unmodified system

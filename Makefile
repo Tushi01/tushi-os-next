@@ -718,6 +718,30 @@ $(BUILD)/compat/git: $(GIT_DIR)/build-git.sh \
 	    $@ $(BUILD)/git-cache
 .PHONY: git
 git: $(BUILD)/compat/git
+# --- SWARM3 track C: cairo/fontconfig stack (HOTSPOT: Makefile) ---
+# Real upstream cairo 1.16.0 + pixman 0.42.2 + fontconfig
+# 2.15.0 + freetype 2.13.3 + expat 2.6.4 + libpng 1.6.43 +
+# zlib 1.3.1 + DejaVu Sans 2.37, pinned tarballs fetched +
+# sha256-verified into build/cairo-cache by
+# tests/linux-compat/cairo/build-cairo.sh and built static
+# with musl-gcc; no third-party source/binary/font committed
+# (licences in docs/THIRD-PARTY.md). CAIRO_TARBALL_DIR=/path
+# supplies pre-fetched tarballs offline (checksum still
+# pinned). Host build tools: pkg-config, gperf, unzip (CI
+# installs them; missing = loud failure in the script).
+# Proof: /bin/cairo-test (image surface + fontconfig match +
+# PNG on TushiFS, pixel/hash asserted), M6 self-test exit 55;
+# /etc/fonts/fonts.conf is ours, font in /usr/share/fonts.
+CAIRO_DIR := tests/linux-compat/cairo
+$(BUILD)/compat/cairo-test $(BUILD)/compat/DejaVuSans.ttf &: \
+    $(CAIRO_DIR)/build-cairo.sh $(CAIRO_DIR)/cairo_test.c \
+    $(MUSL_TOOLCHAIN_DEPS) | musl-toolchain-check $(BUILD)
+	mkdir -p $(BUILD)/compat
+	MUSL_CC="$(MUSL_CC)" $(CAIRO_DIR)/build-cairo.sh \
+	    $(BUILD)/compat/cairo-test \
+	    $(BUILD)/compat/DejaVuSans.ttf $(BUILD)/cairo-cache
+.PHONY: cairo
+cairo: $(BUILD)/compat/cairo-test $(BUILD)/compat/DejaVuSans.ttf
 # --- SWARM track C: real glibc prototype (HOTSPOT: Makefile) ---
 # Apps in tests/linux-compat/glibc/ compiled UNMODIFIED with the
 # host gcc against host glibc (Ubuntu 24.04, glibc 2.39):
@@ -1031,6 +1055,8 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(BUILD)/m17-tls/ca.crt \
     $(BUILD)/compat/git \
     tests/linux-compat/git/git-test.sh \
+    $(BUILD)/compat/cairo-test $(BUILD)/compat/DejaVuSans.ttf \
+    tests/linux-compat/cairo/fonts.conf \
     $(GLIBC_IMAGE_FILES) glibc-verify
 	# 48 MiB: union tools track D (~2 MiB) + musl-tls M17
 	# filled the 16 MiB default (37 blocks free, M4 FS WRITE /
@@ -1117,6 +1143,9 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     tests/linux-compat/tools/curl-https-test.sh:/etc/curl-https-test.sh \
     $(BUILD)/compat/git:/bin/git \
     tests/linux-compat/git/git-test.sh:/etc/git-test.sh \
+    $(BUILD)/compat/cairo-test:/bin/cairo-test \
+    $(BUILD)/compat/DejaVuSans.ttf:/usr/share/fonts/DejaVuSans.ttf \
+    tests/linux-compat/cairo/fonts.conf:/etc/fonts/fonts.conf \
     $(BUILD)/compat/glibc-hello:/bin/glibc-hello \
     $(BUILD)/compat/glibc-fileio:/bin/glibc-fileio \
     $(BUILD)/compat/glibc-pthread:/bin/glibc-pthread \
