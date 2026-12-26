@@ -213,6 +213,7 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 Everything else in the tree (kernel, bootloader, ld-tushi,
 libtushilinux, drivers, apps) is original code under the
 repository LICENSE (GPL-3.0).
+
 ## Mbed TLS 3.6.2 (TLS test application, build-time fetch)
 
 - What: the TLS client library statically linked into
@@ -233,3 +234,18 @@ repository LICENSE (GPL-3.0).
   used by the boot harness to sign the peer's server
   certificates. It is a test fixture only, never a production
   trust anchor, and is not committed.
+
+## libwayland-client + libffi (vendored, test client only)
+
+- What: upstream wayland 1.22.0 client library sources and
+  libffi 3.4.4 x86_64 subset, vendored unmodified under
+  `tests/compat/linux/wayland-client/` (provenance, archive
+  SHA-256, generated protocol files and local build-config
+  headers documented in that directory's README.md), built
+  static with musl-gcc into `/bin/musl-wayland-real` on the
+  disk image. xdg-shell protocol code generated from
+  wayland-protocols 1.32 with wayland-scanner 1.22.0.
+- Licenses: wayland and wayland-protocols are MIT
+  (`COPYING.wayland`, `COPYING.wayland-protocols` in the
+  vendored directory); libffi is MIT-style
+  (`LICENSE.libffi` there).
