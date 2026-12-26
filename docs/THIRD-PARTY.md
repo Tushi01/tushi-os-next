@@ -336,8 +336,9 @@ repository LICENSE (GPL-3.0).
   (`a695629dae047055b37d50a0ff4776d1d45d0a4c842cf4ccee158441f55ff7ee`),
   `https://download.sourceforge.net/libpng/libpng-1.6.43.tar.xz`
   (`6a5ca0652392a2d7c9db2ae5b40210843c0bbc081cbd410825ab00cc59f14a6c`),
-  `https://zlib.net/fossils/zlib-1.3.1.tar.gz`
-  (`9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23`),
+  `https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz`
+  (fallback `https://zlib.net/fossils/zlib-1.3.1.tar.gz`;
+  `9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23`),
   `https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.zip`
   (`7576310b219e04159d35ff61dd4a4ec4cdba4f35c00e002a136f00e96a908b0a`;
   the extracted `DejaVuSans.ttf` itself is pinned at

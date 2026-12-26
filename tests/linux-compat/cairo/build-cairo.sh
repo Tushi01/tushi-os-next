@@ -14,7 +14,11 @@
 # licence, DejaVu fonts permissive licence; see
 # docs/THIRD-PARTY.md.
 #
-#   zlib       1.3.1   https://zlib.net/fossils/zlib-1.3.1.tar.gz
+#   zlib       1.3.1   https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz
+#                      (fallback: https://zlib.net/fossils/zlib-1.3.1.tar.gz,
+#                      same pinned SHA-256; the fossils copy
+#                      returned wrong content in CI, correctly
+#                      rejected by the checksum)
 #   libpng     1.6.43  https://download.sourceforge.net/libpng/libpng-1.6.43.tar.xz
 #   expat      2.6.4   https://github.com/libexpat/libexpat/releases/download/R_2_6_4/expat-2.6.4.tar.xz
 #   freetype   2.13.3  https://download.savannah.gnu.org/releases/freetype/freetype-2.13.3.tar.xz
@@ -119,32 +123,76 @@ if [ ! -f "$STAMP" ] || [ "$(cat "$STAMP")" != "$LIB_SUM" ]; then
     mkdir -p "$PREFIX" "$SRC"
 fi
 
-fetch() { # url file sha256
+fetch() { # url file sha256 [fallback-url]
+    primary=$1; file=$2; sha=$3; fallback=${4:-}
     if [ -n "${CAIRO_TARBALL_DIR:-}" ] && \
-       [ -f "$CAIRO_TARBALL_DIR/$2" ]; then
-        cp "$CAIRO_TARBALL_DIR/$2" "$CACHE/$2"
-    elif [ ! -f "$CACHE/$2" ]; then
-        echo "cairo: fetching $1"
-        if command -v curl >/dev/null 2>&1; then
-            curl -fsSL --retry 3 -o "$CACHE/$2.tmp" "$1"
-        elif command -v wget >/dev/null 2>&1; then
-            wget -q -O "$CACHE/$2.tmp" "$1"
-        else
-            echo "ERROR: need curl or wget to fetch $2, or set" >&2
+       [ -f "$CAIRO_TARBALL_DIR/$file" ]; then
+        cp "$CAIRO_TARBALL_DIR/$file" "$CACHE/$file"
+    elif [ -f "$CACHE/$file" ] && \
+         echo "$sha  $CACHE/$file" | sha256sum -c - \
+             >/dev/null 2>&1; then
+        : # cached copy already matches the pinned checksum
+    else
+        if [ -f "$CACHE/$file" ]; then
+            echo "cairo: cached $file sha256 mismatch;" \
+                 "refetching" >&2
+            rm -f "$CACHE/$file"
+        fi
+        if ! command -v curl >/dev/null 2>&1 && \
+           ! command -v wget >/dev/null 2>&1; then
+            echo "ERROR: need curl or wget to fetch $file, or set" >&2
             echo "CAIRO_TARBALL_DIR=/path/to/tarballs" >&2
             exit 1
         fi
-        mv "$CACHE/$2.tmp" "$CACHE/$2"
+        # Try the primary, then the fallback if given. A
+        # download error or a sha256 mismatch (wrong content
+        # served with HTTP 200) moves on to the next URL;
+        # only a checksum-verified tarball is ever accepted.
+        for url in "$primary" "$fallback"; do
+            [ -n "$url" ] || continue
+            echo "cairo: fetching $url"
+            rm -f "$CACHE/$file.tmp"
+            if command -v curl >/dev/null 2>&1; then
+                curl -fsSL --retry 3 -o "$CACHE/$file.tmp" \
+                    "$url" || {
+                    echo "cairo: fetch failed: $url" >&2
+                    rm -f "$CACHE/$file.tmp"
+                    continue
+                }
+            else
+                wget -q --tries=3 -O "$CACHE/$file.tmp" \
+                    "$url" || {
+                    echo "cairo: fetch failed: $url" >&2
+                    rm -f "$CACHE/$file.tmp"
+                    continue
+                }
+            fi
+            if echo "$sha  $CACHE/$file.tmp" | \
+               sha256sum -c - >/dev/null 2>&1; then
+                mv "$CACHE/$file.tmp" "$CACHE/$file"
+                break
+            fi
+            echo "cairo: sha256 mismatch from $url" \
+                 "(expected $sha); refusing it" >&2
+            rm -f "$CACHE/$file.tmp"
+        done
+        if [ ! -f "$CACHE/$file" ]; then
+            echo "ERROR: could not fetch a sha256-verified" \
+                 "$file (expected $sha);" >&2
+            echo "refusing to build unverified source." >&2
+            exit 1
+        fi
     fi
-    echo "$3  $CACHE/$2" | sha256sum -c - >/dev/null || {
-        echo "ERROR: $CACHE/$2 sha256 mismatch (expected $3);" >&2
+    echo "$sha  $CACHE/$file" | sha256sum -c - >/dev/null || {
+        echo "ERROR: $CACHE/$file sha256 mismatch (expected $sha);" >&2
         echo "refusing to build unverified source." >&2
         exit 1
     }
 }
 
-fetch "https://zlib.net/fossils/zlib-$ZLIB_VER.tar.gz" \
-    "zlib-$ZLIB_VER.tar.gz" "$ZLIB_SHA256"
+fetch "https://github.com/madler/zlib/releases/download/v$ZLIB_VER/zlib-$ZLIB_VER.tar.gz" \
+    "zlib-$ZLIB_VER.tar.gz" "$ZLIB_SHA256" \
+    "https://zlib.net/fossils/zlib-$ZLIB_VER.tar.gz"
 fetch "https://download.sourceforge.net/libpng/libpng-$PNG_VER.tar.xz" \
     "libpng-$PNG_VER.tar.xz" "$PNG_SHA256"
 fetch "https://github.com/libexpat/libexpat/releases/download/R_2_6_4/expat-$EXPAT_VER.tar.xz" \
