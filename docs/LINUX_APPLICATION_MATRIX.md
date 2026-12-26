@@ -328,6 +328,48 @@ trattenuto = leak apparente); immagine disco 16->32 MiB. L'installer
 non copia python3/zip nel sistema installato (lista file
 fissa): binario di prova sul disco live/test.
 
+## Stack grafico/font cairo (SWARM3 track C, GTK-prep)
+
+Stack reale upstream statico musl, sorgenti ufficiali
+pinnate + SHA-256 verificato a ogni build da
+`tests/linux-compat/cairo/build-cairo.sh` in
+`build/cairo-cache/` (niente sorgenti/binari/font
+committati; `CAIRO_TARBALL_DIR=` per cache offline con
+checksum sempre imposto). Versioni: cairo **1.16.0**,
+pixman **0.42.2**, fontconfig **2.15.0**, freetype
+**2.13.3**, expat **2.6.4**, libpng **1.6.43**, zlib
+**1.3.1**, font DejaVu Sans **2.37**
+(`/usr/share/fonts/DejaVuSans.ttf`, 757076 B, sha256
+pinnato anche sul .ttf estratto). Pinning dichiarato:
+sono le ultime release con `configure` autotools nel
+tarball (cairo/pixman/fontconfig piu' nuove sono
+meson-only; meson/ninja non sono nella toolchain CI),
+non un claim "ultime upstream". Licenze/provenienza:
+THIRD-PARTY.md. Host build tools aggiuntivi: pkg-config,
+gperf (fontconfig genera `fcobjshash.h`), unzip; CI li
+installa, assenza = build fallisce rumorosamente.
+Superficie: cairo image/PNG/FreeType/fontconfig only
+(niente Xlib/XCB/GL/PDF/PS/SVG/gobject), freetype senza
+harfbuzz/brotli/bzip2, fontconfig su expat (no libxml2),
+config nostra minima `/etc/fonts/fonts.conf` (una dir
+font, cache in `/home/.cache/fontconfig`, alias
+sans-serif/serif/monospace -> DejaVu Sans, niente conf.d).
+
+| App | Prova | Exit |
+|---|---|---|
+| cairo-test (`/bin/cairo-test`, 2594744 B) | versioni pinnate asserite a runtime; fontconfig (expat parse di fonts.conf + scan/cache su TushiFS) matcha "DejaVu Sans" -> `/usr/share/fonts/DejaVuSans.ttf` esatto, font set sistema >=1; cairo image surface 320x200 ARGB32 (pixman): rettangolo rosso, cerchio blu, linea verde, gradiente, testo "Tushi" via cairo-ft/fontconfig+freetype; pixel esatti asseriti (bianco/rosso/blu/gradiente, 516 px scuri nel run di testo); PNG scritto su TushiFS `/home/cairo-test.png` (3389 B), secondo render byte-identico (hash FNV PNG `89077e7b87d226f4`, superficie `019a04499c8aad82`), PNG riaperto via cairo/libpng con dimensioni/pixel/hash riverificati; marker CAIRO-FONTCONFIG/PIXEL/PNG/APP-OK, COMPAT-CAIRO-OK in M6 | 55 |
+
+Limiti dichiarati: **GTK NOT TESTED** (questo e' lo stack
+grafico/font su cui GTK si appoggerebbe: niente
+glib/gobject/pango/gdk, niente surface Wayland/X11,
+solo image surface in memoria + PNG su file); niente
+harfbuzz (shaping complesso/bidi NOT TESTED, testo latino
+semplice via cairo-ft toy API `cairo_show_text`), un solo
+font/una sola famiglia installata, niente conf.d di
+sistema, cache fontconfig provata su un font; backend
+cairo PDF/PS/SVG/GL/XCB non compilati = NOT TESTED.
+Claim solo per l'app nominata sopra.
+
 ## App glibc dinamiche (track C, gcc host, ld-linux reale)
 
 | App | Tipo/librerie | Prova | Exit |

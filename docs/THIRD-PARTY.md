@@ -305,3 +305,70 @@ repository LICENSE (GPL-3.0).
   (`COPYING.wayland`, `COPYING.wayland-protocols` in the
   vendored directory); libffi is MIT-style
   (`LICENSE.libffi` there).
+
+## Cairo/fontconfig graphics stack + DejaVu (test app, build-time fetch)
+
+- What (SWARM3 track C, GTK-prep): real upstream cairo
+  1.16.0, pixman 0.42.2, fontconfig 2.15.0, freetype
+  2.13.3, expat 2.6.4, libpng 1.6.43 and zlib 1.3.1 built
+  musl-static and statically linked into `/bin/cairo-test`
+  in the disk image, plus the real `DejaVuSans.ttf` from
+  DejaVu fonts 2.37 installed as
+  `/usr/share/fonts/DejaVuSans.ttf`. Feature surface:
+  cairo image/PNG/FreeType/fontconfig backends only (no
+  Xlib/XCB/GL/PDF/PS/SVG/gobject), freetype without
+  harfbuzz/brotli/bzip2, fontconfig on expat (no libxml2).
+  `/etc/fonts/fonts.conf` in the image is our own minimal
+  config (`tests/linux-compat/cairo/fonts.conf`).
+- Provenance: official tarballs, SHA-256 pinned from the
+  official HTTPS downloads and verified on every build by
+  `tests/linux-compat/cairo/build-cairo.sh` into
+  `build/cairo-cache/`:
+  `https://www.cairographics.org/releases/cairo-1.16.0.tar.xz`
+  (`5e7b29b3f113ef870d1e3ecf8adf21f923396401604bda16d44be45e66052331`),
+  `https://www.cairographics.org/releases/pixman-0.42.2.tar.gz`
+  (`ea1480efada2fd948bc75366f7c349e1c96d3297d09a3fe62626e38e234a625e`),
+  `https://www.freedesktop.org/software/fontconfig/release/fontconfig-2.15.0.tar.xz`
+  (`63a0658d0e06e0fa886106452b58ef04f21f58202ea02a94c39de0d3335d7c0e`),
+  `https://download.savannah.gnu.org/releases/freetype/freetype-2.13.3.tar.xz`
+  (`0550350666d427c74daeb85d5ac7bb353acba5f76956395995311a9c6f063289`),
+  `https://github.com/libexpat/libexpat/releases/download/R_2_6_4/expat-2.6.4.tar.xz`
+  (`a695629dae047055b37d50a0ff4776d1d45d0a4c842cf4ccee158441f55ff7ee`),
+  `https://download.sourceforge.net/libpng/libpng-1.6.43.tar.xz`
+  (`6a5ca0652392a2d7c9db2ae5b40210843c0bbc081cbd410825ab00cc59f14a6c`),
+  `https://zlib.net/fossils/zlib-1.3.1.tar.gz`
+  (`9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23`),
+  `https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.zip`
+  (`7576310b219e04159d35ff61dd4a4ec4cdba4f35c00e002a136f00e96a908b0a`;
+  the extracted `DejaVuSans.ttf` itself is pinned at
+  `7da195a74c55bef988d0d48f9508bd5d849425c1770dba5d7bfc6ce9ed848954`).
+  `CAIRO_TARBALL_DIR=/path` supplies pre-fetched tarballs
+  for offline/CI caches; checksums are still enforced.
+  Versions are the newest whose tarballs still ship an
+  autotools configure (newer cairo/pixman/fontconfig are
+  meson-only and meson/ninja are not in the CI toolchain);
+  that pinning reason is declared, these are not claimed
+  to be the latest upstream releases.
+- Not committed: no cairo/pixman/fontconfig/freetype/
+  expat/libpng/zlib/DejaVu source, binary or font is in
+  this repository; fetch, extraction and build happen in
+  `build/cairo-cache/` at build time. Corresponding source
+  is the pinned upstream tarballs above, rebuildable with
+  the committed build script. Host build tools beyond the
+  musl toolchain: pkg-config, gperf (fontconfig generates
+  `fcobjshash.h` with it), unzip; CI installs them and the
+  script fails loudly if they are missing.
+- Licenses: cairo is LGPL-2.1-or-later OR MPL-1.1 (this
+  project takes it under **LGPL-2.1**); pixman is MIT;
+  fontconfig is MIT-like (HPND, see its `COPYING`);
+  freetype is FTL OR GPL-2.0-or-later (taken under
+  **FTL**); expat is MIT; libpng is under the PNG
+  Reference Library License version 2; zlib is under the
+  zlib licence; DejaVu fonts are under the permissive
+  DejaVu licence (`LICENSE` in the pinned zip). Full
+  texts ship in the fetched tarballs. `make release`
+  ships this file next to the images; anyone
+  redistributing a built disk image containing
+  `/bin/cairo-test` or the DejaVu font must comply with
+  those licences (source offer = the pinned tarballs +
+  build script above, LGPL obligations for cairo).
