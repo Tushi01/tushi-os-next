@@ -121,7 +121,7 @@ eq UNAME "TushiOS" "$out"
 out=$($BB uname -m) || fail uname-m-exit
 eq UNAME-M "x86_64" "$out"
 out=$($BB uname -r) || fail uname-r-exit
-eq UNAME-R "0.13.0" "$out"
+eq UNAME-R "0.14.0" "$out"
 
 # date: assert ISO shape and a sane epoch, never an exact clock.
 out=$($BB date +%Y-%m-%d) || fail date-exit

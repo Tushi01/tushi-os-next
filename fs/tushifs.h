@@ -39,7 +39,8 @@
  *                              this field zeroed
  *
  * Inode (128 bytes):
- *    0  uint8_t  type          0 = free, 1 = file, 2 = directory
+ *    0  uint8_t  type          0 = free, 1 = file, 2 = directory,
+ *                               3 = symlink (M14)
  *    1  uint8_t  flags         reserved, zero
  *    2  uint16_t perms         POSIX-style mode bits (0644 / 0755)
  *    4  uint32_t reserved0     zero
@@ -61,7 +62,10 @@
  * Directory: a file whose content is 64-byte dirents; no "." or ".."
  * entries are stored. A dirent with inode == 0 is a free slot and is
  * reused before the directory grows. Directories never shrink.
- *   dirent: 0 uint32_t inode; 4 uint8_t type (1 file, 2 dir);
+ *   dirent: 0 uint32_t inode; 4 uint8_t type (1 file, 2 dir,
+ *           3 symlink: content is the target path, perms 0777,
+ *           size = target length; following is the VFS layer's
+ *           job, this layer never follows, M14);
  *           5 uint8_t name_len (1..48); 6 char name[50] (not
  *           NUL-terminated on disk); 56 uint8_t pad[8] zero.
  *
@@ -101,7 +105,7 @@
  *     after it. Mount recounts the bitmap and trusts the recount over
  *     the stored count.
  * Limits: no journaling, no fsync granularity below whole-operation
- * flush, no hard/symbolic links, no timestamps, owner uid/gid + perms
+ * flush, no hard links, no timestamps, owner uid/gid + perms
  * stored (enforced by the VFS layer, not here), one indirect level, names <= 48 bytes.
  * Rename has no journal either: its crash windows are declared
  * at tushifs_rename below (leaked inode / both names, never a
@@ -168,9 +172,16 @@ typedef struct tushifs {
     uint8_t indirect[TUSHIFS_BLOCK_SIZE];
 } tushifs_t;
 
+#define TUSHIFS_TYPE_FILE 1u
+#define TUSHIFS_TYPE_DIR  2u
+#define TUSHIFS_TYPE_LINK 3u
+/* Symlink target cap: the VFS path limit is 128 bytes. */
+#define TUSHIFS_LINK_MAX 127u
+
 typedef struct tushifs_stat {
     uint32_t inode;
     uint8_t is_dir;
+    uint8_t type; /* TUSHIFS_TYPE_* (M14) */
     uint64_t size;
     uint16_t perms;
     uint32_t owner_uid;  /* M5/M6 review: real owner bits */
@@ -197,7 +208,9 @@ int tushifs_mount(tushifs_t *fs, blockdev_t *dev);
 
 int tushifs_stat(tushifs_t *fs, const char *path, tushifs_stat_t *out);
 
-/* Set permission bits (low 9 bits; M5). The VFS enforces
+/* Set permission bits (low 12 bits: rwx + setuid/setgid/sticky
+ * stored since M14; the VFS enforces sticky, setuid/setgid are
+ * stored but never honoured at exec, declared). The VFS enforces
  * owner/group/other bits against the caller's uid/gid. */
 int tushifs_chmod(tushifs_t *fs, const char *path, uint16_t perms);
 /* Set owner uid/gid (M11; caller enforces privilege). */
@@ -213,6 +226,19 @@ int tushifs_create_owner(tushifs_t *fs, const char *path, int is_dir,
                          uint32_t owner_uid);
 int tushifs_create_owner_gid(tushifs_t *fs, const char *path, int is_dir,
                              uint32_t owner_uid, uint32_t owner_gid);
+
+/* Create a symlink at path pointing at target (1..127 bytes, no
+ * control bytes; the target need not exist). TUSHIFS_ERR_EXIST
+ * if the name is taken. The link itself is never followed by
+ * this layer: stat reports type LINK, read returns the target
+ * bytes, unlink/rename act on the link. */
+int tushifs_symlink(tushifs_t *fs, const char *path, const char *target,
+                    uint32_t owner_uid, uint32_t owner_gid);
+/* Read a symlink target into buf (NUL-terminated when it fits);
+ * *out_len gets the full target length. TUSHIFS_ERR_INVAL when
+ * path exists but is not a symlink. */
+int tushifs_readlink(tushifs_t *fs, const char *path, char *buf,
+                     uint64_t cap, uint64_t *out_len);
 
 /* Remove a file or an empty directory, freeing its blocks and inode.
  * The root directory cannot be unlinked. */
@@ -244,6 +270,12 @@ int tushifs_list(tushifs_t *fs, const char *path,
                  int (*cb)(void *ctx, const char *name, int is_dir,
                            uint64_t size),
                  void *ctx);
+/* Like tushifs_list but reports the raw inode type
+ * (TUSHIFS_TYPE_*) so callers can tell symlinks apart (M14). */
+int tushifs_list2(tushifs_t *fs, const char *path,
+                  int (*cb)(void *ctx, const char *name, int type,
+                            uint64_t size),
+                  void *ctx);
 
 /* Rename old_path to new_path (M12), same or different parent.
  * An existing destination file is replaced by a file; an existing

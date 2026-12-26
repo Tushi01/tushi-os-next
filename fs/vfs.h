@@ -83,7 +83,22 @@ int64_t vfs_getdents64_idx(int idx, uint64_t user_buf,
 int64_t vfs_open_path(task_t *t, const char *path, uint64_t flags,
                       int mode, int fd_flags);
 int vfs_stat_path(task_t *t, const char *path, tushi_stat_t *out);
-int64_t vfs_access_path(task_t *t, const char *path, uint32_t need);
+/* lstat: final symlink not followed (M14). */
+int vfs_lstat_path(task_t *t, const char *path, tushi_stat_t *out);
+/* follow=0 is AT_SYMLINK_NOFOLLOW (M14). */
+int64_t vfs_access_path(task_t *t, const char *path, uint32_t need,
+                        int follow);
+/* Symlinks (M14): create at path (parent resolved, final not),
+ * read target into a kernel buffer. readlink returns the full
+ * target length or negative TUSHI_E* (EINVAL non-link). */
+int64_t vfs_symlink_path(task_t *t, const char *target,
+                         const char *path);
+int64_t vfs_readlink_path(task_t *t, const char *path, char *buf,
+                          int cap);
+/* 1 when the pinned open file is /dev/tty (ioctl winsize). */
+int vfs_fd_is_tty_idx(int idx);
+/* F_SETFL O_NONBLOCK propagation to /dev/tty reads (M14). */
+void vfs_fd_set_nonblock_idx(int idx, int on);
 int64_t vfs_mkdir_path(task_t *t, const char *path, int mode);
 int64_t vfs_unlink_path(task_t *t, const char *path, int want_dir);
 int64_t vfs_rename_path(task_t *t, const char *old_path,
@@ -104,7 +119,8 @@ int64_t vfs_chmod_path(task_t *t, const char *path, uint32_t perms);
  * rename-overflowed cwd is -TUSHI_ENOENT, explicitly. */
 int vfs_cwd_set(task_t *t, const char *path);
 int vfs_cwd_base(task_t *t, char *out, int cap);
-int64_t vfs_chown_path(task_t *t, const char *path, int uid, int gid);
+int64_t vfs_chown_path(task_t *t, const char *path, int uid, int gid,
+                       int follow);
 struct tushifs;
 struct tushifs *vfs_root_fs(void);
 void vfs_lock(void);

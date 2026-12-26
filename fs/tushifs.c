@@ -92,6 +92,7 @@ static uint32_t crc_zeroed_field(const uint8_t *p, uint64_t total,
 #define INODE_FREE 0u
 #define INODE_FILE 1u
 #define INODE_DIR  2u
+#define INODE_LINK 3u
 #define ROOT_INODE 1u
 #define INODES_PER_BLOCK (TUSHIFS_BLOCK_SIZE / 128u)
 #define DIRENTS_PER_BLOCK (TUSHIFS_BLOCK_SIZE / 64u)
@@ -271,7 +272,7 @@ static int inode_read(tushifs_t *fs, uint32_t ino, inode_t *out)
              sizeof(inode_t));
     if (out->checksum != inode_checksum(out))
         return TUSHIFS_ERR_CORRUPT;
-    if (out->type > INODE_DIR)
+    if (out->type > INODE_LINK)
         return TUSHIFS_ERR_CORRUPT;
     if (out->size > TUSHIFS_MAX_FILE)
         return TUSHIFS_ERR_CORRUPT;
@@ -626,7 +627,7 @@ static int dir_lookup(tushifs_t *fs, const inode_t *dir, const char *name,
             continue;
         if (de.inode >= fs->inode_count || de.name_len == 0
             || de.name_len > TUSHIFS_NAME_MAX
-            || (de.type != INODE_FILE && de.type != INODE_DIR)
+            || (de.type < INODE_FILE || de.type > INODE_LINK)
             || validate_component(de.name, de.name_len) != 0)
             return TUSHIFS_ERR_CORRUPT;
         if (de.name_len == name_len && mem_cmp(de.name, name, name_len) == 0) {
@@ -1177,7 +1178,7 @@ int tushifs_mount(tushifs_t *fs, blockdev_t *dev)
                 goto corrupt;
             if (in.type == 0)
                 continue;
-            if (in.type != INODE_FILE && in.type != INODE_DIR)
+            if (in.type < INODE_FILE || in.type > INODE_LINK)
                 goto corrupt;
             rc = collect_blocks(fs, &in, direct, &indirect_blk);
             if (rc)
@@ -1225,6 +1226,7 @@ int tushifs_stat(tushifs_t *fs, const char *path, tushifs_stat_t *out)
         return rc;
     out->inode = ino;
     out->is_dir = (uint8_t)(in.type == INODE_DIR);
+    out->type = in.type;
     out->size = in.size;
     out->perms = in.perms;
     out->owner_uid = in.owner_uid;
@@ -1243,7 +1245,7 @@ int tushifs_chmod(tushifs_t *fs, const char *path, uint16_t perms)
     rc = resolve(fs, path, &ino, &in);
     if (rc)
         return rc;
-    in.perms = (uint16_t)(perms & 0777u);
+    in.perms = (uint16_t)(perms & 07777u); /* M14: sticky etc */
     rc = inode_write(fs, ino, &in); /* rewrites checksum */
     if (rc)
         return rc;
@@ -1269,8 +1271,8 @@ int tushifs_chown(tushifs_t *fs, const char *path, uint32_t owner_uid,
     return finish_mutation(fs);
 }
 
-int tushifs_create_owner_gid(tushifs_t *fs, const char *path, int is_dir,
-                             uint32_t owner_uid, uint32_t owner_gid)
+static int create_type(tushifs_t *fs, const char *path, uint8_t type,
+                       uint32_t owner_uid, uint32_t owner_gid)
 {
     uint32_t parent_ino, child_ino, existing;
     inode_t parent, child;
@@ -1299,8 +1301,9 @@ int tushifs_create_owner_gid(tushifs_t *fs, const char *path, int is_dir,
         mem_set(&child, 0, sizeof(child));
         child.generation = old.generation; /* survives reuse */
     }
-    child.type = is_dir ? INODE_DIR : INODE_FILE;
-    child.perms = is_dir ? 0755 : 0644;
+    child.type = type;
+    child.perms = type == INODE_DIR ? 0755
+                  : type == INODE_LINK ? 0777 : 0644;
     child.owner_uid = owner_uid;
     child.owner_gid = owner_gid;
     /* Inode on disk before the dirent that names it. */
@@ -1318,10 +1321,76 @@ int tushifs_create_owner_gid(tushifs_t *fs, const char *path, int is_dir,
     return finish_mutation(fs);
 }
 
+int tushifs_create_owner_gid(tushifs_t *fs, const char *path, int is_dir,
+                             uint32_t owner_uid, uint32_t owner_gid)
+{
+    return create_type(fs, path, is_dir ? INODE_DIR : INODE_FILE,
+                       owner_uid, owner_gid);
+}
+
 int tushifs_create_owner(tushifs_t *fs, const char *path, int is_dir,
                          uint32_t owner_uid)
 {
     return tushifs_create_owner_gid(fs, path, is_dir, owner_uid, 0);
+}
+
+int tushifs_symlink(tushifs_t *fs, const char *path, const char *target,
+                    uint32_t owner_uid, uint32_t owner_gid)
+{
+    uint64_t len, i, wrote = 0;
+    int rc = check_mounted(fs);
+    if (rc)
+        return rc;
+    if (!target)
+        return TUSHIFS_ERR_INVAL;
+    len = str_len(target);
+    if (len == 0 || len > TUSHIFS_LINK_MAX)
+        return TUSHIFS_ERR_INVAL;
+    for (i = 0; i < len; i++) {
+        uint8_t ch = (uint8_t)target[i];
+        if (ch < 0x20u || ch == 0x7fu)
+            return TUSHIFS_ERR_INVAL;
+    }
+    rc = create_type(fs, path, INODE_LINK, owner_uid, owner_gid);
+    if (rc)
+        return rc;
+    /* Target bytes are the link content. This layer never
+     * follows links, so write/read on a link address the
+     * target string itself (raw layer; VFS resolves first). */
+    rc = tushifs_write(fs, path, 0, target, len, &wrote);
+    if (rc || wrote != len) {
+        (void)tushifs_unlink(fs, path); /* roll back the name */
+        return rc ? rc : TUSHIFS_ERR_IO;
+    }
+    return 0;
+}
+
+int tushifs_readlink(tushifs_t *fs, const char *path, char *buf,
+                     uint64_t cap, uint64_t *out_len)
+{
+    tushifs_stat_t st;
+    uint64_t got = 0;
+    int rc = check_mounted(fs);
+    if (rc)
+        return rc;
+    if (!buf && cap)
+        return TUSHIFS_ERR_INVAL;
+    rc = tushifs_stat(fs, path, &st);
+    if (rc)
+        return rc;
+    if (st.type != INODE_LINK)
+        return TUSHIFS_ERR_INVAL;
+    if (out_len)
+        *out_len = st.size;
+    if (cap == 0)
+        return 0;
+    rc = tushifs_read(fs, path, 0, buf,
+                      st.size < cap ? st.size : cap, &got);
+    if (rc)
+        return rc;
+    if (got < cap)
+        buf[got] = '\0';
+    return 0;
 }
 
 int tushifs_create(tushifs_t *fs, const char *path, int is_dir)
@@ -1633,10 +1702,10 @@ int tushifs_truncate(tushifs_t *fs, const char *path, uint64_t size)
     return finish_mutation(fs);
 }
 
-int tushifs_list(tushifs_t *fs, const char *path,
-                 int (*cb)(void *ctx, const char *name, int is_dir,
-                           uint64_t size),
-                 void *ctx)
+int tushifs_list2(tushifs_t *fs, const char *path,
+                  int (*cb)(void *ctx, const char *name, int type,
+                            uint64_t size),
+                  void *ctx)
 {
     uint32_t ino;
     inode_t dir;
@@ -1674,7 +1743,7 @@ int tushifs_list(tushifs_t *fs, const char *path,
             continue;
         if (de.inode >= fs->inode_count || de.name_len == 0
             || de.name_len > TUSHIFS_NAME_MAX
-            || (de.type != INODE_FILE && de.type != INODE_DIR)
+            || (de.type < INODE_FILE || de.type > INODE_LINK)
             || validate_component(de.name, de.name_len) != 0)
             return TUSHIFS_ERR_CORRUPT;
         mem_copy(name, de.name, de.name_len);
@@ -1684,11 +1753,32 @@ int tushifs_list(tushifs_t *fs, const char *path,
             return rc;
         if (child.type != de.type)
             return TUSHIFS_ERR_CORRUPT;
-        rc = cb(ctx, name, de.type == INODE_DIR, child.size);
+        rc = cb(ctx, name, de.type, child.size);
         if (rc)
             return rc;
     }
     return 0;
+}
+
+struct list1_ctx {
+    int (*cb)(void *, const char *, int, uint64_t);
+    void *ctx;
+};
+static int list1_cb(void *ctx, const char *name, int type,
+                    uint64_t size)
+{
+    struct list1_ctx *l = ctx;
+    return l->cb(l->ctx, name, type == INODE_DIR, size);
+}
+int tushifs_list(tushifs_t *fs, const char *path,
+                 int (*cb)(void *ctx, const char *name, int is_dir,
+                           uint64_t size),
+                 void *ctx)
+{
+    struct list1_ctx l = {cb, ctx};
+    if (!cb)
+        return TUSHIFS_ERR_INVAL;
+    return tushifs_list2(fs, path, list1_cb, &l);
 }
 
 uint64_t tushifs_free_blocks(tushifs_t *fs)

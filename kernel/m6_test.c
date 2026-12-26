@@ -12,6 +12,7 @@
 #include "log.h"
 #include "serial.h"
 #include "vfs.h"
+#include "tushifs.h"
 #include "tushi/syscall.h"
 
 static int spawn_wait_caps(const char *path, const char *argv0,
@@ -258,6 +259,34 @@ int m6_selftest(int level)
         }
     }
     serial_puts("COMPAT-MUSL-INTERP-NEG-OK\n");
+    /* M14 userspace: plant a root-owned file in sticky /tmp
+     * (the app, uid 1000, must fail to unlink/rename over it),
+     * then run musl-userspace from /usr/bin with an argument
+     * its /proc/self/cmdline check verifies. */
+    {
+        tushifs_t *fs = vfs_root_fs();
+        if (fs) {
+            vfs_lock();
+            tushifs_stat_t rst;
+            if (tushifs_stat(fs, "/tmp/rootfile", &rst) != 0 &&
+                tushifs_create(fs, "/tmp/rootfile", 0) == 0) {
+                uint64_t wrote = 0;
+                (void)tushifs_write(fs, "/tmp/rootfile", 0,
+                                    "root", 4, &wrote);
+                (void)tushifs_chmod(fs, "/tmp/rootfile", 0644);
+            }
+            vfs_unlock();
+        }
+    }
+    if (spawn_wait_caps("/usr/bin/musl-userspace",
+                        "musl-userspace", "m14arg", 0,
+                        &code) != 0 || code != 46) {
+        klog(LOG_ERROR, "m6", "musl-userspace failed code=%d",
+             (int64_t)code);
+        serial_puts("M6-SELFTEST-FAIL\n");
+        return level;
+    }
+    serial_puts("COMPAT-MUSL-USERSPACE-OK\n");
     task_sleep(2);
 
     /* Swarm track E: big third-party musl apps. Real Lua

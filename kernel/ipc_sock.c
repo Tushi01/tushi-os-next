@@ -1248,8 +1248,9 @@ int64_t ipc_connect(task_t *t, int encoded, int fd_flags,
                 mutex_unlock(&g_bind_mutex);
                 return -LX_ECONNREFUSED;
             }
-            /* Write permission on the socket file, like Linux. */
-            int64_t acc = vfs_access_path(t, a.path, 2);
+            /* Write permission on the socket file, like Linux
+             * (follow=1: connect follows a symlink to the socket). */
+            int64_t acc = vfs_access_path(t, a.path, 2, 1);
             if (acc != 0) {
                 mutex_unlock(&g_bind_mutex);
                 return tushi_to_lx(acc);

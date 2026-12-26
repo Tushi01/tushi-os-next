@@ -1,7 +1,7 @@
 # Linux compatibility status
 
-M13 Linux Runtime (musl) chiusa su branch
-`feat/m13-linux-runtime` (2026-12-25), da main M12 `4a2cd0f`.
+M14 Userspace su branch `feat/swarm-m14-userspace`
+(2026-12-25), da M13 `fee81f5` (host 969, boot 162).
 Dettaglio syscall:
 `docs/LINUX_SYSCALL_STATUS.md`. Runtime: `docs/LINUX_RUNTIME.md`.
 App nominate: `docs/LINUX_APPLICATION_MATRIX.md`.
@@ -29,7 +29,7 @@ App nominate: `docs/LINUX_APPLICATION_MATRIX.md`.
   di toccare nulla), check non-leader prima del mutex staging,
   re-scan SIGKILL ogni tick e attesa senza timeout (niente
   EAGAIN dopo aver ucciso alcuni thread). Exec da non-leader e
-  con fb/shm: ENOSYS dichiarato. Nessun setuid bit in TushiFS:
+  con fb/shm: ENOSYS dichiarato. Setuid bit memorizzabile da M14 ma mai onorato a exec:
   nessuna escalation possibile.
 - **cwd condivisa tra thread + dirfd reali**: path relativi,
   `.`/`..` normalizzati (clamp root), openat/mkdirat/unlinkat/
@@ -47,7 +47,7 @@ App nominate: `docs/LINUX_APPLICATION_MATRIX.md`.
   tushifs.h), truncate/
   ftruncate, fsync/fdatasync (flush device), umask+mode di
   creazione, statx (mask senza timestamp: TushiFS non li ha),
-  readlink EINVAL (niente symlink), link/symlink EPERM onesto,
+  readlink (symlink veri da M14, vedi sotto), link EPERM onesto,
   chmod/fchmod/fchmodat, chown root-only, faccessat con mode
   verificato (fix audit), pwrite senza muovere l'offset (fix
   dichiarato M11), open O_CREAT mode 0 riesce come Linux.
@@ -96,8 +96,9 @@ App nominate: `docs/LINUX_APPLICATION_MATRIX.md`.
   all'exit non al reap (deadlock command substitution ash);
   exit_group multithread chiude all'ultimo reap, dichiarato.
   Integrazione su main (fuzz hardening + Lua/SQLite,
-  boot 164, host 979): baseline finale boot 165 con il
-  check BusyBox (gate CI `>=165`).
+  boot 164, host 979): baseline boot 165 con il check
+  BusyBox; integrazione M14 successiva: host 996, boot 166
+  (gate CI `>=166`).
 
 ## Fatto in track D IPC/epoll/socket (base M13 `fee81f5`)
 
@@ -119,19 +120,72 @@ App nominate: `docs/LINUX_APPLICATION_MATRIX.md`.
   request/response); TCP esterno EHOSTUNREACH dichiarato,
   slirp/Internet per socket ABI NOT TESTED.
 
+## Fatto in M14 (provato da musl-userspace exit 46 in /usr/bin)
+
+- **FHS**: /bin /usr/bin /usr/lib /lib /etc /tmp (1777 sticky)
+  /var /var/tmp /dev /proc /home /root (0700) creati da
+  mkimage, dall'installer e dal seed kernel a mount (upgrade
+  immagini vecchie, mai sovrascrive file esistenti).
+  /etc/passwd+group (root + tushi 1000, niente hash/login),
+  /etc/resolv.conf (commento: nessun DNS configurato, nessun
+  nameserver inventato), symlink /etc/mtab->/proc/mounts,
+  /usr/bin/sh->../../bin/sh, /usr/lib/libc.so->../../lib/libc.so.
+- **/dev virtuale** (overlay VFS, namespace read-only EROFS):
+  null (EOF/discard), zero (zeri/discard), full (zeri in
+  lettura, ENOSPC in scrittura), random/urandom (xorshift
+  non-crypto dichiarato, stessa classe di getrandom), tty =
+  console seriale COM1 (stesso ring/lock di fd 0/1/2,
+  TIOCGWINSZ 80x24, FIONREAD, O_NONBLOCK; niente termios:
+  TCGETS ENOTTY, isatty vero (musl sonda TIOCGWINSZ), TCGETS ENOTTY, dichiarato). Major/minor Linux,
+  st_rdev vero, DT_CHR in getdents, fsync char EINVAL,
+  ftruncate/truncate device no-op, poll/pread/pwrite reali.
+- **/proc virtuale** da stato kernel vero: self->pid (symlink,
+  readlink/lstat), <pid>/cmdline (argv NUL-joined come
+  caricato, ereditato fork, sostituito execve), stat (ordine
+  campi Linux; utime=cpu_ticks, threads, vsize/rss da frame
+  posseduti; pgrp/session/tty/stime/starttime 0 dichiarati,
+  non tracciati), status (Name/State/Pid/PPid/Uid/Gid/
+  Threads/VmRSS), meminfo (MemTotal RAM, MemFree frame liberi,
+  Available=Free, Buffers/Cached/Swap 0 veri: niente cache ne'
+  swap), cpuinfo (CPUID via hwinfo, per CPU online), uptime
+  (tick PIT + idle task), version, mounts (rw/ro root vero).
+  Contenuto snapshot a open (Linux rigenera a read, dichiarato),
+  ls /proc con d_type (self DT_LNK, pid DT_DIR), cwd/dirfd in
+  /proc e /dev funzionano.
+- **Symlink veri** in TushiFS (inode type 3, target come
+  contenuto, perms 0777): risoluzione component-wise nel VFS
+  con check execute sugli ancestors anche dopo splice, loop
+  ELOOP a 40, O_NOFOLLOW ELOOP, lstat/readlink/readlinkat,
+  symlink/symlinkat, dangling (stat ENOENT, O_CREAT crea il
+  target, O_EXCL EEXIST via lstat), dir symlink traversati,
+  chdir fisico, rename/unlink sul link, exec e PT_INTERP
+  attraverso link, faccessat/newfstatat/statx NOFOLLOW,
+  lchown sul link, fchmodat NOFOLLOW EOPNOTSUPP. Hard link
+  restano EPERM onesto.
+- **Sticky bit**: perms 12 bit in TushiFS (setuid/setgid
+  memorizzati ma MAI onorati a exec, dichiarato: nessuna
+  escalation, AT_SECURE=0), sticky imposto su unlink/rename
+  (provato contro file root in /tmp), mkdir/chmod 01777.
+- Baseline integrata su main: host 996 (979+17), boot
+  166/0/0 (165+1 check musl-userspace), 16 suite host.
+
 ## Limiti dichiarati (non fake)
 
 glibc NOT TESTED (solo audit in LINUX_RUNTIME.md); TCP esterno
 EHOSTUNREACH / slirp socket NOT TESTED (loopback locale e UDP
-esterno via stack M9 implementati, track D); niente
-/proc /dev, symlink/hardlink, job control/process group
+esterno via stack M9 implementati, track D); niente hardlink
+(EPERM), /proc senza self/exe, self/fd, self/maps, self/environ
+(ENOENT onesto), snapshot proc a open, tty senza termios (isatty
+vero (musl sonda TIOCGWINSZ), TCGETS ENOTTY),
+namespace /proc+/dev read-only (EROFS, niente mknod),
+setuid/setgid memorizzati mai onorati, job control/process group
 (kill pid<=0 ENOSYS, waitid P_PGID ENOSYS, WSTOPPED EINVAL),
 SA_RESTART (EINTR), COW (fork eager), MAP_SHARED, timestamp
 (utimensat ENOSYS), gruppi supplementari, euid separato,
 getrandom/AT_RANDOM non crittografici (SECURITY.md), fd max
 32, path max 127, execve
 argv/envp max 32+32 stringhe / 8 KiB totali, ioctl termios
-TCGETS = ENOTTY (isatty falso sulla seriale), fd aperto su file
+TCGETS = ENOTTY (isatty vero (musl sonda TIOCGWINSZ), TCGETS ENOTTY sulla seriale), fd aperto su file
 unlinkato o su destinazione sostituita da rename: identity
 check EBADF (Linux continuerebbe a leggere; l'fd sorgente di
 un rename invece segue il nuovo nome, come la cwd rinominata
