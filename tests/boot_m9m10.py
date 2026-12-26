@@ -644,9 +644,19 @@ def analyse_wav(path):
     return best_rms, freq
 
 
+def _free_port():
+    """Ephemeral host port for the socket-netdev peer: fixed
+    ports collide when several worktrees run boot tests in
+    parallel (observed in the swarm)."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
 def m9_boot(check, build, find_ovmf, esp, disk, ahci_img, wav_path,
             name, expect_persist, nvme_img=None):
-    peer = NetPeer(12345)
+    peer_port = _free_port()
+    peer = NetPeer(peer_port)
     peer.start()
     peer.ready.wait(5)
     args = [
@@ -661,7 +671,7 @@ def m9_boot(check, build, find_ovmf, esp, disk, ahci_img, wav_path,
         "-device", "usb-mouse,bus=uhci0.0",
         "-audiodev", f"wav,id=snd0,path={wav_path}",
         "-device", "AC97,audiodev=snd0",
-        "-netdev", "socket,id=net0,connect=127.0.0.1:12345",
+        "-netdev", f"socket,id=net0,connect=127.0.0.1:{peer_port}",
         "-device", "virtio-net-pci,netdev=net0,disable-modern=on",
     ]
     if nvme_img:
@@ -747,7 +757,8 @@ def run_m17_net(check, build, find_ovmf, esp, disk):
     socket-netdev peer, driven through the interactive shell.
     Internet egress is NOT TESTED (sandbox blocks it)."""
     contexts = _m17_tls_contexts(check, build)
-    peer = NetPeer(12346, tls_contexts=contexts)
+    peer_port = _free_port()
+    peer = NetPeer(peer_port, tls_contexts=contexts)
     peer.start()
     peer.ready.wait(5)
     # Private disk copy: the boot mutates it (resolv.conf,
@@ -758,7 +769,7 @@ def run_m17_net(check, build, find_ovmf, esp, disk):
         "-drive", f"format=raw,file={esp}",
         "-drive", f"if=none,format=raw,file={m17_disk},id=vd0",
         "-device", "virtio-blk-pci,drive=vd0",
-        "-netdev", "socket,id=net0,connect=127.0.0.1:12346",
+        "-netdev", f"socket,id=net0,connect=127.0.0.1:{peer_port}",
         "-device", "virtio-net-pci,netdev=net0,disable-modern=on",
     ], serial_socket=True)
     try:
