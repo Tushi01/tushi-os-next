@@ -1,5 +1,24 @@
 # Changelog — Tushi OS NEXT
 
+## SWARM2 track E glibc2 (base 294669c, 2026-12-26)
+- Binari sistema Ubuntu NON modificati aggiunti (copie
+  build-time verificate, librerie reali): ls/cat/cp/mkdir/
+  rm/head/wc (coreutils) + mawk exit 0 in self-test M6
+  (sequenza mkdir/cp/cat/mawk/rm in /home); sort escluso
+  dichiarato (libcrypto 5,3 MiB > spazio libero disco
+  16 MiB), gawk escluso per dipendenze (mawk+libm scelto).
+- glibc-dlopen exit 54: dlopen libglibctest.so (ctor/TLS/
+  dlsym/dladdr/dlclose) + libm per soname, NSS files
+  getpwnam/getpwuid/getgrnam via libnss_files host.
+- glibc-syscall exit 55: statfs/fstatfs, sendfile,
+  sigaltstack veri (gap ENOSYS track C chiusi) + locale
+  C.UTF-8 reale da /usr/lib/locale/C.utf8 host.
+- glibc-pthread2 exit 56: barrier/rwlock/spin/once/key+dtor/
+  sem/ricorsivo/trylock/timedwait/cancel.
+- Kernel: syscall 40/131/137/138, delivery SA_ONSTACK,
+  fd_write_kernel, tushifs_inode_counts. Baseline: host
+  1029 (1026+3), boot 172 (170+2 check glibc2).
+
 ## SWARM2 track D: tool upstream reali musl (integrato su main M17, 2026-12-26)
 - GNU make 4.4.1 + GNU tar 1.35 + GNU gzip 1.13 + curl 8.11.1
   (HTTP-only, senza TLS) non modificati, statici musl, sorgenti

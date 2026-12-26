@@ -3,7 +3,7 @@
 Regole: ogni feature ha una strategia di test; SKIP non e' mai PASS;
 un test non eseguito si dichiara NOT TESTED.
 
-## Suite (stato attuale M13-M20 + audit swarm2 G)
+## Suite (stato attuale M13-M20 + audit swarm2 G + tools track D + glibc2 track E)
 
 1. **Host unit test** (`make test-host`, 17 suite in `tests/host/`,
    ASan/UBSan): logica pura condivisa — ELF64/PE32+ ostili, PMM/VMM/
@@ -11,11 +11,11 @@ un test non eseguito si dichiara NOT TESTED.
    pkg rifiutato, GPT, ACPI, net parser, gfx/scancode,
    AHCI/UHCI/AC97/NVMe decode, **security** (cred/capability,
    SHA-512 FIPS, Ed25519 RFC 8032 + negativi, pacchetto v2).
-   Baseline: **1037 PASS / 0 FAIL** totali (1033 main
-   M16+audit G, +4 net host M17; fuzz: 920k input mutati
-   deterministici su ELF64/PE32+/TushiFS/path_resolve/
-   sockaddr/proc-dev/wayland-wire, `tools/fuzz.sh [scale]`
-   per run piu' lunghi; SECURITY.md).
+   Baseline: **1040 PASS / 0 FAIL** totali (1037 main
+   M16+audit G+M17+tools, +3 check inode_counts glibc2;
+   fuzz: 920k input mutati deterministici su ELF64/PE32+/
+   TushiFS/path_resolve/sockaddr/proc-dev/wayland-wire,
+   `tools/fuzz.sh [scale]` per run piu' lunghi; SECURITY.md).
 2. **Boot test QEMU** (`make test-boot`, `tests/boot_test.py` +
    `tests/boot_m9m10.py`): boot ESP/GPT con OVMF, marker seriali
    esatti M1-M11, screendump PPM pixel-check (+PNG se PIL presente,
@@ -34,14 +34,16 @@ un test non eseguito si dichiara NOT TESTED.
    `-smp 4` SMP-OK cpus=4 (contatori/IPI/job), fallback `\NOAPIC`
    PIC+PIT, GOP 1024x768 e 1920x1080 via `\video.cfg`
    (screendump dimensioni+pixel, click dock scalato).
-   Baseline: **BOOT-TESTS PASS=182 FAIL=0 SKIP=0** (181 main
-   M16+audit G+M17, +1 check SWARM2 track D tools: GNU
-   make/tar/gzip + curl HTTP-only statici musl,
-   /etc/tools-test.sh exit 54, COMPAT-TOOLS-OK; M17 peer
-   socket-netdev porta host effimera: DNS getaddrinfo/TCP/UDP
-   musl-net exit 53, TLS 1.3 Mbed TLS musl-tls exit 54 +
-   wrong-host rifiutato, resolv.conf da lease DHCP; Internet
-   reale/slirp egress NOT TESTED)
+   Baseline: **BOOT-TESTS PASS=184 FAIL=0 SKIP=0** (182 main
+   M16+audit G+M17+tools, +2 check SWARM2 track E glibc2:
+   app dlopen/NSS/syscall/pthread2 exit 54-56 + binari
+   sistema ls/cat/head/wc/mkdir/cp/mawk/rm exit 0;
+   track D tools: GNU make/tar/gzip + curl HTTP-only
+   statici musl, /etc/tools-test.sh exit 54, COMPAT-TOOLS-OK;
+   M17 peer socket-netdev porta host effimera: DNS
+   getaddrinfo/TCP/UDP musl-net exit 53, TLS 1.3 Mbed TLS
+   musl-tls exit 54 + wrong-host rifiutato, resolv.conf da
+   lease DHCP; Internet reale/slirp egress NOT TESTED)
    (165 su main con fuzz hardening + Lua/SQLite + BusyBox +
    IPC epoll/unix/inet, +1 check M14 musl-userspace exit 46,
    +2 check track C glibc: app ld-linux exit 51-53 con uname

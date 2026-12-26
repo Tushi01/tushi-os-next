@@ -203,18 +203,33 @@ versione non scatta con sysname non-Linux), provato da
 glibc-hello (`GLIBC-UNAME TushiOS 0.14.0 x86_64` assertito
 in boot_test, coerente con BusyBox `uname -r` = 0.14.0).
 
-ENOSYS residui osservati con fallback provato (exit 0):
-statfs (137, sed-sys x2), sigaltstack (131, grep-sys x1).
+ENOSYS residui track C chiusi da SWARM2 track E (glibc2,
+2026-12-26): statfs/fstatfs (137/138) veri con geometria
+TushiFS reale (magic TUSH, blocchi/inode liberi contati),
+sigaltstack (131) vero per-thread con delivery SA_ONSTACK
+reale (uc_stack nel frame, restore in sigreturn; fork
+eredita, execve disabilita, clone no), sendfile (40) vero
+file->file/pipe/console/socket (cap 1 MiB/chiamata
+dichiarato). Provati da glibc-syscall exit 55; sed-sys/
+grep-sys li esercitano senza fallback.
 clone3/rseq ENOSYS espliciti e membarrier QUERY=0: fallback
-glibc a clone/niente, pthread provato. sendfile ENOSYS
-(fallback read/write dei caller, non esercitato da app
-nominata). /etc/ld.so.cache, /etc/localtime, locale archive assenti:
-fallback C locale provato da printf/%f e da sed/grep. /proc
-M14 presente (self/cmdline/stat/status, meminfo/cpuinfo/
-uptime/version/mounts; self/exe+fd+maps ENOENT dichiarato),
-non esercitato da app glibc nominate. NSS/dlopen di moduli glibc, tunables, IFUNC oltre
-quelli esercitati, stack main 32 KiB (glibc ci sta per le
-app nominate; thread stack da RLIMIT_STACK riportato):
-limiti dichiarati. Claim solo app nominate in
-LINUX_APPLICATION_MATRIX.md; nessuna claim generica
-"compatibile glibc".
+glibc a clone/niente, pthread provato (glibc-pthread2 exit
+56: barrier/rwlock/spin/once/key+dtor/sem/ricorsivo/
+trylock/timedwait/cancel). /etc/ld.so.cache e /etc/localtime
+assenti (fallback provato); locale C.UTF-8 reale da
+/usr/lib/locale/C.utf8/LC_* host copiati a build time
+(setlocale LC_ALL + CODESET UTF-8 + multibyte assertiti,
+glibc-syscall); altre locale NOT TESTED. dlopen/NSS provati
+(glibc-dlopen exit 54): dlopen di libglibctest.so locale
+(ctor/TLS/dlsym/dladdr/dlclose) e libm.so.6 per soname,
+NSS files via libnss_files.so.2 host + /etc/nsswitch.conf
+(files) su /etc/passwd+group reali; altri backend NSS,
+tunables, IFUNC oltre quelli esercitati, stack main 32 KiB
+(glibc ci sta per le app nominate; thread stack da
+RLIMIT_STACK riportato): limiti dichiarati. Binari sistema
+glibc2 nominati: ls/cat/cp/mkdir/rm/head/wc/mawk non
+modificati exit 0 (sequenza mkdir/cp/cat/mawk/rm in /home);
+sort escluso dichiarato (libcrypto 5,3 MiB > spazio libero
+disco 16 MiB), gawk escluso per dipendenze (mawk scelto).
+Claim solo app nominate in LINUX_APPLICATION_MATRIX.md;
+nessuna claim generica "compatibile glibc".

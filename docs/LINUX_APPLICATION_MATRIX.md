@@ -206,12 +206,29 @@ chiusi bene).
 | glibc-hello | PIE, PT_INTERP /lib64/ld-linux-x86-64.so.2, DT_NEEDED libc.so.6 (versioni GLIBC_2.x) | printf/snprintf/puts, getuid, getauxval PAGESZ, uname TushiOS 0.14.0, malloc, IFUNC memcpy/strlen, GLIBC-HELLO-OK | 51 |
 | glibc-fileio | come sopra | stdio fopen/fprintf/fgets/fseek/ftell, stat/access/unlink, malloc/calloc/realloc 64 alloc + 1-2 MiB pattern, qsort, %f snprintf/sscanf, getenv, mincore presente/ENOMEM/EINVAL, copy_file_range esatto+offset+flags EINVAL+/dev/zero e /proc EINVAL (audit G), GLIBC-FILEIO-OK | 52 |
 | glibc-pthread | come sopra | 4 thread mutex contatore esatto 40000, condvar broadcast, __thread exe (DTV ld-linux), join, GLIBC-PTHREAD-OK | 53 |
-| sed-sys | `/usr/bin/sed` host NON modificato (copia build-time) + libacl/libselinux/libc | `sed -n s/Tushi/GLIBC-SED-OK/p /etc/motd` -> "Benvenuto su GLIBC-SED-OK OS NEXT"; statfs ENOSYS con fallback | 0 |
-| grep-sys | `/usr/bin/grep` host NON modificato + libpcre2/libc | `grep Benvenuto /etc/motd` -> riga motd; mincore vero, sigaltstack ENOSYS con fallback | 0 |
+| sed-sys | `/usr/bin/sed` host NON modificato (copia build-time) + libacl/libselinux/libc | `sed -n s/Tushi/GLIBC-SED-OK/p /etc/motd` -> "Benvenuto su GLIBC-SED-OK OS NEXT"; statfs vero da glibc2 | 0 |
+| grep-sys | `/usr/bin/grep` host NON modificato + libpcre2/libc | `grep Benvenuto /etc/motd` -> riga motd; mincore vero, sigaltstack vero da glibc2 | 0 |
+| glibc-dlopen | PIE libc.so.6 + libglibctest.so (build locale) + libm/libnss_files host | dlopen libglibctest.so (ctor, __thread TLS modulo dlopen, dlsym funzione+dato, dladdr, dlclose), dlopen libm.so.6 per soname cos(0)=1, NSS files: getpwnam tushi uid/gid 1000 home /home shell /bin/sh, getpwuid 0 root, getgrnam/getgrgid, utente inesistente NULL; GLIBC-DLOPEN-OK | 54 |
+| glibc-syscall | come sopra | statfs/fstatfs geometria reale (bsize 4096, blocchi/liberi, namelen 48, ENOENT/EBADF), sendfile file->file offset esplicito/NULL + file->pipe byte esatti, sigaltstack install/query/disable + handler SA_ONSTACK provato sull'altstack + ENOMEM/EINVAL, locale C.UTF-8 da /usr/lib/locale/C.utf8 reale (CODESET UTF-8, mbrtowc/wcrtomb/towupper); GLIBC-SYSCALL-OK | 55 |
+| glibc-pthread2 | come sopra | barrier 4 thread x 50 round (serial=50), rwlock lettori concorrenti (barrier dentro rdlock)+writer, spinlock 40000, once=1, key+dtor x4, sem producer/consumer 100, mutex ricorsivo, trylock EBUSY, cond timedwait ETIMEDOUT, stacksize 256KiB, cancel deferito+cleanup; GLIBC-PTHREAD2-OK | 56 |
+| ls-sys | `/usr/bin/ls` host NON modificato + libselinux/libc | `ls -1 /etc` elenca passwd/nsswitch.conf/motd | 0 |
+| cat-sys | `/usr/bin/cat` host NON modificato + libc | `cat /etc/motd` e `cat /home/glibc2-dir/copy.txt` (copia cp) | 0 |
+| head-sys | `/usr/bin/head` host NON modificato + libc | `head -n 1 /etc/passwd` -> riga root | 0 |
+| wc-sys | `/usr/bin/wc` host NON modificato + libc | `wc -c /etc/motd` -> `27 /etc/motd` | 0 |
+| mkdir-sys | `/usr/bin/mkdir` host NON modificato + libselinux/libc | `mkdir /home/glibc2-dir` | 0 |
+| cp-sys | `/usr/bin/cp` host NON modificato + libselinux/libacl/libattr/libc | `cp /etc/motd /home/glibc2-dir/copy.txt` (contenuto riletto da cat-sys) | 0 |
+| mawk-sys | `/usr/bin/mawk` host NON modificato + libm/libc | `mawk -F: '{print $1}' /etc/passwd` -> root/tushi | 0 |
+| rm-sys | `/usr/bin/rm` host NON modificato + libc | `rm /home/glibc2-dir/copy.txt`, `rm -d /home/glibc2-dir` (cleanup idempotente) | 0 |
+
+Binari scelti per costo dipendenze (SWARM2 track E): sort NON
+incluso dichiarato (libcrypto 5,3 MiB > spazio libero disco
+16 MiB), gawk NON incluso (readline/mpfr/gmp/tinfo/sigsegv;
+mawk copre awk con solo libm). Nessuna claim oltre le
+invocazioni nominate sopra.
 
 Limitazioni per app: vedi limiti dichiarati in
-LINUX_RUNTIME.md (MAP_SHARED file/memfd limiti M16/M20, robust owner-death, /proc senza
-self/exe+fd+maps, statfs/sigaltstack/sendfile ENOSYS con
-fallback; socket AF_UNIX/AF_INET loopback provati da app musl
-track D, non da app glibc nominate). Superficie syscall
-esercitata: tabella in LINUX_SYSCALL_STATUS.md (colonna Test).
+LINUX_RUNTIME.md (MAP_SHARED file/memfd limiti M16/M20, robust
+owner-death, /proc senza self/exe+fd+maps; socket
+AF_UNIX/AF_INET loopback provati da app musl track D, non da
+app glibc nominate). Superficie syscall esercitata: tabella
+in LINUX_SYSCALL_STATUS.md (colonna Test).
