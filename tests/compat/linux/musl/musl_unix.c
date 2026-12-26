@@ -261,7 +261,10 @@ int main(void)
 
     printf("UNIX-STAGE-G\n"); fflush(stdout);
     /* Audit swarm2 G regressions: pathname identity+perms. */
-    /* (1) dgram sendto honours socket-file write permission. */
+    /* (1) dgram sendto honours socket-file write permission.
+     * Stage F bound this path and close() leaves the socket
+     * file (Linux): unlink before rebinding, else EADDRINUSE. */
+    unlink("/home/ipctest/dgram");
     int gs = socket(AF_UNIX, SOCK_DGRAM, 0);
     struct sockaddr_un ga;
     int galen = unix_addr(&ga, "/home/ipctest/dgram");
