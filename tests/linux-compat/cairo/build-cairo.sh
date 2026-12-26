@@ -180,8 +180,23 @@ build_lib() {
     echo "cairo: building $name (static musl)"
     rm -rf "$SRC/$srcdir"
     tar -xf "$CACHE/$archive" -C "$SRC"
+    # Install ONLY into the staging prefix: sysconfdir and
+    # localstatedir are pinned under $PREFIX for every lib,
+    # never the host /etc or /var. (fontconfig used to pass
+    # --sysconfdir=/etc --localstatedir=/var, so `make
+    # install` wrote the build host's /etc/fonts -- masked
+    # when building as root, fatal in CI as a normal user:
+    # "cannot remove '/etc/fonts/conf.d/README': Permission
+    # denied".) Guest runtime paths do not come from these
+    # dirs: the image ships our fonts.conf as
+    # /etc/fonts/fonts.conf (Makefile) and cairo-test points
+    # FONTCONFIG_FILE at it before FcInit, so the staging
+    # copies fontconfig installs under $PREFIX/etc are never
+    # read in the guest.
     if ! ( cd "$SRC/$srcdir" && \
-           ./configure --prefix="$PREFIX" "$@" \
+           ./configure --prefix="$PREFIX" \
+               --sysconfdir="$PREFIX/etc" \
+               --localstatedir="$PREFIX/var" "$@" \
                >"$CACHE/$name-configure.log" 2>&1 && \
            make -j"$JOBS" >"$CACHE/$name-make.log" 2>&1 && \
            make install >"$CACHE/$name-install.log" 2>&1 ); then
@@ -228,9 +243,17 @@ build_lib fontconfig "fontconfig-$FC_VER.tar.xz" \
     --disable-cache-build \
     --with-expat-includes="$PREFIX/include" \
     --with-expat-lib="$PREFIX/lib" \
-    --with-default-fonts=/usr/share/fonts \
-    --with-cache-dir=/home/.cache/fontconfig \
-    --sysconfdir=/etc --localstatedir=/var
+    --with-default-fonts=/usr/share/fonts
+# fontconfig paths, declared: --with-default-fonts is only
+# the guest fallback font dir substituted into fontconfig's
+# generated template (no install write); the shipped
+# /etc/fonts/fonts.conf names /usr/share/fonts itself. No
+# --with-cache-dir: it defaults under localstatedir, i.e.
+# $PREFIX/var/cache/fontconfig in staging (its install hook
+# creates that dir, so a guest path like
+# /home/.cache/fontconfig would be another host write);
+# the guest cache dir comes from the shipped fonts.conf
+# <cachedir>/home/.cache/fontconfig, created by cairo-test.
 build_lib cairo "cairo-$CAIRO_VER.tar.xz" "cairo-$CAIRO_VER" \
     --disable-shared --enable-static \
     --enable-png=yes --enable-ft=yes --enable-fc=yes \
