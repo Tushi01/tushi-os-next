@@ -3,7 +3,7 @@
 Regole: ogni feature ha una strategia di test; SKIP non e' mai PASS;
 un test non eseguito si dichiara NOT TESTED.
 
-## Suite (stato attuale M14 + track C glibc + Wayland)
+## Suite (stato attuale M13-M20 + audit swarm2 G)
 
 1. **Host unit test** (`make test-host`, 17 suite in `tests/host/`,
    ASan/UBSan): logica pura condivisa — ELF64/PE32+ ostili, PMM/VMM/
@@ -11,12 +11,12 @@ un test non eseguito si dichiara NOT TESTED.
    pkg rifiutato, GPT, ACPI, net parser, gfx/scancode,
    AHCI/UHCI/AC97/NVMe decode, **security** (cred/capability,
    SHA-512 FIPS, Ed25519 RFC 8032 + negativi, pacchetto v2).
-   Baseline: **1026 PASS / 0 FAIL** totali (979 su main con
-   fuzz track G + Lua/SQLite/BusyBox/IPC, +17 check M14
-   TushiFS symlink/perms, +30 check server Wayland track F
-   `WAYLAND-HOST PASS=30`; fuzz: 620k input mutati deterministici
-   su ELF64/PE32+/TushiFS/path_resolve, `tools/fuzz.sh [scale]`
-   per run piu' lunghi; vedi SECURITY.md).
+   Baseline: **1033 PASS / 0 FAIL** totali (1026 union
+   M14+glibc+Wayland, +1 title-sanitised wayland
+   `WAYLAND-HOST PASS=31`, +6 fuzz audit G `FUZZ-HOST PASS=16`;
+   fuzz: 920k input mutati deterministici su ELF64/PE32+/
+   TushiFS/path_resolve/sockaddr/proc-dev/wayland-wire,
+   `tools/fuzz.sh [scale]` per run piu' lunghi; SECURITY.md).
 2. **Boot test QEMU** (`make test-boot`, `tests/boot_test.py` +
    `tests/boot_m9m10.py`): boot ESP/GPT con OVMF, marker seriali
    esatti M1-M11, screendump PPM pixel-check (+PNG se PIL presente,
@@ -56,7 +56,8 @@ un test non eseguito si dichiara NOT TESTED.
    (155/11/0, totale 166, +7 FAIL m9 rete): preesistenti/
    contesa, non regressione track C. Baseline 168/0/0 era
    il gate atteso a macchina scarica/CI; con Wayland il gate
-   finale e' 170/0/0 (168+2 check Wayland).
+   finale era 170/0/0 (168+2 check Wayland); con M16
+   processi su main il gate corrente e' 171/0/0 (170+1).
    Senza QEMU/OVMF la suite esce 1: uno skip non e' un pass.
    Performance compositor misurata in QEMU/TCG (frame full-screen,
    `GFX-OK frame_ticks_x10`, decimi di tick da 10 ms): 1280x800
@@ -312,7 +313,7 @@ trigger push/pull_request/workflow_dispatch, log come artifact
    glibc-verify` prerequisito immagine: assenza/divergenza =
    failure rumoroso, mai skip),
    `make` completa, `make test-host` con assert conteggi: 17 suite,
-   PASS totale >= 1026, FAIL = 0.
+   PASS totale >= 1033, FAIL = 0.
 2. **boot** (timeout job 60m, step 50m): apt come sopra +
    qemu-system-x86/ovmf/python3-pil/sbsigntool + pacchetti glibc
    host come sopra (PIL apposta: niente

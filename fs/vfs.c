@@ -280,7 +280,7 @@ static int resolve_links(task_t *t, const char *path,
                     prefix[6] == 's' && prefix[7] == 'e' &&
                     prefix[8] == 'l' && prefix[9] == 'f') {
                     /* /proc/self -> "<pid>" */
-                    int pid = t->id, n = 0;
+                    int pid = t->tgid, n = 0;
                     char rev[12];
                     if (pid == 0)
                         rev[n++] = '0';
@@ -1639,7 +1639,8 @@ int vfs_fd_info_idx(int idx)
                (of->is_dir ? 4 : 0) | (of->append ? 8 : 0) |
                (of->kind == OF_DEV && of->dev_id == DEV_TTY
                     ? 16
-                    : 0);
+                    : 0) |
+               (of->kind != OF_REG ? 32 : 0); /* virtual proc/dev */
     mutex_unlock(&g_fs_mutex);
     return info;
 }
@@ -1838,7 +1839,8 @@ int64_t vfs_getdents64_idx(int idx, uint64_t user_buf, uint64_t len)
  * create/unlink/rename, owner bits for access/truncate. */
 
 static int stat_path_follow(task_t *t, const char *path,
-                            tushi_stat_t *out, int follow)
+                            tushi_stat_t *out, int follow,
+                            uint32_t *gen_out)
 {
     mutex_lock(&g_fs_mutex);
     char resolved[PATH_MAX];
@@ -1846,19 +1848,45 @@ static int stat_path_follow(task_t *t, const char *path,
     if (rc == 0)
         rc = ancestors_ok(t, resolved);
     if (rc == 0)
-        rc = stat_locked(t, resolved, out, NULL);
+        rc = stat_locked(t, resolved, out, gen_out);
     mutex_unlock(&g_fs_mutex);
     return rc;
 }
 
 int vfs_stat_path(task_t *t, const char *path, tushi_stat_t *out)
 {
-    return stat_path_follow(t, path, out, 1);
+    return stat_path_follow(t, path, out, 1, NULL);
+}
+
+int vfs_stat_identity_path(task_t *t, const char *path,
+                           tushi_stat_t *out, uint32_t *gen_out)
+{
+    return stat_path_follow(t, path, out, 1, gen_out);
 }
 
 int vfs_lstat_path(task_t *t, const char *path, tushi_stat_t *out)
 {
-    return stat_path_follow(t, path, out, 0);
+    return stat_path_follow(t, path, out, 0, NULL);
+}
+
+int vfs_resolve_path(task_t *t, const char *path, char *out,
+                     int cap, int follow_final)
+{
+    mutex_lock(&g_fs_mutex);
+    char resolved[PATH_MAX];
+    int rc = resolve_links(t, path, follow_final, resolved);
+    mutex_unlock(&g_fs_mutex);
+    if (rc != 0)
+        return rc;
+    if (str_len128(resolved) >= cap)
+        return -TUSHI_EINVAL;
+    str_copy(out, resolved, cap);
+    return 0;
+}
+
+int vfs_perm_ok(task_t *t, const tushi_stat_t *st, uint32_t need)
+{
+    return perm_ok_stat(t, st, need);
 }
 
 int64_t vfs_access_path(task_t *t, const char *path, uint32_t need,
@@ -2002,7 +2030,7 @@ int64_t vfs_readlink_path(task_t *t, const char *path, char *buf,
         char target[16];
         char rev[12];
         int k = 0;
-        int pid = t->id;
+        int pid = t->tgid;
         int n = 0;
         if (pid == 0)
             rev[n++] = '0';

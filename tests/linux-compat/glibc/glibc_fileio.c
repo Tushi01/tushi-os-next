@@ -113,6 +113,21 @@ int main(void)
     oi = oo = 0;
     CHECK(syscall(SYS_copy_file_range, in, &oi, out, &oo,
                   (size_t)1, 1u) < 0 && errno == EINVAL, 44);
+    /* regular files only: /dev/zero and /proc are EINVAL */
+    int zfd = open("/dev/zero", O_RDONLY);
+    CHECK(zfd >= 0, 45);
+    oi = oo = 0;
+    CHECK(syscall(SYS_copy_file_range, zfd, &oi, out, &oo,
+                  (size_t)16, 0u) < 0 && errno == EINVAL,
+          45);
+    close(zfd);
+    int pfd = open("/proc/version", O_RDONLY);
+    CHECK(pfd >= 0, 45);
+    oi = oo = 0;
+    CHECK(syscall(SYS_copy_file_range, pfd, &oi, out, &oo,
+                  (size_t)16, 0u) < 0 && errno == EINVAL,
+          45);
+    close(pfd);
     CHECK(close(in) == 0 && close(out) == 0, 45);
     CHECK(unlink(dst) == 0, 46);
 

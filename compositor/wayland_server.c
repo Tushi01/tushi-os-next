@@ -660,7 +660,8 @@ static void handle_message(wl_server_t *s, uint32_t id, uint16_t opcode,
             int32_t h = rd_i32(&r);
             int32_t stride = rd_i32(&r);
             uint32_t format = rd_u32(&r);
-            if (!r.ok || w <= 0 || h <= 0 || stride < w * 4 ||
+            if (!r.ok || w <= 0 || h <= 0 ||
+                (int64_t)stride < (int64_t)w * 4 ||
                 offset < 0 || format > 1 ||
                 (int64_t)offset + (int64_t)stride * (h - 1) +
                         (int64_t)w * 4 >
@@ -872,6 +873,13 @@ static void handle_message(wl_server_t *s, uint32_t id, uint16_t opcode,
                 ERR_METHOD(s, id);
                 return;
             }
+            /* Title reaches desktop printf/serial markers:
+             * strip control bytes so a client cannot forge
+             * log/marker lines (audit swarm2 G). */
+            for (int i = 0; title[i]; i++)
+                if ((uint8_t)title[i] < 0x20 ||
+                    (uint8_t)title[i] == 0x7f)
+                    title[i] = '?';
             memcpy(o->title, title, sizeof(o->title));
             wl_action_t act;
             memset(&act, 0, sizeof(act));

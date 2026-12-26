@@ -8,7 +8,7 @@
  *
  * Layout:
  *   /proc                 dir: pid dirs, self, global files
- *   /proc/self            symlink to the caller's pid
+ *   /proc/self            symlink to the caller's tgid
  *   /proc/<pid>           dir (live tasks only, incl. kernel)
  *   /proc/<pid>/cmdline   argv NUL-joined as loaded
  *   /proc/<pid>/stat      Linux field order, real values

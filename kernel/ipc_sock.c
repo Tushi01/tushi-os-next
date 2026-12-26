@@ -7,6 +7,7 @@
  * the last fd ref goes away. */
 #include <stddef.h>
 #include "ipc_sock.h"
+#include "ipc_addr.h"
 #include "compat.h"
 #include "kernel.h"
 #include "hal.h"
@@ -44,7 +45,7 @@
 #define DGRAM_SLOTS 4
 #define ACCEPT_MAX 16
 #define EPOLL_ENTRIES 32
-#define PATH_KEY_MAX 108 /* sockaddr_un sun_path */
+#define PATH_KEY_MAX IPC_PATH_KEY_MAX
 
 enum ipc_kind {
     KIND_NONE = 0,
@@ -100,8 +101,14 @@ typedef struct ipc_obj {
     /* socket */
     int domain, type; /* SOCK_STREAM_/SOCK_DGRAM_ */
     int bound;
-    char bind_key[PATH_KEY_MAX]; /* unix: abs path or "\0name" */
+    char bind_key[PATH_KEY_MAX]; /* unix: canonical abs path */
     int bind_abstract;
+    uint64_t bind_inode; /* socket-file identity at bind (unix
+                            pathname): connect/sendto must find
+                            the same inode+generation, so an
+                            unlinked+replaced file cannot inherit
+                            the listener (audit swarm2 G) */
+    uint32_t bind_gen;
     uint32_t bind_ip;   /* inet, host order */
     uint16_t bind_port; /* inet, host order */
     int listening;
@@ -740,134 +747,13 @@ static int64_t signalfd_read(task_t *t, ipc_obj_t *o, int fd_flags,
 
 /* ---------------- socket address helpers ---------------- */
 
-static int key_eq(const char *a, const char *b)
-{
-    int i = 0;
-    while (a[i] && a[i] == b[i])
-        i++;
-    return a[i] == b[i];
-}
-
-static void key_copy(char *dst, const char *src)
-{
-    int i = 0;
-    for (; i < PATH_KEY_MAX - 1 && src[i]; i++)
-        dst[i] = src[i];
-    dst[i] = '\0';
-}
-
-typedef struct {
-    int family;
-    char path[PATH_KEY_MAX]; /* unix key (abstract: name, no NUL) */
-    int abstract;
-    uint32_t ip;   /* inet host order */
-    uint16_t port; /* inet host order */
-} sockaddr_parsed_t;
-
-/* Parse a kernel copy of struct sockaddr. Unix paths arrive
- * absolutised (or abstract) from syscall.c. */
-static int64_t parse_addr(const uint8_t *addr, uint32_t addrlen,
-                          sockaddr_parsed_t *out)
-{
-    memset(out, 0, sizeof(*out));
-    if (!addr || addrlen < 2)
-        return -LX_EINVAL;
-    out->family = addr[0] | (addr[1] << 8);
-    if (out->family == AF_UNIX_) {
-        if (addrlen < 3)
-            return -LX_EINVAL; /* unnamed: not bindable/connectable */
-        uint32_t n = addrlen - 2;
-        /* sizeof(struct sockaddr_un) is a legal addrlen: the
-         * path is NUL-terminated inside sun_path[108], padding
-         * after the NUL is ignored like Linux. */
-        if (n > PATH_KEY_MAX)
-            return -LX_ENAMETOOLONG;
-        if (addr[2] == 0) {
-            out->abstract = 1;
-            /* abstract name: bytes after the leading NUL, may
-             * contain anything except we store it NUL-terminated;
-             * embedded NULs truncate the key (declared). */
-            uint32_t i = 0;
-            for (; i + 1 < n && i < PATH_KEY_MAX - 1 &&
-                   addr[3 + i]; i++)
-                out->path[i] = (char)addr[3 + i];
-            out->path[i] = '\0';
-            if (i == 0)
-                return -LX_EINVAL;
-            if (i == PATH_KEY_MAX - 1 && i + 1 < n &&
-                addr[3 + i])
-                return -LX_ENAMETOOLONG;
-        } else {
-            uint32_t i = 0;
-            for (; i < n && i < PATH_KEY_MAX - 1 &&
-                   addr[2 + i]; i++)
-                out->path[i] = (char)addr[2 + i];
-            out->path[i] = '\0';
-            if (i == 0)
-                return -LX_EINVAL;
-            if (i == PATH_KEY_MAX - 1 && i < n && addr[2 + i])
-                return -LX_ENAMETOOLONG;
-        }
-        return 0;
-    }
-    if (out->family == AF_INET_) {
-        if (addrlen < 16)
-            return -LX_EINVAL;
-        out->port = (uint16_t)((addr[2] << 8) | addr[3]);
-        out->ip = ((uint32_t)addr[4] << 24) | ((uint32_t)addr[5] << 16) |
-                  ((uint32_t)addr[6] << 8) | addr[7];
-        return 0;
-    }
-    return -LX_EAFNOSUPPORT;
-}
-
-static uint32_t format_addr(const sockaddr_parsed_t *a, uint8_t *out,
-                            uint32_t cap)
-{
-    uint8_t buf[2 + PATH_KEY_MAX];
-    uint32_t len;
-    memset(buf, 0, sizeof(buf));
-    buf[0] = (uint8_t)a->family;
-    buf[1] = (uint8_t)(a->family >> 8);
-    if (a->family == AF_UNIX_) {
-        uint32_t i = 0;
-        if (a->abstract) {
-            buf[2] = 0;
-            while (a->path[i] && i < PATH_KEY_MAX - 2) {
-                buf[3 + i] = (uint8_t)a->path[i];
-                i++;
-            }
-            len = 3 + i;
-        } else {
-            while (a->path[i] && i < PATH_KEY_MAX - 1) {
-                buf[2 + i] = (uint8_t)a->path[i];
-                i++;
-            }
-            len = 2 + i + (a->path[0] ? 1 : 0);
-        }
-    } else {
-        buf[2] = (uint8_t)(a->port >> 8);
-        buf[3] = (uint8_t)a->port;
-        buf[4] = (uint8_t)(a->ip >> 24);
-        buf[5] = (uint8_t)(a->ip >> 16);
-        buf[6] = (uint8_t)(a->ip >> 8);
-        buf[7] = (uint8_t)a->ip;
-        len = 16;
-    }
-    if (out && cap) {
-        uint32_t n = len < cap ? len : cap;
-        memcpy(out, buf, n);
-    }
-    return len;
-}
-
-static void obj_local_addr(ipc_obj_t *o, sockaddr_parsed_t *a)
+static void obj_local_addr(ipc_obj_t *o, ipc_sockaddr_t *a)
 {
     memset(a, 0, sizeof(*a));
     a->family = o->domain;
     if (o->domain == AF_UNIX_) {
         if (o->bound) {
-            key_copy(a->path, o->bind_key);
+            ipc_key_copy(a->path, o->bind_key);
             a->abstract = o->bind_abstract;
         }
     } else {
@@ -876,17 +762,17 @@ static void obj_local_addr(ipc_obj_t *o, sockaddr_parsed_t *a)
     }
 }
 
-static void obj_peer_addr(ipc_obj_t *o, sockaddr_parsed_t *a)
+static void obj_peer_addr(ipc_obj_t *o, ipc_sockaddr_t *a)
 {
     memset(a, 0, sizeof(*a));
     a->family = o->domain;
     ipc_obj_t *p = peer_of(o);
     if (o->domain == AF_UNIX_) {
         if (p && p->bound) {
-            key_copy(a->path, p->bind_key);
+            ipc_key_copy(a->path, p->bind_key);
             a->abstract = p->bind_abstract;
         } else if (o->peer_key[0]) {
-            key_copy(a->path, o->peer_key);
+            ipc_key_copy(a->path, o->peer_key);
             a->abstract = o->peer_port != 0; /* flag reuse, unix */
         }
     } else {
@@ -919,7 +805,7 @@ static ipc_obj_t *find_unix_bound(const char *key, int abstract,
         if (o->used && o->kind == KIND_SOCKET &&
             o->domain == AF_UNIX_ && o->bound &&
             o->bind_abstract == abstract &&
-            key_eq(o->bind_key, key) &&
+            ipc_key_eq(o->bind_key, key) &&
             (type == 0 || o->type == type))
             return o;
     }
@@ -973,6 +859,55 @@ static int64_t tushi_to_lx(int64_t rc)
     case TUSHI_EROFS: return -30;   /* EROFS */
     default: return -LX_EIO;
     }
+}
+
+
+/* Resolve an AF_UNIX pathname address to its bound socket with
+ * Linux pathname semantics: symlinks are followed (canonical
+ * key), the file at the path must still be the exact inode+
+ * generation created at bind (unlink+replace = ECONNREFUSED,
+ * never a permission bypass through a fresh 0777 file), and the
+ * caller needs write permission on that inode (stream connect
+ * AND dgram sendto; audit swarm2 G: dgram had no check at all).
+ * On success *out is pinned (ipc_ref) -- caller ipc_unref()s --
+ * so the object cannot be torn down/reused while in use.
+ * canon_out (PATH_KEY_MAX+20) receives the canonical path.
+ * Caller holds g_bind_mutex. */
+static int64_t unix_lookup(task_t *t, const ipc_sockaddr_t *a,
+                           ipc_obj_t **out, char *canon_out)
+{
+    *out = NULL;
+    if (a->abstract) {
+        ipc_obj_t *target = find_unix_bound(a->path, 1, 0);
+        if (!target)
+            return -LX_ECONNREFUSED;
+        ipc_key_copy(canon_out, a->path);
+        ipc_ref(FD_IPC_ENCODE(obj_index(target)));
+        *out = target;
+        return 0;
+    }
+    char canon[128];
+    int rc = vfs_resolve_path(t, a->path, canon, sizeof(canon), 1);
+    if (rc != 0)
+        return tushi_to_lx(rc);
+    tushi_stat_t st;
+    uint32_t gen = 0;
+    rc = vfs_stat_identity_path(t, canon, &st, &gen);
+    if (rc != 0)
+        return tushi_to_lx(rc); /* missing path: ENOENT */
+    if (st.is_dir)
+        return -LX_ECONNREFUSED;
+    ipc_obj_t *target = find_unix_bound(canon, 0, 0);
+    if (!target)
+        return -LX_ECONNREFUSED; /* stale/regular file */
+    if (target->bind_inode != st.inode || target->bind_gen != gen)
+        return -LX_ECONNREFUSED; /* replaced since bind */
+    if (!vfs_perm_ok(t, &st, 2))
+        return -LX_EACCES;
+    ipc_key_copy(canon_out, canon);
+    ipc_ref(FD_IPC_ENCODE(obj_index(target)));
+    *out = target;
+    return 0;
 }
 
 /* ---------------- socket create/bind/listen ---------------- */
@@ -1048,6 +983,10 @@ int64_t ipc_socketpair(task_t *t, int domain, int type,
             ipc_unref(FD_IPC_ENCODE(obj_index(b)));
         return -LX_ENOMEM;
     }
+    a->owner_tgid = t->tgid;
+    a->owner_proc = t->proc;
+    b->owner_tgid = t->tgid;
+    b->owner_proc = t->proc;
     pair_objects(a, b);
     int64_t fa = obj_install(t, a, fd_flags);
     int64_t fb = fa >= 0 ? obj_install(t, b, fd_flags) : -LX_EMFILE;
@@ -1073,40 +1012,71 @@ int64_t ipc_bind(task_t *t, int encoded, const uint8_t *addr,
         return -LX_EBADF;
     if (o->bound || o->connected)
         return -LX_EINVAL;
-    sockaddr_parsed_t a;
-    int64_t rc = parse_addr(addr, addrlen, &a);
+    ipc_sockaddr_t a;
+    int64_t rc = ipc_parse_addr(addr, addrlen, &a);
     if (rc != 0)
         return rc;
     if (a.family != o->domain)
         return -LX_EAFNOSUPPORT;
     if (o->domain == AF_UNIX_) {
         mutex_lock(&g_bind_mutex);
-        if (find_unix_bound(a.path, a.abstract, 0)) {
+        if (a.abstract) {
+            if (find_unix_bound(a.path, 1, 0)) {
+                mutex_unlock(&g_bind_mutex);
+                return -LX_EADDRINUSE;
+            }
+            ipc_key_copy(o->bind_key, a.path);
+            o->bind_abstract = 1;
+            o->bound = 1;
+            mutex_unlock(&g_bind_mutex);
+            return 0;
+        }
+        /* Canonicalise parent symlinks (final component kept):
+         * the registry key is the real path, so connect through
+         * any symlink to it resolves to the same key. */
+        char canon[128];
+        int rc = vfs_resolve_path(t, a.path, canon, sizeof(canon),
+                                  0);
+        if (rc != 0) {
+            mutex_unlock(&g_bind_mutex);
+            return tushi_to_lx(rc);
+        }
+        if (find_unix_bound(canon, 0, 0)) {
             mutex_unlock(&g_bind_mutex);
             return -LX_EADDRINUSE;
         }
-        if (!a.abstract) {
-            tushi_stat_t st;
-            if (vfs_stat_path(t, a.path, &st) == 0) {
-                mutex_unlock(&g_bind_mutex);
-                return -LX_EADDRINUSE; /* file exists (even stale) */
-            }
-            /* Create the socket file: mode 0777 & ~umask, owned
-             * by the binder. TushiFS has no socket inode type,
-             * so it is a regular empty file in stat (declared);
-             * the registry above is what connect() consults.
-             * Permissions are enforced on connect (write). */
-            int64_t fd = vfs_open_path(
-                t, a.path, TUSHI_OPEN_CREATE | TUSHI_OPEN_WRITE_ONLY,
-                0777, 0);
-            if (fd < 0) {
-                mutex_unlock(&g_bind_mutex);
-                return tushi_to_lx(fd);
-            }
-            fd_close(t, (int)fd);
+        tushi_stat_t st;
+        if (vfs_lstat_path(t, canon, &st) == 0) {
+            /* Anything already there -- file, dir or dangling
+             * symlink -- is EADDRINUSE like Linux. (stat()
+             * would miss a dangling link and O_CREAT would
+             * create its target: audit swarm2 G.) */
+            mutex_unlock(&g_bind_mutex);
+            return -LX_EADDRINUSE;
         }
-        key_copy(o->bind_key, a.path);
-        o->bind_abstract = a.abstract;
+        /* Create the socket file: mode 0777 & ~umask, owned by
+         * the binder. TushiFS has no socket inode type, so it
+         * is a regular empty file in stat (declared). Its
+         * inode+generation are the socket identity connect()
+         * and sendto() verify, with write permission. */
+        int64_t fd = vfs_open_path(
+            t, canon, TUSHI_OPEN_CREATE | TUSHI_OPEN_WRITE_ONLY,
+            0777, 0);
+        if (fd < 0) {
+            mutex_unlock(&g_bind_mutex);
+            return tushi_to_lx(fd);
+        }
+        fd_close(t, (int)fd);
+        uint32_t gen = 0;
+        if (vfs_stat_identity_path(t, canon, &st, &gen) != 0) {
+            vfs_unlink_path(t, canon, 0);
+            mutex_unlock(&g_bind_mutex);
+            return -LX_EIO;
+        }
+        o->bind_inode = st.inode;
+        o->bind_gen = gen;
+        ipc_key_copy(o->bind_key, canon);
+        o->bind_abstract = 0;
         o->bound = 1;
         mutex_unlock(&g_bind_mutex);
         return 0;
@@ -1190,8 +1160,12 @@ static int64_t connect_stream(task_t *t, ipc_obj_t *o, int fd_flags,
         return -LX_ENOMEM;
     /* Server side inherits the listener's bound address. */
     server->bound = 1;
-    key_copy(server->bind_key, listener->bind_key);
+    ipc_key_copy(server->bind_key, listener->bind_key);
     server->bind_abstract = listener->bind_abstract;
+    server->bind_inode = listener->bind_inode;
+    server->bind_gen = listener->bind_gen;
+    server->owner_tgid = listener->owner_tgid;
+    server->owner_proc = listener->owner_proc;
     server->bind_ip = listener->bind_ip;
     server->bind_port = listener->bind_port;
     /* The queued object has no fd yet: its creation ref becomes
@@ -1239,8 +1213,8 @@ int64_t ipc_connect(task_t *t, int encoded, int fd_flags,
         return -LX_EBADF;
     if (o->listening)
         return -LX_EINVAL;
-    sockaddr_parsed_t a;
-    int64_t rc = parse_addr(addr, addrlen, &a);
+    ipc_sockaddr_t a;
+    int64_t rc = ipc_parse_addr(addr, addrlen, &a);
     if (rc != 0)
         return rc;
     if (a.family != o->domain)
@@ -1249,42 +1223,30 @@ int64_t ipc_connect(task_t *t, int encoded, int fd_flags,
         return -LX_EISCONN;
     if (o->domain == AF_UNIX_) {
         mutex_lock(&g_bind_mutex);
-        ipc_obj_t *target = find_unix_bound(a.path, a.abstract, 0);
-        if (!a.abstract) {
-            tushi_stat_t st;
-            if (vfs_stat_path(t, a.path, &st) != 0) {
-                mutex_unlock(&g_bind_mutex);
-                return -LX_ENOENT;
-            }
-            if (st.is_dir) {
-                mutex_unlock(&g_bind_mutex);
-                return -LX_ECONNREFUSED;
-            }
-            /* Write permission on the socket file, like Linux
-             * (follow=1: connect follows a symlink to the socket). */
-            int64_t acc = vfs_access_path(t, a.path, 2, 1);
-            if (acc != 0) {
-                mutex_unlock(&g_bind_mutex);
-                return tushi_to_lx(acc);
-            }
-        }
-        if (!target) {
+        ipc_obj_t *target = NULL;
+        char canon[PATH_KEY_MAX + 20];
+        int64_t lrc = unix_lookup(t, &a, &target, canon);
+        if (lrc != 0) {
             mutex_unlock(&g_bind_mutex);
-            return -LX_ECONNREFUSED; /* stale file / no listener */
+            return lrc;
         }
         if (target->type != o->type) {
+            ipc_unref(FD_IPC_ENCODE(obj_index(target)));
             mutex_unlock(&g_bind_mutex);
             return -LX_EPROTOTYPE;
         }
         if (o->type == SOCK_DGRAM_) {
-            key_copy(o->peer_key, a.path);
+            ipc_key_copy(o->peer_key, canon);
             o->peer_port = a.abstract ? 1 : 0; /* flag reuse */
             o->connected = 1;
+            ipc_unref(FD_IPC_ENCODE(obj_index(target)));
             mutex_unlock(&g_bind_mutex);
             return 0;
         }
         mutex_unlock(&g_bind_mutex);
-        return connect_stream(t, o, fd_flags, target);
+        int64_t crc = connect_stream(t, o, fd_flags, target);
+        ipc_unref(FD_IPC_ENCODE(obj_index(target)));
+        return crc;
     }
     /* AF_INET */
     if (a.port == 0)
@@ -1325,7 +1287,9 @@ int64_t ipc_connect(task_t *t, int encoded, int fd_flags,
         return -LX_ECONNREFUSED;
     o->peer_ip = a.ip;
     o->peer_port = a.port;
+    ipc_ref(FD_IPC_ENCODE(obj_index(target)));
     rc = connect_stream(t, o, fd_flags, target);
+    ipc_unref(FD_IPC_ENCODE(obj_index(target)));
     if (rc != 0) {
         o->peer_ip = 0;
         o->peer_port = 0;
@@ -1372,9 +1336,9 @@ int64_t ipc_accept(task_t *t, int encoded, int fd_flags,
                 return fd;
             }
             if (addr_out && addrlen_out) {
-                sockaddr_parsed_t a;
+                ipc_sockaddr_t a;
                 obj_peer_addr(child, &a);
-                *addrlen_out = format_addr(&a, addr_out, addr_cap);
+                *addrlen_out = ipc_format_addr(&a, addr_out, addr_cap);
             }
             return fd;
         }
@@ -1577,7 +1541,7 @@ static int dgram_enqueue(task_t *t, ipc_obj_t *o, ipc_obj_t *target,
             d->ip = o->domain == AF_INET_ && !o->bind_ip
                         ? 0x7f000001u /* autobound: loopback src */
                         : o->bind_ip;
-            key_copy(d->path, o->bound ? o->bind_key : "");
+            ipc_key_copy(d->path, o->bound ? o->bind_key : "");
             memcpy(d->data, data, len);
             target->dgram_len++;
             target->data_gen++;
@@ -1614,10 +1578,10 @@ static int dgram_send(task_t *t, ipc_obj_t *o, int nonblock,
         return -LX_EFAULT;
     }
     int rc;
-    sockaddr_parsed_t a;
+    ipc_sockaddr_t a;
     int have_addr = addr != NULL;
     if (have_addr) {
-        rc = (int)parse_addr(addr, addrlen, &a);
+        rc = (int)ipc_parse_addr(addr, addrlen, &a);
         if (rc != 0) {
             mutex_unlock(&data_mutex);
             return rc;
@@ -1630,52 +1594,56 @@ static int dgram_send(task_t *t, ipc_obj_t *o, int nonblock,
     if (o->domain == AF_UNIX_) {
         ipc_obj_t *target = NULL;
         if (have_addr) {
+            /* Same identity+write-permission check as stream
+             * connect (audit swarm2 G: explicit-address dgram
+             * sendto had neither). Target comes back pinned. */
+            char canon[PATH_KEY_MAX + 20];
             mutex_lock(&g_bind_mutex);
-            target = find_unix_bound(a.path, a.abstract, 0);
-            if (!a.abstract && !target) {
-                tushi_stat_t st;
-                if (vfs_stat_path(t, a.path, &st) != 0) {
-                    mutex_unlock(&g_bind_mutex);
-                    mutex_unlock(&data_mutex);
-                    return -LX_ENOENT;
-                }
-                mutex_unlock(&g_bind_mutex);
-                mutex_unlock(&data_mutex);
-                return -LX_ECONNREFUSED;
-            }
+            int64_t lrc = unix_lookup(t, &a, &target, canon);
             mutex_unlock(&g_bind_mutex);
-            if (!target) {
+            if (lrc != 0) {
                 mutex_unlock(&data_mutex);
-                return -LX_ECONNREFUSED;
+                return (int)lrc;
             }
         } else {
             if (!o->connected) {
                 mutex_unlock(&data_mutex);
                 return -LX_EDESTADDRREQ;
             }
+            /* Connected peer: no pathname check (Linux keeps
+             * sending to an unlinked peer), but pin the object
+             * so a concurrent close+reuse cannot alias it
+             * while dgram_enqueue blocks. */
+            mutex_lock(&g_bind_mutex);
             target = peer_of(o);
             if (!target)
                 target = find_unix_bound(o->peer_key,
                                          o->peer_port != 0, 0);
+            if (target)
+                ipc_ref(FD_IPC_ENCODE(obj_index(target)));
+            mutex_unlock(&g_bind_mutex);
             if (!target) {
                 mutex_unlock(&data_mutex);
                 return -LX_ECONNREFUSED;
             }
         }
         if (target->type != SOCK_DGRAM_) {
+            ipc_unref(FD_IPC_ENCODE(obj_index(target)));
             mutex_unlock(&data_mutex);
             return -LX_EPROTOTYPE;
         }
         /* Connected peer filter: a dgram socket connected to
          * someone else refuses other senders (declared). */
         if (target->connected && target->peer_key[0] &&
-            !(o->bound && key_eq(target->peer_key, o->bind_key) &&
+            !(o->bound && ipc_key_eq(target->peer_key, o->bind_key) &&
               (target->peer_port != 0) == o->bind_abstract)) {
+            ipc_unref(FD_IPC_ENCODE(obj_index(target)));
             mutex_unlock(&data_mutex);
             return -LX_ECONNREFUSED;
         }
         rc = dgram_enqueue(t, o, target, nonblock, data,
                            (uint32_t)len);
+        ipc_unref(FD_IPC_ENCODE(obj_index(target)));
         mutex_unlock(&data_mutex);
         return rc;
     }
@@ -1718,8 +1686,10 @@ static int dgram_send(task_t *t, ipc_obj_t *o, int nonblock,
             mutex_unlock(&data_mutex);
             return (int)len; /* filtered, silently dropped */
         }
+        ipc_ref(FD_IPC_ENCODE(obj_index(target)));
         rc = dgram_enqueue(t, o, target, nonblock, data,
                            (uint32_t)len);
+        ipc_unref(FD_IPC_ENCODE(obj_index(target)));
         mutex_unlock(&data_mutex);
         return rc;
     }
@@ -1779,12 +1749,12 @@ static int dgram_recv(task_t *t, ipc_obj_t *o, int nonblock,
             uint32_t n = full < len ? full : (uint32_t)len;
             uint8_t bounce[DGRAM_MAX];
             memcpy(bounce, d->data, n);
-            sockaddr_parsed_t a;
+            ipc_sockaddr_t a;
             memset(&a, 0, sizeof(a));
             a.family = d->family;
             a.port = d->port;
             a.ip = d->ip;
-            key_copy(a.path, d->path);
+            ipc_key_copy(a.path, d->path);
             if (a.family == AF_UNIX_) {
                 a.abstract = d->port != 0;
                 a.port = 0;
@@ -1800,7 +1770,7 @@ static int dgram_recv(task_t *t, ipc_obj_t *o, int nonblock,
             else if (n && copy_to_user(user_buf, bounce, n) != 0)
                 return -LX_EFAULT;
             if (addr_out && addrlen_out)
-                *addrlen_out = format_addr(&a, addr_out, addr_cap);
+                *addrlen_out = ipc_format_addr(&a, addr_out, addr_cap);
             return (msg_flags & MSG_TRUNC_) ? (int)full : (int)n;
         }
         if (fl & (1ULL << 9))
@@ -1881,9 +1851,9 @@ static int64_t ipc_recv_common(task_t *t, int encoded, int fd_flags,
         int rc = stream_recv(t, o, nonblock, user_buf, kbuf, len,
                              msg_flags);
         if (rc >= 0 && addr_out && addrlen_out) {
-            sockaddr_parsed_t a;
+            ipc_sockaddr_t a;
             obj_peer_addr(o, &a);
-            *addrlen_out = format_addr(&a, addr_out, addr_cap);
+            *addrlen_out = ipc_format_addr(&a, addr_out, addr_cap);
         }
         return rc;
     }
@@ -1966,9 +1936,9 @@ int64_t ipc_getsockname(task_t *t, int encoded, uint8_t *addr_out,
     ipc_obj_t *o = obj_of(encoded);
     if (!o || o->kind != KIND_SOCKET)
         return -LX_EBADF;
-    sockaddr_parsed_t a;
+    ipc_sockaddr_t a;
     obj_local_addr(o, &a);
-    *addrlen_out = format_addr(&a, addr_out, addr_cap);
+    *addrlen_out = ipc_format_addr(&a, addr_out, addr_cap);
     return 0;
 }
 
@@ -1981,9 +1951,9 @@ int64_t ipc_getpeername(task_t *t, int encoded, uint8_t *addr_out,
         return -LX_EBADF;
     if (!o->connected)
         return -LX_ENOTCONN;
-    sockaddr_parsed_t a;
+    ipc_sockaddr_t a;
     obj_peer_addr(o, &a);
-    *addrlen_out = format_addr(&a, addr_out, addr_cap);
+    *addrlen_out = ipc_format_addr(&a, addr_out, addr_cap);
     return 0;
 }
 

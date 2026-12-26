@@ -19,6 +19,7 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
 #include "musl_common.h"
 
 static int g_sock;
@@ -239,6 +240,10 @@ int main(void)
         close(inet);
     int bad = socket(99, SOCK_STREAM, 0);
     CHECK(bad < 0 && errno == EAFNOSUPPORT, 1);
+    /* memfd_create name pointer is validated (EFAULT on NULL) */
+    CHECK(syscall(SYS_memfd_create, NULL, 0) == -1 &&
+              errno == EFAULT,
+          2);
     int mfd0 = memfd_create("probe", MFD_CLOEXEC);
     CHECK(mfd0 >= 0, 2);
     if (ftruncate(mfd0, 4096) != 0)
@@ -353,6 +358,28 @@ int main(void)
                 c = 0xFFFFFFFFu;
             px[y * w + x] = c;
         }
+
+    /* Audit swarm2 G: failing sendmsg(SCM_RIGHTS, bad iov)
+     * must not leak bridge shm-queue slots -- 5 failures then
+     * the real create_pool send below still succeeds (queue
+     * depth is 4; a leak would make it EINVAL). */
+    for (int i = 0; i < 5; i++) {
+        char ctrl[CMSG_SPACE(sizeof(int))];
+        struct iovec biov = {(void *)0xdead0000, 16};
+        struct msghdr bmh;
+        memset(&bmh, 0, sizeof(bmh));
+        bmh.msg_iov = &biov;
+        bmh.msg_iovlen = 1;
+        bmh.msg_control = ctrl;
+        bmh.msg_controllen = sizeof(ctrl);
+        struct cmsghdr *bc = CMSG_FIRSTHDR(&bmh);
+        bc->cmsg_level = SOL_SOCKET;
+        bc->cmsg_type = SCM_RIGHTS;
+        bc->cmsg_len = CMSG_LEN(sizeof(int));
+        memcpy(CMSG_DATA(bc), &mfd, sizeof(int));
+        CHECK(sendmsg(g_sock, &bmh, 0) == -1 && errno == EFAULT,
+              31);
+    }
 
     id_pool = new_id();
     m_begin(&m, id_shm, 0); /* create_pool(new_id, fd, size) */

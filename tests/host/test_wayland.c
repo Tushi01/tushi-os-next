@@ -177,6 +177,15 @@ int main(void)
           g_actions[g_n_actions - 1].type == WL_ACT_TITLE &&
           strcmp(g_actions[g_n_actions - 1].title, "WaylandTest") == 0);
 
+    /* title control bytes are sanitised (no marker forging) */
+    m_begin(&m, 10, 2); m_string(&m, "Evil\nWINDOW-CLOSED x");
+    m_send(&srv, &m);
+    CHECK("title-sanitised", g_n_actions >= 1 &&
+          g_actions[g_n_actions - 1].type == WL_ACT_TITLE &&
+          strcmp(g_actions[g_n_actions - 1].title,
+                 "Evil?WINDOW-CLOSED x") == 0);
+    m_begin(&m, 10, 2); m_string(&m, "WaylandTest"); m_send(&srv, &m);
+
     /* pool(11) via fd queue (shm id 42), buffer(12) 480x320 */
     wl_server_feed_fd(&srv, 42);
     m_begin(&m, 4, 0); m_u32(&m, 11); m_u32(&m, 480 * 320 * 4);

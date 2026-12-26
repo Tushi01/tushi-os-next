@@ -1,8 +1,8 @@
 # Wayland subset (SWARM track F)
 
-Stato: **design + implementazione incrementale**. Questo documento e'
-il design scritto prima del codice; le sezioni "Provato" in fondo
-vengono aggiornate solo con prove reali (host test / boot test).
+Stato: **subset implementato + testato** (M20 parziale, audit
+swarm2 G 2026-12-26). Design originale + sezioni "Provato" con
+prove reali (host test / boot test) in fondo.
 Nessun claim Firefox/browser/libwayland: il client di prova e' un
 programma musl scritto da noi che parla il protocollo grezzo.
 
@@ -120,7 +120,7 @@ Eventi server -> client (opcode veri):
 - `wl_pointer.enter`(0)/`leave`(1)/`motion`(2)/`button`(3, codici
   evdev BTN_LEFT 0x110 ecc.)/`axis`(4, non emesso: niente rotella
   PS/2 in questo subset)/`frame`(5).
-- `wl_keyboard.enter`(0, keys array vuota)/`leave`(1)/`key`(3,
+- `wl_keyboard.enter`(1, keys array vuota)/`leave`(2)/`key`(3,
   keycode **evdev** tradotto dai codici Tushi; stato 1/0)/
   `modifiers`(4). `keymap`(0) **non emesso**: deviazione dichiarata
   (niente fd server->client nel trasporto sotto; il client del
@@ -187,7 +187,8 @@ Un solo stack socket: quello generico IPC di track D
   alloca l'oggetto shm nativo (max 8 MiB, quota esistente);
   `mmap(MAP_SHARED, fd)` mappa quell'oggetto nel client (stessi
   frame che il desktop mappa: condivisione vera, non copia).
-  `MAP_SHARED` su file regolari resta `ENOSYS` dichiarato.
+  `MAP_SHARED` su file regolari e' vero da M16 processi
+  (page cache/writeback; anon/FIXED ENOSYS dichiarato).
   Resize del memfd dopo la prima allocazione: `EINVAL` dichiarato
   (il client crea un nuovo pool per il resize, come fanno i client
   veri con double buffering).
@@ -231,7 +232,8 @@ dichiarato.
 
 ## Provato
 
-- Host: `tests/host/test_wayland.c` 30 check PASS (registry/bind,
+- Host: `tests/host/test_wayland.c` 31 check PASS (registry/bind,
+  title control-byte sanitised audit G,
   shm pool/buffer, configure/ack, commit-before-ack = errore,
   MAP/PRESENT/UNMAP, frame done, buffer release, input
   keyboard/pointer, ping/pong, resize configure, feed frammentato
@@ -247,13 +249,15 @@ dichiarato.
   (`WAYLAND-INPUT-OK key=30`), chiusura pulita
   `WINDOW-CLOSED WaylandTest`, exit client 39. Negativi nel client:
   socket famiglia 99 = EAFNOSUPPORT (AF_INET esiste, track D),
-  MAP_SHARED su file regolare = ENOSYS, memfd+MAP_SHARED
+  MAP_SHARED su file regolare readonly riesce e vede i byte
+  (M16), writable su fd O_RDONLY = EACCES, memfd+MAP_SHARED
   lettura/scrittura+munmap. Integrazione su main (track D IPC):
   trasporto bridge sopra socket generico come sopra; integrazione
   successiva sopra main M14 (userspace/FHS) e integrazione
-  finale sopra main con track C glibc: baseline union
-  host 1026 PASS / 17 suite (996+30), boot BOOT-TESTS PASS=170
-  FAIL=0 SKIP=0 (168+2; check Wayland finestra/input +
+  finale sopra main con track C glibc: host 1026 all'union,
+  1033 dopo audit G / 17 suite, boot BOOT-TESTS PASS=171
+  FAIL=0 SKIP=0 (168+2 Wayland +1 M16 processi; check
+  Wayland finestra/input +
   screendump inclusi, marker IPC/BusyBox/musl-userspace/app
   musl presenti nella stessa run).
 - Non provato / NOT TESTED: libwayland vero (assente dalla

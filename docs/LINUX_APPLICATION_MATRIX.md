@@ -119,7 +119,7 @@ log seriale.
 | ls | nomi presenti, `ls -l` su file | PASS |
 | test, true, false | `-f`/`-d`/`-e`, numerico, stringa, exit 0/1 | PASS |
 | env | `env BBVAR=xyz42 sh -c 'echo $BBVAR'` | PASS |
-| id | `id -u`=1000, `id` uid=1000 (numerico: niente /etc/passwd) | PASS |
+| id | `id -u`=1000, `id` uid=1000 | PASS |
 | uname | `-s`=TushiOS, `-m`=x86_64, `-r`=0.14.0 | PASS |
 | date | `+%Y-%m-%d` forma ISO (RTC reale), `+%s` > 1e9 | PASS |
 | tr, rm, rm -rf | pipe `tr a-z A-Z`, rimozione file e albero | PASS |
@@ -142,22 +142,26 @@ mount, vi, tar, touch — `utimensat` ENOSYS, niente timestamp
 TushiFS) = NOT TESTED, nessuna claim.
 
 Limitazioni per app: vedi limiti dichiarati in
-LINUX_RUNTIME.md (MAP_SHARED, robust owner-death, /proc senza
-self/exe+fd+maps, tty senza termios, TCP esterno/slirp socket
-NOT TESTED).
+LINUX_RUNTIME.md (MAP_SHARED file/memfd limiti M16/M20, robust owner-death,
+/proc senza self/exe+fd+maps, tty senza termios, TCP
+esterno/slirp socket NOT TESTED). Regressioni audit swarm2 G
+nelle app esistenti: musl-unix stage G check 62-81 (dgram
+perm, bind dangling symlink, file socket sostituito, connect
+via symlink), musl-wayland SCM queue leak + memfd nome NULL,
+musl-userspace /proc/self tgid da thread non-leader.
 
 ## App glibc dinamiche (track C, gcc host, ld-linux reale)
 
 | App | Tipo/librerie | Prova | Exit |
 |---|---|---|---|
 | glibc-hello | PIE, PT_INTERP /lib64/ld-linux-x86-64.so.2, DT_NEEDED libc.so.6 (versioni GLIBC_2.x) | printf/snprintf/puts, getuid, getauxval PAGESZ, uname TushiOS 0.14.0, malloc, IFUNC memcpy/strlen, GLIBC-HELLO-OK | 51 |
-| glibc-fileio | come sopra | stdio fopen/fprintf/fgets/fseek/ftell, stat/access/unlink, malloc/calloc/realloc 64 alloc + 1-2 MiB pattern, qsort, %f snprintf/sscanf, getenv, mincore presente/ENOMEM/EINVAL, copy_file_range esatto+offset+flags EINVAL, GLIBC-FILEIO-OK | 52 |
+| glibc-fileio | come sopra | stdio fopen/fprintf/fgets/fseek/ftell, stat/access/unlink, malloc/calloc/realloc 64 alloc + 1-2 MiB pattern, qsort, %f snprintf/sscanf, getenv, mincore presente/ENOMEM/EINVAL, copy_file_range esatto+offset+flags EINVAL+/dev/zero e /proc EINVAL (audit G), GLIBC-FILEIO-OK | 52 |
 | glibc-pthread | come sopra | 4 thread mutex contatore esatto 40000, condvar broadcast, __thread exe (DTV ld-linux), join, GLIBC-PTHREAD-OK | 53 |
 | sed-sys | `/usr/bin/sed` host NON modificato (copia build-time) + libacl/libselinux/libc | `sed -n s/Tushi/GLIBC-SED-OK/p /etc/motd` -> "Benvenuto su GLIBC-SED-OK OS NEXT"; statfs ENOSYS con fallback | 0 |
 | grep-sys | `/usr/bin/grep` host NON modificato + libpcre2/libc | `grep Benvenuto /etc/motd` -> riga motd; mincore vero, sigaltstack ENOSYS con fallback | 0 |
 
 Limitazioni per app: vedi limiti dichiarati in
-LINUX_RUNTIME.md (MAP_SHARED, robust owner-death, /proc senza
+LINUX_RUNTIME.md (MAP_SHARED file/memfd limiti M16/M20, robust owner-death, /proc senza
 self/exe+fd+maps, statfs/sigaltstack/sendfile ENOSYS con
 fallback; socket AF_UNIX/AF_INET loopback provati da app musl
 track D, non da app glibc nominate). Superficie syscall

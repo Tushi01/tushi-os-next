@@ -160,7 +160,8 @@ Fase 5 compat + chiusura fase 6 IMPLEMENTATE + TESTATE (QEMU,
 ADR-013): Linux pipe/segnali/fork eager/clone thread+futex/
 getdents64/mprotect reali e dynamic ELF con ld-tushi nostro
 (linux-posix 67 check, linux-dynamic; musl/glibc NOT TESTED,
-socket Linux ed execve ENOSYS dichiarati); Windows registry DLL
+socket Linux ed execve ENOSYS a quel punto, chiusi in
+M12/M16); Windows registry DLL
 ricorsivo con DllMain/TLS directory+callback/LoadLibrary refcount,
 CreateThread, user32 nostra con finestra vera nel compositor
 (win-posix, win-gui; SEH non implementato dichiarato). SDK grafica
@@ -174,24 +175,103 @@ Fix regressione CI shell session (run 51831626310, driver
 marker-driven, assert invariati). execve vera con rollback/
 CLOEXEC/de-exec, cwd per-processo + dirfd reali, rename,
 truncate/ftruncate, fsync/fdatasync, umask+mode, statx,
-readlink EINVAL, waitid, prctl minimo, arch_prctl GS,
+readlink, waitid, prctl minimo, arch_prctl GS,
 madvise DONTNEED, mremap. App nominata linux-m12 (exit 13) +
 host test path/rename. Docs: LINUX_COMPATIBILITY_STATUS,
 LINUX_SYSCALL_STATUS, LINUX_RUNTIME, LINUX_APPLICATION_MATRIX,
-DEVELOPMENT_STATUS. MAP_SHARED/socket/symlink dichiarati non
-fatti.
+DEVELOPMENT_STATUS. (A chiusura M12 socket/symlink/MAP_SHARED
+erano dichiarati non fatti: chiusi dopo da M14/M16/M20 sotto.)
 
 ## M13 — Linux Runtime musl (Linux-first) — IMPLEMENTATO + TESTATO (QEMU)
-musl vera statica (7 app nominate) e dinamica via ld-musl reale
-(4 app + static-PIE, libreria propria, dlopen, TLS), PT_INTERP
-generalizzato con negativi provati, MAP_FIXED/NOREPLACE,
-CLONE_FILES condivisa, clone posix_spawn, prlimit set,
-affinity/robust/membarrier onesti. Toolchain musl-tools in CI,
-nessun blob nel repo. glibc solo audit, NOT TESTED.
-Baseline host 963, boot 162.
+musl vera statica (8 app nominate exit 31-38) e dinamica via
+ld-musl reale (4 app 41-44 + static-PIE 45 + interp load_min
+47, libreria propria, dlopen, TLS), PT_INTERP generalizzato
+con negativi provati, MAP_FIXED/NOREPLACE, CLONE_FILES
+condivisa, clone posix_spawn, prlimit set, affinity/robust/
+membarrier onesti. Toolchain musl-tools in CI, nessun blob nel
+repo.
 
-## Oltre M13 (non fatto, dichiarato)
+## M14 — Linux Userspace — IMPLEMENTATO + TESTATO (QEMU)
+FHS completo (mkimage/installer/seed kernel, /run+/run/user
+inclusi), /dev virtuale (null/zero/full/random/urandom/tty
+seriale, isatty vero, TCGETS ENOTTY dichiarato), /proc reale
+(self=tgid/cmdline/stat/status/meminfo/cpuinfo/uptime/version/
+mounts; self/exe+fd+maps ENOENT dichiarato), symlink veri
+TushiFS+VFS (ELOOP/NOFOLLOW/lstat/dangling), sticky /tmp,
+perms 12 bit (setuid mai onorato). Prova: musl-userspace
+exit 46 in /usr/bin.
+
+## M15 — Ecosystem / BusyBox — PARZIALE + TESTATO (app nominate)
+BusyBox 1.37.0 ufficiale statico musl (ash + applet elencati
+in LINUX_APPLICATION_MATRIX.md, exit 48, zero ENOSYS), Lua
+5.4.8 (exit 51), SQLite 3.50.4 (exit 52, lock fcntl veri,
+persistenza due-boot). Gap: coreutils complete no, Python
+NOT TESTED, BusyBox non copiato dall'installer nel sistema
+installato, applet rete/init/vi/tar/touch NOT TESTED.
+
+## M16 — ABI/IPC + processi — IMPLEMENTATO + TESTATO (subset dichiarato)
+epoll/eventfd/timerfd/signalfd/select/pselect6/poll/ppoll
+veri (musl-epoll exit 48); AF_UNIX stream+dgram pathname
+(identity inode+generation + write perm su connect E sendto,
+symlink seguiti, audit swarm2 G) e abstract (musl-unix 49);
+AF_INET TCP/UDP loopback (musl-inet 50); memfd_create +
+MAP_SHARED su memfd + SCM_RIGHTS di un memfd verso il bridge
+Wayland. Processi (musl-jobctl exit 54, 146 check): pgid/sid
+veri, setpgid/getpgrp/setsid/getpgid/getsid con regole Linux,
+job control stop/cont vero (SIGSTOP/SIGTSTP/SIGTTIN/SIGTTOU,
+SIGCONT, SIGKILL su fermato, SIGCHLD), kill pid 0/-1/<-1 e
+wait4/waitid per gruppo (WUNTRACED/WCONTINUED, P_PGID), tty
+foreground TIOCGPGRP/TIOCSPGRP; MAP_SHARED su file regolare
+vero (page cache kernel, writeback msync/munmap/exec/exit),
+shm_open/shm_unlink POSIX su /tmp/.shm-*, futex e mutex
+process-shared. Gap: fd passing generico EINVAL, MAP_SHARED
+anon/FIXED ENOSYS (file max 4MiB/8 mapping, munmap shared
+whole-mapping, oltre EOF zeri), job control senza
+termios/TOSTOP/controlling-tty/SIGHUP orfano, pool 32
+oggetti, dgram <=1024 B, ring 4 KiB.
+
+## M17 — Networking / TLS — PARZIALE
+Loopback AF_INET completo e UDP esterno request/response
+sopra lo stack M9. Gap: TCP esterno EHOSTUNREACH dichiarato,
+slirp/Internet per la socket ABI NOT TESTED, TLS assente,
+DNS via socket non configurato (/etc/resolv.conf senza
+nameserver inventati).
+
+## M18 — musl CLI — PARZIALE + TESTATO (app nominate)
+CLI reali via BusyBox ash/applet, Lua e SQLite sopra.
+Gap: nessuna suite coreutils nominata oltre BusyBox, shell
+POSIX di sistema assente, locale/keymap assenti.
+
+## M19 — glibc — PARZIALE + TESTATO (app nominate)
+ld-linux-x86-64.so.2 + libc.so.6 reali (copie host build-time
+verificate, nessun blob nel repo): glibc-hello/fileio/pthread
+exit 51-53, sed/grep di sistema non modificati exit 0,
+mincore/copy_file_range veri. Gap: statfs/sigaltstack/
+sendfile ENOSYS con fallback provato, niente ld.so.cache/
+NSS/locale archive, dlopen moduli glibc NOT TESTED, nessuna
+claim generica "compatibile glibc".
+
+## M20 — Wayland — PARZIALE + TESTATO (subset dichiarato)
+Server wl_* (display/registry/compositor/shm/xdg_wm_base/
+seat) nel desktop nativo, client musl-wayland exit 39 su
+AF_UNIX `/run/user/1000/wayland-0` con memfd+SCM_RIGHTS,
+finestra vera + input evdev + screendump assertito; host
+31 check. Gap: libwayland e client di terze parti NOT
+TESTED, niente wl_output/keymap/dmabuf/popup/subsurface/
+clipboard, una finestra per client, resize dal WM provato
+solo host-side. Dettaglio: docs/WAYLAND.md.
+
+## Audit swarm2 G (2026-12-26)
+Tabella M13-M20 stato/prova/gap in docs/DEVELOPMENT_STATUS.md;
+finding HIGH/MEDIUM chiusi con regressioni (SECURITY.md);
+fuzz host ASan 920k input (ELF/PE/TushiFS/path/sockaddr/
+proc-dev/wayland-wire). Integrato su main con M16 processi:
+baseline host 1033 PASS, boot 171/0/0. Nessuna feature nuova
+in questo track (M16 processi e' di main).
+
+## Oltre M20 (non fatto, dichiarato)
 Hardware reale con Tushi (boot su ASUS/Acer, HCL vera),
-compatibilita' app terze Linux/Windows oltre le app nominate,
-scheduler multi-core (runqueue per-CPU), xHCI/HDA, journaling
-TushiFS, provisioning chiavi di produzione, login.
+GTK/Qt/D-Bus/Mesa/Firefox e compatibilita' app terze oltre le
+app nominate, scheduler multi-core (runqueue per-CPU),
+xHCI/HDA, journaling TushiFS, provisioning chiavi di
+produzione, login/password.

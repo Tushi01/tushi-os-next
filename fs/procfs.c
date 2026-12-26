@@ -3,6 +3,15 @@
  * state at open()/stat() time. */
 #include <stddef.h>
 #include "procfs.h"
+#include "procfs_parse.h"
+_Static_assert(PROC_ROOT == PROCFS_K_ROOT &&
+               PROC_SELF == PROCFS_K_SELF &&
+               PROC_PIDDIR == PROCFS_K_PIDDIR &&
+               PROC_PIDFILE == PROCFS_K_PIDFILE &&
+               PROC_GLOBAL == PROCFS_K_GLOBAL &&
+               PROC_F_CMDLINE == PROCFS_F_CMDLINE &&
+               PROC_F_MOUNTS == PROCFS_F_MOUNTS,
+               "procfs syntax enums must mirror procfs.h");
 #include "kernel.h"
 #include "process.h"
 #include "hwinfo.h"
@@ -10,107 +19,21 @@
 
 #define PROC_INO_BASE 0x70000000u
 
-static int streq_n(const char *a, const char *b, int len)
-{
-    int i = 0;
-    while (i < len && a[i] && a[i] == b[i])
-        i++;
-    return i == len && a[i] == '\0';
-}
-
-/* Component [start, start+len) of path; returns next offset. */
-static int comp(const char *path, int pos, int *start, int *len)
-{
-    if (path[pos] == '/')
-        pos++;
-    *start = pos;
-    while (path[pos] && path[pos] != '/')
-        pos++;
-    *len = pos - *start;
-    return pos;
-}
-
-static const char *const global_names[] = {
-    "meminfo", "cpuinfo", "uptime", "version", "mounts"
-};
-static const int global_files[] = {
-    PROC_F_MEMINFO, PROC_F_CPUINFO, PROC_F_UPTIME,
-    PROC_F_VERSION, PROC_F_MOUNTS
-};
-static const char *const pid_names[] = {"cmdline", "stat", "status"};
-static const int pid_files[] = {
-    PROC_F_CMDLINE, PROC_F_STAT, PROC_F_STATUS
-};
-
 int procfs_parse(task_t *caller, const char *path, procfs_ref_t *ref)
 {
-    /* path is "/proc" or "/proc/..." (VFS checked the prefix). */
-    ref->kind = PROC_ROOT;
-    ref->pid = 0;
-    ref->file = -1;
-    if (path[5] == '\0')
-        return 0;
-    int start, len;
-    int pos = comp(path, 5, &start, &len);
-    const char *c = path + start;
-    int pid = -1;
-    if (streq_n("self", c, len)) {
-        if (path[pos] == '\0') {
-            ref->kind = PROC_SELF;
-            ref->pid = caller ? caller->id : 0;
-            return 0;
-        }
-        pid = caller ? caller->id : 0;
-    } else {
-        /* numeric pid component */
-        long v = 0;
-        int numeric = len > 0;
-        for (int i = 0; i < len; i++) {
-            if (c[i] < '0' || c[i] > '9') {
-                numeric = 0;
-                break;
-            }
-            v = v * 10 + (c[i] - '0');
-            if (v > 0x7fffffffL)
-                numeric = 0;
-        }
-        if (numeric) {
-            pid = (int)v;
-        } else {
-            for (unsigned i = 0;
-                 i < sizeof(global_names) / sizeof(global_names[0]);
-                 i++) {
-                if (streq_n(global_names[i], c, len)) {
-                    if (path[pos] != '\0')
-                        return -TUSHI_ENOTDIR;
-                    ref->kind = PROC_GLOBAL;
-                    ref->file = global_files[i];
-                    return 0;
-                }
-            }
-            return -TUSHI_ENOENT;
-        }
-    }
-    if (pid <= 0 || !task_by_pid(pid))
-        return -TUSHI_ENOENT;
-    ref->pid = pid;
-    if (path[pos] == '\0') {
-        ref->kind = PROC_PIDDIR;
-        return 0;
-    }
-    pos = comp(path, pos, &start, &len);
-    c = path + start;
-    for (unsigned i = 0; i < sizeof(pid_names) / sizeof(pid_names[0]);
-         i++) {
-        if (streq_n(pid_names[i], c, len)) {
-            if (path[pos] != '\0')
-                return -TUSHI_ENOTDIR;
-            ref->kind = PROC_PIDFILE;
-            ref->file = pid_files[i];
-            return 0;
-        }
-    }
-    return -TUSHI_ENOENT;
+    procfs_syntax_t syn;
+    int rc = procfs_parse_syntax(path, caller ? caller->tgid : 0,
+                                 &syn);
+    if (rc != 0)
+        return rc;
+    if ((syn.kind == PROCFS_K_PIDDIR ||
+         syn.kind == PROCFS_K_PIDFILE) &&
+        !task_by_pid(syn.pid))
+        return -TUSHI_ENOENT; /* dead pid */
+    ref->kind = syn.kind;
+    ref->pid = syn.pid;
+    ref->file = syn.file;
+    return 0;
 }
 
 /* ---- content formatting (bounded append) ---- */
@@ -202,6 +125,19 @@ static int thread_count(const task_t *t)
     return n ? n : 1;
 }
 
+/* comm is user-settable (prctl PR_SET_NAME): neutralise the
+ * stat field delimiters and control bytes so /proc/<pid>/stat
+ * and status stay parseable (audit swarm2 G). */
+static void o_comm(out_t *o, const char *s)
+{
+    for (int i = 0; s[i]; i++) {
+        char c = s[i];
+        if (c == '(' || c == ')' || (uint8_t)c < 0x20 ||
+            (uint8_t)c == 0x7f)
+            c = '?';
+        o_ch(o, c);
+    }
+}
 static void content_pidfile(task_t *t, int file, out_t *o)
 {
     process_t *p = t->is_user ? (process_t *)t->proc : NULL;
@@ -226,7 +162,7 @@ static void content_pidfile(task_t *t, int file, out_t *o)
          * mapped from scheduler priority. */
         o_i64(o, t->id);
         o_str(o, " (");
-        o_str(o, t->name);
+        o_comm(o, t->name);
         o_str(o, ") ");
         o_ch(o, state_char(t));
         o_ch(o, ' ');
@@ -253,7 +189,7 @@ static void content_pidfile(task_t *t, int file, out_t *o)
     }
     /* status */
     o_str(o, "Name:\t");
-    o_str(o, t->name);
+    o_comm(o, t->name);
     o_str(o, "\nState:\t");
     o_str(o, state_word(t));
     o_str(o, "\nPid:\t");
@@ -387,7 +323,7 @@ void procfs_stat(task_t *caller, const procfs_ref_t *ref,
         out->type = TUSHI_TYPE_LINK;
         out->perms = 0777;
         /* size = length of the pid string target */
-        int pid = caller ? caller->id : 0;
+        int pid = caller ? caller->tgid : 0;
         int n = 1;
         while (pid >= 10) {
             pid /= 10;
@@ -440,16 +376,16 @@ int procfs_list(task_t *caller, const procfs_ref_t *ref,
         if (!task_by_pid(ref->pid))
             return -TUSHI_ENOENT;
         for (unsigned i = 0;
-             i < sizeof(pid_names) / sizeof(pid_names[0]); i++)
-            if ((rc = cb(ctx, pid_names[i], TUSHI_TYPE_REG)) != 0)
+             i < sizeof(procfs_pid_names) / sizeof(procfs_pid_names[0]); i++)
+            if ((rc = cb(ctx, procfs_pid_names[i], TUSHI_TYPE_REG)) != 0)
                 return rc;
         return 0;
     }
     if (ref->kind != PROC_ROOT)
         return -TUSHI_ENOTDIR;
     for (unsigned i = 0;
-         i < sizeof(global_names) / sizeof(global_names[0]); i++)
-        if ((rc = cb(ctx, global_names[i], TUSHI_TYPE_REG)) != 0)
+         i < sizeof(procfs_global_names) / sizeof(procfs_global_names[0]); i++)
+        if ((rc = cb(ctx, procfs_global_names[i], TUSHI_TYPE_REG)) != 0)
             return rc;
     if ((rc = cb(ctx, "self", TUSHI_TYPE_LINK)) != 0)
         return rc;

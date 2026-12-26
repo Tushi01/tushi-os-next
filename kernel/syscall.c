@@ -1490,10 +1490,22 @@ static int wl_is_bridge_client(int client_encoded)
 /* memfd_create(319): name ignored (anonymous), flags MFD_CLOEXEC
  * and MFD_ALLOW_SEALING accepted; sealing itself is ENOSYS via
  * fcntl default, declared. */
-static int64_t wl_memfd_create(task_t *t, uint64_t flags)
+static int64_t wl_memfd_create(task_t *t, uint64_t name_ptr,
+                               uint64_t flags)
 {
     if (flags & ~(uint64_t)(1 | 2))
         return -L_EINVAL;
+    /* Name is not stored, but the pointer must be a valid
+     * NUL-terminated user string (Linux EFAULT/EINVAL). */
+    for (int i = 0; i < 256; i++) {
+        char c;
+        if (copy_from_user(&c, name_ptr + (uint64_t)i, 1) != 0)
+            return -L_EFAULT;
+        if (!c)
+            goto name_ok;
+    }
+    return -L_EINVAL; /* name too long */
+name_ok:;
     int slot = -1;
     for (int i = 0; i < WL_MEMFD_MAX; i++) {
         if (!g_wl_memfds[i].used ||
@@ -4045,6 +4057,13 @@ static int64_t linux_dispatch(syscall_frame_t *f)
             rc = -L_EBADF;
         else if (st_in.is_dir || st_out.is_dir)
             rc = -L_EISDIR;
+        else if ((info_in & 32) || (info_out & 32) ||
+                 st_in.type != TUSHI_TYPE_REG ||
+                 st_out.type != TUSHI_TYPE_REG)
+            rc = -L_EINVAL; /* regular files only: /dev/zero,
+                               /proc snapshots etc. are not
+                               copy_file_range sources (Linux
+                               EINVAL; audit swarm2 G) */
         else if ((info_out & 8) && a4 != 0)
             rc = -L_EBADF; /* O_APPEND + explicit offset */
         else {
@@ -4443,6 +4462,8 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         struct { uint64_t base, len; } iov[64];
         for (uint64_t i = 0; i < iovlen; i++)
             if (copy_from_user(&iov[i], iov_ptr + i * 16, 16) != 0) {
+                if (scm_shm_id >= 0)
+                    wl_bridge_unqueue_shm(encoded, scm_shm_id);
                 fd_unpin(encoded);
                 return -L_EFAULT;
             }
@@ -4452,6 +4473,8 @@ static int64_t linux_dispatch(syscall_frame_t *f)
             alen = linux_copy_sockaddr_in(t, name_ptr, namelen,
                                           addr);
             if (alen < 0) {
+                if (scm_shm_id >= 0)
+                    wl_bridge_unqueue_shm(encoded, scm_shm_id);
                 fd_unpin(encoded);
                 return alen;
             }
@@ -4530,7 +4553,7 @@ static int64_t linux_dispatch(syscall_frame_t *f)
             }
             mutex_unlock(&msg_mutex);
             fd_unpin(encoded);
-            if (num == 46 && src < 0 && scm_shm_id >= 0)
+            if (num == 46 && src <= 0 && scm_shm_id >= 0)
                 wl_bridge_unqueue_shm(encoded, scm_shm_id);
             if (num == 46 && src > 0)
                 wl_bridge_pump();
@@ -4546,6 +4569,9 @@ static int64_t linux_dispatch(syscall_frame_t *f)
                                        name_ptr ? addr : NULL,
                                        (uint32_t)alen);
                 if (src < 0) {
+                    if (total == 0 && scm_shm_id >= 0)
+                        wl_bridge_unqueue_shm(encoded,
+                                              scm_shm_id);
                     fd_unpin(encoded);
                     return total ? total : src;
                 }
@@ -4588,8 +4614,7 @@ static int64_t linux_dispatch(syscall_frame_t *f)
             copy_to_user(a2 + 48, &mflags, 4); /* msg_flags */
         }
         fd_unpin(encoded);
-        if (num == 46 && total == 0 && scm_shm_id >= 0 &&
-            iov_total > 0)
+        if (num == 46 && total == 0 && scm_shm_id >= 0)
             wl_bridge_unqueue_shm(encoded, scm_shm_id);
         if (num == 46 && total > 0)
             wl_bridge_pump();
@@ -4890,7 +4915,7 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         return src;
     }
     case 319: /* memfd_create (Wayland wl_shm pool backing) */
-        return wl_memfd_create(t, a2);
+        return wl_memfd_create(t, a1, a2);
     default: {
         /* ENOSYS discovery log (M13): which numbers real libc
          * code probes for, rate-limited so a probing loop

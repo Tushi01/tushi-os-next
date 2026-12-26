@@ -1,5 +1,19 @@
 # Changelog — Tushi OS NEXT
 
+## Audit swarm2 G: hardening + docs M13-M20 (2026-12-26)
+- Tabella M13-M20 stato/prova/gap (DEVELOPMENT_STATUS.md),
+  ROADMAP numerazione coerente M14-M20, claim stale rimossi
+  dai 5 doc Linux (MAP_SHARED/SCM, baseline, BusyBox id).
+- Fix HIGH/MEDIUM con regressioni: AF_UNIX identity+perms
+  (dgram sendto, file sostituito, bind dangling symlink, pin
+  target), SCM queue leak, title/comm sanitize,
+  copy_file_range regular-only, memfd nome, /proc/self tgid,
+  overflow create_buffer trovato dal fuzz.
+- Fuzz host ASan 620k -> 920k (+sockaddr/proc-dev/wayland).
+  Integrato su main con M16 processi (pgid/jobctl/MAP_SHARED
+  file/shm, musl-jobctl exit 54): baseline host 1033 PASS,
+  boot 171/0/0 (170+1 M16). Nessuna feature nuova in audit G.
+
 ## Wayland (track F, integrato sopra M14+glibc, 2026-12-26)
 - Server Wayland subset (wl_display/registry/compositor/shm,
   xdg_wm_base, wl_seat keyboard/pointer evdev) nel desktop

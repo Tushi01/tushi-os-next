@@ -23,6 +23,9 @@ Windows e non e' una simulazione web.
 | M8 — App native | IMPLEMENTATO + TESTATO (screenshot docs/m8-desktop.png) |
 | M9 — Hardware + networking | IMPLEMENTATO + TESTATO in QEMU (AHCI, USB UHCI HID, AC97, virtio-net + stack IPv4; HCL docs/HARDWARE.md, screenshot docs/m9-desktop.png) |
 | M10 — Release engineering | IMPLEMENTATO + TESTATO in QEMU (immagine GPT/ESP FAT32, installer su disco virtuale, update A/B con rollback/recovery, release candidate locale 0.1.0-rc1; screenshot docs/m10-desktop.png) |
+| M11 — Stabilizzazione/sicurezza | IMPLEMENTATO + TESTATO in QEMU (multiuser/capability, update Ed25519, trial boot, Secure Boot OVMF chiavi TEST, APIC/SMP/NVMe; hardware reale NOT TESTED) |
+| M12-M14 — Linux foundation/musl/userspace | IMPLEMENTATO + TESTATO in QEMU (execve/dirfd, musl vera statica+dinamica, FHS//dev//proc/symlink) |
+| M15-M20 — Ecosystem/IPC/net/CLI/glibc/Wayland | PARZIALE + TESTATO solo app nominate (BusyBox/Lua/SQLite, socket loopback, pgid/jobctl+MAP_SHARED/shm, glibc sed/grep, Wayland subset; tabella in docs/DEVELOPMENT_STATUS.md) |
 
 Niente viene dichiarato funzionante se non e' implementato **e** testato.
 Dettagli: `ROADMAP.md`. Architettura: `ARCHITECTURE.md`.
@@ -43,5 +46,7 @@ Vedi `BUILDING.md` e `TESTING.md`.
 Tushi OS NEXT e' software libero: puoi ridistribuirlo e/o modificarlo
 secondo i termini della GNU General Public License versione 3, come
 pubblicata dalla Free Software Foundation. Vedi `LICENSE` per il testo
-completo. Codice originale del progetto; nessuna dipendenza terza
-incorporata (header UEFI, font e driver scritti da noi).
+completo. Codice originale del progetto (header UEFI, font e driver
+scritti da noi); musl/glibc/BusyBox/Lua/SQLite sono copie
+build-time da toolchain/sorgenti pinnati per le app di prova
+nominate, nessun blob nel repo (docs/THIRD-PARTY.md).

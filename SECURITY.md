@@ -102,7 +102,9 @@ Parser di input non fidato fuzzati host sotto ASan/UBSan in CI
 (`tests/host/test_fuzz.c`, harness `tools/fuzz.sh [scale]`):
 seed corpus validi (ELF ET_EXEC con PT_NOTE + ET_DYN con
 PT_INTERP/PT_DYNAMIC, PE32+ con import/export/reloc/TLS,
-TushiFS formattato con file indiretto, path) e mutazioni
+TushiFS formattato con file indiretto, path, sockaddr
+unix/abstract/inet, path /proc+/dev, sessione Wayland wire
+valida) e mutazioni
 strutturate deterministiche (seed PRNG fisso: byte flip,
 field-write con valori interessanti, troncamenti; per TushiFS
 anche riparazione CRC superblock/inode meta' delle volte per
@@ -110,12 +112,19 @@ raggiungere i controlli profondi di mount/fsck-lite, piu'
 probe di scrittura su copia per i mount riusciti). Conteggi
 dichiarati a scala 1 (CI): **200k ELF64 + 200k PE32+ (con
 walk reloc/import/thunk/export sugli accettati) + 20k mount
-TushiFS mutati + 200k path_resolve = 620k input mutati**;
-gli accettati devono rispettare gli invarianti del loader
-(niente W+X, entry in byte exec file-backed, range dentro il
-buffer, path normalizzato senza `//`/`/./`/`/../`). Un crash
-si riproduce da target + iterazione stampati. Scala >1 per
-run locali piu' lunghi (`tools/fuzz.sh 5` = 3,1M input).
+TushiFS mutati + 200k path_resolve + 100k sockaddr
+(round-trip format/parse) + 100k sintassi proc/dev + 100k
+wayland-wire (feed frammentato, fd queue, output ben formato,
+invarianti action) = 920k input mutati** (audit swarm2 G;
+parser puri estratti in kernel/ipc_addr.h e
+fs/procfs_parse.h, logica kernel esatta). Gli accettati
+devono rispettare gli invarianti del loader (niente W+X,
+entry in byte exec file-backed, range dentro il buffer, path
+normalizzato senza `//`/`/./`/`/../`). Il fuzz wayland ha
+trovato un overflow signed in create_buffer (w*4), corretto.
+Un crash si riproduce da target + iterazione stampati.
+Scala >1 per run locali piu' lunghi (`tools/fuzz.sh 5` =
+4,6M input).
 Copertura dichiarata, non esaustiva: niente coverage-guided
 fuzzing (libFuzzer/AFL), niente fuzz del loader kernel
 (process.c: mapping/relocazioni/TLS PE e PT_DYNAMIC, che il
@@ -138,6 +147,31 @@ syscall.c esclusa; impatto solo sul processo chiamante):
 SIGINT invece di EINVAL, come lseek whence) e `ppoll` non
 valida tv_nsec ne' satura tv_sec*1000 (overflow = timeout
 breve proprio, a differenza di nanosleep che satura).
+
+Review avversaria swarm2 G (superfici IPC socket, memfd/
+MAP_SHARED, symlink/proc/dev, glibc loader, Wayland bridge),
+finding chiusi con regressioni nelle app nominate: HIGH
+dgram AF_UNIX sendto senza write-perm check; connect su file
+socket unlinkato e sostituito da file 0777 bypassava chmod
+000 (ora identity inode+generation a bind, verificata a
+connect/sendto, symlink seguiti); bind su symlink dangling
+creava il target (ora lstat EADDRINUSE); target socket non
+pinnato durante connect/enqueue bloccanti (close+reuse
+aliasing); overflow signed wl_shm_pool.create_buffer.
+MEDIUM: leak coda SCM_RIGHTS su sendmsg fallita (desync
+fd_queue); titolo Wayland con newline (forging marker
+seriali, ora sanitizzato); comm /proc con parentesi/control
+(prctl name, ora neutralizzato); copy_file_range da
+/dev/zero e /proc (ora solo file regolari); memfd_create
+nome non validato; /proc/self = tid invece di tgid.
+Residui LOW dichiarati: setsockopt timeout sec*100 puo'
+wrappare (timeout breve proprio); signalfd/memfd owner
+snapshot pid+proc, riuso solo a wrap pid 2^31 (pid monotoni);
+memfd mmap prot non enforced (sempre RW+NX, mai W+X);
+pool_size Wayland e' claim del client ma il desktop verifica
+need <= shm.size reale prima di mappare; frame callback
+sovrascritto senza commit perde un oggetto client (self-DoS,
+cap 64).
 
 Limiti risorse veri (resource exhaustion): fd 32/processo
 con RLIMIT_NOFILE enforced (EMFILE su open/pipe/dup/F_DUPFD),

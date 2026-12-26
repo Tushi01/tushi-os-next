@@ -1,50 +1,52 @@
 # Development status
 
-Checkpoint integrazione track C glibc su main M14
-(2026-12-26), branch `feat/swarm-glibc` ribasato su main
-`435cef1`, commit locali, niente push/PR senza Tushi.
+Audit swarm2 track G (2026-12-26) su base `294669c`,
+integrato (rebase union) su main `1354619` con M16 processi
+(pgid/job control/MAP_SHARED file/shm POSIX, musl-jobctl
+exit 54): tabella M13-M20 verificata contro il codice reale,
+claim stale rimossi dai 5 doc Linux, review avversaria delle
+superfici swarm (IPC socket, memfd/MAP_SHARED, symlink/proc/dev,
+glibc loader, Wayland bridge), fuzz esteso.
+Baseline dopo integrazione: **host 1033 PASS / 0 FAIL**
+(17 suite; 1026 main +1 wayland title +6 fuzz audit G),
+**boot 171/0/0** (170 +1 check M16 processi; regressioni
+audit dentro le app nominate esistenti).
+Dettaglio finding: SECURITY.md. Dettaglio syscall/runtime/app:
+LINUX_SYSCALL_STATUS.md, LINUX_RUNTIME.md,
+LINUX_APPLICATION_MATRIX.md, LINUX_COMPATIBILITY_STATUS.md.
 
-## Stato
+## Tabella M13-M20 (stato / prova / gap)
 
-- M12 mergiata (PR #2, remoto main `6ca22ff`, CI push+PR verde,
-  host 949, boot 159/0/0).
-- M13: musl reale statica (8 app nominate exit 31-38) e
-  dinamica via ld-musl (4 app 41-44 + static-PIE 45 + interp
-  load_min 47, libreria
-  propria, dlopen, TLS), PT_INTERP generalizzato con negativi
-  provati, MAP_FIXED/NOREPLACE, CLONE_FILES condivisa, clone
-  posix_spawn, prlimit set, affinity/robust/membarrier/rseq/
-  clone3 onesti, alarm/setitimer, auxv completa. Dettaglio:
-  LINUX_COMPATIBILITY_STATUS.md, matrice app in
-  LINUX_APPLICATION_MATRIX.md. SWARM track C glibc:
-  ld-linux/libc.so.6 reali, app nominate 51-53 + sed/grep
-  di sistema non modificati exit 0 (LINUX_RUNTIME.md).
-- M13 baseline: host 969 PASS, boot 162/0/0.
-- M14: FHS completo (mkimage/installer/seed kernel), /dev
-  null/zero/full/random/urandom/tty seriale, /proc reale
-  (self/cmdline/stat/status/meminfo/cpuinfo/uptime/version/
-  mounts), symlink veri TushiFS+VFS (ELOOP/NOFOLLOW/lstat),
-  sticky /tmp, app musl-userspace exit 46 in /usr/bin.
-  Dettaglio: LINUX_COMPATIBILITY_STATUS.md.
-- Baseline integrate su main (fuzz+Lua/SQLite+BusyBox+IPC+M14)
-  + track C glibc: host 996 PASS, boot 168/0/0 (166+2 check
-  glibc), 16 suite host.
-- Wayland track F integrato sopra main (M14+glibc): server wl_*
-  nel desktop nativo, client musl-wayland exit 39 su AF_UNIX
-  generico `/run/user/1000/wayland-0` (/run+/run/user nello
-  skeleton FHS, 1000 0700 creato dal kernel), memfd+SCM_RIGHTS.
-  Baseline union finale: host 1026 PASS (996+30), boot 170/0/0
-  (168+2), 17 suite host. Dettaglio: docs/WAYLAND.md.
-  CI installa musl-tools + pacchetti host glibc (libc6/sed/
-  grep/libpcre2-8-0/libacl1/libselinux1) in tutti i job;
-  assenza toolchain/file host = failure rumoroso, mai skip.
-  Nessun blob musl/glibc nel repo.
+| M | Stato | Prova nominata | Gap dichiarato |
+|---|---|---|---|
+| M13 musl runtime | IMPLEMENTATO+TESTATO (QEMU) | 8 app statiche exit 31-38, 4 dinamiche ld-musl 41-44, static-PIE 45, interp load_min 47, negativi PT_INTERP | dlopen statico rifiutato da musl; robust owner-death non recuperata |
+| M14 userspace | IMPLEMENTATO+TESTATO (QEMU) | musl-userspace exit 46: FHS, /dev, /proc, symlink, sticky | /proc self/exe+fd+maps+environ ENOENT, snapshot a open, tty senza termios, hardlink EPERM, timestamp ENOSYS |
+| M15 ecosystem/BusyBox | PARZIALE+TESTATO (app nominate) | BusyBox 1.37.0 statico musl exit 48 (ash+applet elencati in matrice), Lua 5.4.8 exit 51, SQLite 3.50.4 exit 52 + persistenza | coreutils complete NO, Python NOT TESTED, BusyBox non installato dall'installer, applet rete/init/vi/tar/touch NOT TESTED, SQLite WAL NO |
+| M16 ABI/IPC + processi | IMPLEMENTATO+TESTATO (subset) | musl-epoll 48, musl-unix 49 (stage G audit: identity/perms), musl-inet 50; epoll/eventfd/timerfd/signalfd/select/pselect veri; musl-jobctl 54 (146 check): pgid/sid+setpgid/setsid regole Linux, stop/cont vero WUNTRACED/WCONTINUED, kill/wait per gruppo, waitid P_PGID, tty fg TIOCGPGRP/TIOCSPGRP+SIGTTIN/SIGTTOU, MAP_SHARED file page-cache+msync/writeback, shm_open POSIX, futex/mutex process-shared | SCM_RIGHTS solo memfd verso Wayland (generico EINVAL), pool 32 oggetti, dgram <=1024 B, ring 4 KiB, epoll 32 entry; job control senza termios/TOSTOP/controlling-tty per sessione/SIGHUP gruppo orfano, WNOWAIT EINVAL; MAP_SHARED anon/FIXED ENOSYS, solo file regolari max 4MiB/8 mapping, munmap shared whole-mapping, oltre EOF zeri non SIGBUS, read/write incoerenti fino a writeback, shm /tmp/.shm-* persiste a reboot e /dev/shm non listabile |
+| M17 networking/TLS | PARZIALE | AF_INET TCP/UDP loopback (musl-inet 50), UDP esterno request/response su stack M9 | TCP esterno EHOSTUNREACH, slirp/Internet socket NOT TESTED, TLS assente, DNS via socket/resolv.conf non configurato |
+| M18 musl CLI | PARZIALE+TESTATO (app nominate) | BusyBox ash/applet, Lua, SQLite CLI --version | nessuna suite coreutils nominata oltre BusyBox, shell POSIX di sistema assente (ash solo via BusyBox di prova), locale/keymap assenti |
+| M19 glibc | PARZIALE+TESTATO (app nominate) | glibc-hello/fileio/pthread exit 51-53 via ld-linux reale, sed/grep di sistema non modificati exit 0 | statfs/sigaltstack/sendfile ENOSYS con fallback, niente ld.so.cache/NSS/locale archive, dlopen moduli glibc NOT TESTED, nessuna claim generica |
+| M20 Wayland | PARZIALE+TESTATO (subset) | host 31 check, musl-wayland exit 39: finestra vera, configure/ack, frame/release, input evdev, screendump pattern | libwayland/client terzi NOT TESTED, niente wl_output/keymap/dmabuf/popup/subsurface/clipboard, una finestra/client, resize WM provato solo host-side |
 
-## Prossimo gap: M15 Ecosystem
+Oltre M20 (GTK/Qt/D-Bus/Mesa/Firefox, hardware reale, xHCI/HDA,
+journaling, chiavi produzione, login): PIANIFICATO/NOT TESTED,
+nessuna claim. Numerazione: M15-M20 sopra e' quella coerente
+con la missione Linux-first in coda; i track swarm (D IPC,
+E app, C glibc, F Wayland) sono i veicoli, non milestone.
 
-BusyBox musl statico e' gia' app nominata (main); coreutils
-musl nominate una a una, /proc/self/exe+fd
-se serve a ldso/BusyBox, getdents oltre 64 entry, fd oltre
-32 se BusyBox lo richiede, MAP_SHARED anonimo se
-process-shared richiesto, TCP esterno/slirp socket NOT TESTED.
-Prerequisiti M14 chiusi: FHS, /dev, /proc, symlink, sticky.
+## Audit swarm2 G: finding chiusi
+
+HIGH: dgram AF_UNIX sendto senza perm check; connect su file
+socket sostituito (unlink+0777) bypassava chmod 000; bind su
+symlink dangling creava il target; target dgram/connect non
+pinnato (close+reuse aliasing); overflow signed in
+wl_shm_pool.create_buffer (trovato dal fuzz UBSan).
+MEDIUM: SCM_RIGHTS queue leak su sendmsg fallita; titolo
+Wayland con control byte (marker forging seriale); comm /proc
+con delimitatori; copy_file_range su /dev/zero e /proc;
+memfd_create nome non validato; /proc/self = tid invece di tgid.
+Regressioni: musl-unix stage G (62-81), musl-wayland SCM/memfd,
+glibc-fileio copy dev/proc, musl-userspace thread self-link,
+host wayland title-sanitised. Fuzz host 620k -> 920k input
+(+100k sockaddr, +100k proc/dev, +100k wayland-wire).
+Residui LOW dichiarati in SECURITY.md, non corretti qui.
