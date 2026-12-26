@@ -354,7 +354,13 @@ void _start(void)
     put("LINUX-DIRENT-MPROTECT-OK\n");
 
     /* --- honest negatives --- */
-    CHECK(lx3(LX_SYS_SOCKET, 2, 1, 0) == -LX_ENOSYS, 64);
+    { /* socket exists (track D): AF_INET stream opens, bad
+       family is EAFNOSUPPORT, never fake ENOSYS/success */
+        lx_long sfd = lx3(LX_SYS_SOCKET, 2, 1, 0);
+        CHECK(sfd >= 0, 64);
+        lx_close(sfd);
+        CHECK(lx3(LX_SYS_SOCKET, 99, 1, 0) == -97, 64);
+    }
     /* M12: execve exists; a missing target is ENOENT and the
      * process survives (full execve proof in linux-m12). */
     CHECK(lx_sys6(LX_SYS_EXECVE, (lx_long)"/bin/non-esiste", 0, 0,

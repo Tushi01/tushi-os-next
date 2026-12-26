@@ -23,6 +23,7 @@
 #include "cred.h"
 #include "hwinfo.h"
 #include "compat.h"
+#include "ipc_sock.h"
 #include "path_resolve.h"
 
 /* Frame built by syscall_entry (arch/x86_64/switch.S); the type
@@ -790,6 +791,17 @@ static int64_t linux_stat_common(uint64_t user_path, uint64_t user_buf,
             st.owner_gid = (uint32_t)t->gid;
             return linux_stat_fill(&st, 0010000u | 0600, user_buf);
         }
+        if (FD_IS_IPC(v)) {
+            int is_sock = ipc_is_socket(v);
+            fd_unpin(v);
+            st.perms = 0600;
+            st.inode = 2000 + (uint64_t)FD_IPC_IDX(v);
+            st.owner_uid = (uint32_t)t->uid;
+            st.owner_gid = (uint32_t)t->gid;
+            return linux_stat_fill(
+                &st, (is_sock ? 0140000u : 0010000u) | 0600,
+                user_buf);
+        }
         int rc = vfs_fstat_idx(v, &st);
         fd_unpin(v);
         if (rc != 0)
@@ -1232,6 +1244,222 @@ static void linux_realtime_ts(uint64_t ts[2])
     ts[1] = (pit_ticks() % 100) * 10000000ULL;
 }
 
+/* ---- track D: IPC/socket syscall helpers ---- */
+static uint64_t linux_realtime_now_ns(void)
+{
+    uint64_t ts[2];
+    linux_realtime_ts(ts);
+    return ts[0] * 1000000000ULL + ts[1];
+}
+
+/* Pin the fd object; returns 0 and *encoded_out, or -L_EBADF. */
+static int linux_pin_fd(task_t *t, uint64_t fdarg, int *encoded_out,
+                        int *flags_out)
+{
+    int fd = linux_fd_arg(t, fdarg);
+    if (fd < 0)
+        return fd;
+    int v = fd_pin(t, fd, flags_out);
+    if (v == FD_CLOSED)
+        return -L_EBADF;
+    *encoded_out = v;
+    return 0;
+}
+
+/* Copy a sockaddr from user into buf[128], absolutising a
+ * relative unix path against the cwd. Returns length or -errno. */
+static int linux_copy_sockaddr_in(task_t *t, uint64_t user_addr,
+                                  uint64_t addrlen, uint8_t *buf)
+{
+    if (addrlen < 2 || addrlen > 128)
+        return -L_EINVAL;
+    if (copy_from_user(buf, user_addr, addrlen) != 0)
+        return -L_EFAULT;
+    int family = buf[0] | (buf[1] << 8);
+    if (family == 1 && addrlen > 2 && buf[2] != 0 && buf[2] != '/') {
+        char raw[108];
+        uint32_t n = (uint32_t)addrlen - 2;
+        if (n > sizeof(raw) - 1)
+            return -36; /* ENAMETOOLONG */
+        uint32_t i = 0;
+        for (; i < n && buf[2 + i]; i++)
+            raw[i] = (char)buf[2 + i];
+        raw[i] = '\0';
+        if (i == 0)
+            return -L_EINVAL;
+        char base[128], abs[128];
+        int rc = vfs_cwd_base(t, base, sizeof(base));
+        if (rc != 0)
+            return (int)linux_err(rc);
+        if (tushi_path_resolve(base, raw, abs, sizeof(abs)) != 0)
+            return -36;
+        uint32_t alen = 0;
+        while (abs[alen])
+            alen++;
+        if (alen + 3 > 128)
+            return -36;
+        buf[0] = 1;
+        buf[1] = 0;
+        memcpy(buf + 2, abs, alen + 1);
+        return (int)(alen + 3);
+    }
+    return (int)addrlen;
+}
+
+/* Copy a sockaddr back out; *user_len_ptr receives the true
+ * length even when truncated, like Linux. */
+static int linux_copy_sockaddr_out(uint64_t user_addr,
+                                   uint64_t user_len_ptr,
+                                   const uint8_t *buf, uint32_t len)
+{
+    if (!user_addr)
+        return 0;
+    if (!user_len_ptr)
+        return -L_EFAULT;
+    uint32_t cap;
+    if (copy_from_user(&cap, user_len_ptr, 4) != 0)
+        return -L_EFAULT;
+    uint32_t n = len < cap ? len : cap;
+    if (n && copy_to_user(user_addr, buf, n) != 0)
+        return -L_EFAULT;
+    if (copy_to_user(user_len_ptr, &len, 4) != 0)
+        return -L_EFAULT;
+    return 0;
+}
+
+static int linux_fd_flags_from(uint64_t flags, uint64_t allowed,
+                               int *fd_flags_out)
+{
+    if (flags & ~allowed)
+        return -L_EINVAL;
+    int f = 0;
+    if (flags & 04000) /* NONBLOCK */
+        f |= FD_FLAG_NONBLOCK;
+    if (flags & 02000000) /* CLOEXEC */
+        f |= FD_FLAG_CLOEXEC;
+    *fd_flags_out = f;
+    return 0;
+}
+
+/* select/pselect6: fd_set is 128 bytes; our fd table is 32, so
+ * bits at/above TASK_FD_MAX naming an fd are EBADF, as is any
+ * closed fd in the sets (checked once up front, like Linux). */
+static int64_t linux_select(task_t *t, uint64_t nfds_arg,
+                            uint64_t user_r, uint64_t user_w,
+                            uint64_t user_e, uint64_t user_timeout,
+                            int is_pselect, uint64_t user_sigmask,
+                            uint64_t sigsetsize)
+{
+    if ((int64_t)nfds_arg < 0 || nfds_arg > 1024)
+        return -L_EINVAL;
+    int nfds = (int)nfds_arg;
+    uint8_t sets[3][128];
+    uint64_t users[3] = {user_r, user_w, user_e};
+    memset(sets, 0, sizeof(sets));
+    for (int s = 0; s < 3; s++) {
+        if (!users[s])
+            continue;
+        if (!user_range_writable(users[s], 128))
+            return -L_EFAULT;
+        if (copy_from_user(sets[s], users[s], 128) != 0)
+            return -L_EFAULT;
+    }
+    for (int fd = 0; fd < 1024; fd++) {
+        int in = 0;
+        for (int s = 0; s < 3; s++)
+            if (sets[s][fd / 8] & (1u << (fd % 8)))
+                in = 1;
+        if (!in)
+            continue;
+        if (fd >= nfds)
+            continue; /* bits beyond nfds are ignored */
+        if (fd >= TASK_FD_MAX || !fd_is_valid(t, fd))
+            return -L_EBADF;
+    }
+    int64_t timeout_ms = -1;
+    if (user_timeout) {
+        uint64_t ts[2];
+        if (copy_from_user(ts, user_timeout, 16) != 0)
+            return -L_EFAULT;
+        if ((int64_t)ts[0] < 0)
+            return -L_EINVAL;
+        if (is_pselect) {
+            if (ts[1] >= 1000000000ULL)
+                return -L_EINVAL;
+            timeout_ms = ts[0] > 1000000
+                             ? 1000000000LL
+                             : (int64_t)(ts[0] * 1000 +
+                                         ts[1] / 1000000ULL);
+        } else {
+            if (ts[1] >= 1000000ULL)
+                return -L_EINVAL;
+            timeout_ms = ts[0] > 1000000
+                             ? 1000000000LL
+                             : (int64_t)(ts[0] * 1000 +
+                                         ts[1] / 1000ULL);
+        }
+    }
+    uint64_t old_mask = t->blocked_signals;
+    if (is_pselect && user_sigmask) {
+        if (sigsetsize != 8)
+            return -L_EINVAL;
+        uint64_t mask;
+        if (copy_from_user(&mask, user_sigmask, 8) != 0)
+            return -L_EFAULT;
+        t->blocked_signals = mask;
+    }
+    uint64_t deadline = timeout_ms < 0
+                            ? UINT64_MAX
+                            : pit_ticks() +
+                                  ((uint64_t)timeout_ms + 9) / 10;
+    int64_t rc;
+    for (;;) {
+        uint8_t out[3][128];
+        memset(out, 0, sizeof(out));
+        int ready = 0;
+        int scan = nfds < TASK_FD_MAX ? nfds : TASK_FD_MAX;
+        for (int fd = 0; fd < scan; fd++) {
+            int want_r = (sets[0][fd / 8] >> (fd % 8)) & 1;
+            int want_w = (sets[1][fd / 8] >> (fd % 8)) & 1;
+            int want_e = (sets[2][fd / 8] >> (fd % 8)) & 1;
+            if (!want_r && !want_w && !want_e)
+                continue;
+            int rev = fd_poll(t, fd, 1 | 2 | 4);
+            if (want_r && (rev & (1 | 16 | 8))) {
+                out[0][fd / 8] |= (uint8_t)(1u << (fd % 8));
+                ready++;
+            }
+            if (want_w && (rev & (4 | 8))) {
+                out[1][fd / 8] |= (uint8_t)(1u << (fd % 8));
+                ready++;
+            }
+            if (want_e && (rev & (2 | 8))) {
+                out[2][fd / 8] |= (uint8_t)(1u << (fd % 8));
+                ready++;
+            }
+        }
+        if (ready > 0 || pit_ticks() >= deadline) {
+            for (int s = 0; s < 3; s++)
+                if (users[s] &&
+                    copy_to_user(users[s], out[s], 128) != 0) {
+                    rc = -L_EFAULT;
+                    goto out;
+                }
+            rc = ready;
+            goto out;
+        }
+        if (signal_deliverable(t)) {
+            rc = -L_EINTR;
+            goto out;
+        }
+        task_sleep(1);
+    }
+out:
+    if (is_pselect && user_sigmask)
+        t->blocked_signals = old_mask;
+    return rc;
+}
+
 static int64_t linux_dispatch(syscall_frame_t *f)
 {
     task_t *t = task_current();
@@ -1253,6 +1481,16 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         int fd = linux_fd_arg(t, a1);
         if (fd < 0)
             return fd;
+        /* IPC objects are single-shot: write_all looping would
+         * re-add an eventfd counter or split a datagram. */
+        int v = fd_pin(t, fd, NULL);
+        int is_ipc = FD_IS_IPC(v);
+        fd_unpin(v);
+        if (is_ipc)
+            return linux_err(sys_write((uint64_t)fd, a2,
+                                       a3 > TUSHI_SYSCALL_MAX_TRANSFER
+                                           ? TUSHI_SYSCALL_MAX_TRANSFER
+                                           : a3));
         return linux_write_all((uint64_t)fd, a2, a3);
     }
     case 2: /* open */
@@ -1956,6 +2194,8 @@ static int64_t linux_dispatch(syscall_frame_t *f)
                 int64_t fl = 0;
                 if (FD_IS_PIPE(v))
                     fl = FD_PIPE_END(v) == 0 ? 0 : 1;
+                else if (FD_IS_IPC(v))
+                    fl = 2; /* O_RDWR: event/timer/signal/epoll/sock */
                 else if (FD_IS_CONSOLE(v))
                     fl = v == FD_CONSOLE_BASE ? 0 : 1;
                 else {
@@ -2093,7 +2333,7 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         int idx = fd_pin(t, fd, NULL);
         if (idx == FD_CLOSED)
             return -L_EBADF;
-        if (FD_IS_PIPE(idx)) {
+        if (FD_IS_PIPE(idx) || FD_IS_IPC(idx)) {
             fd_unpin(idx);
             return -L_EINVAL;
         }
@@ -2526,7 +2766,12 @@ static int64_t linux_dispatch(syscall_frame_t *f)
             uint64_t ts[2];
             if (copy_from_user(ts, a3, 16) != 0)
                 return -L_EFAULT;
-            timeout_ms = (int64_t)(ts[0] * 1000 + ts[1] / 1000000ULL);
+            if ((int64_t)ts[0] < 0 || ts[1] >= 1000000000ULL)
+                return -L_EINVAL;
+            timeout_ms = ts[0] > 1000000
+                             ? 1000000000LL
+                             : (int64_t)(ts[0] * 1000 +
+                                         ts[1] / 1000000ULL);
         }
         return linux_poll(t, a1, a2, timeout_ms, a4);
     }
@@ -2728,6 +2973,631 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         if (a3 & ~(uint64_t)7)
             return -L_EINVAL;
         return linux_getrandom(a1, a2);
+    case 23: /* select */
+        return linux_select(t, a1, a2, a3, a4, a5, 0, 0, 0);
+    case 270: { /* pselect6: a6 = struct { sigset_t*, size_t }* */
+        uint64_t mask_ptr = 0, mask_size = 8;
+        if (a6) {
+            uint64_t pair[2];
+            if (copy_from_user(pair, a6, 16) != 0)
+                return -L_EFAULT;
+            mask_ptr = pair[0];
+            mask_size = pair[1];
+        }
+        return linux_select(t, a1, a2, a3, a4, a5, 1, mask_ptr,
+                            mask_size);
+    }
+    case 41: { /* socket */
+        int fd_flags;
+        int rc = linux_fd_flags_from(a2 & (04000 | 02000000),
+                                     04000 | 02000000, &fd_flags);
+        if (rc != 0)
+            return rc;
+        if (a1 > 0x7fffffffULL || a2 > 0x7fffffffULL ||
+            a3 > 0x7fffffffULL)
+            return -97; /* EAFNOSUPPORT */
+        return ipc_socket_create(t, (int)a1,
+                                 (int)(a2 & ~(uint64_t)(04000 |
+                                                        02000000)),
+                                 (int)a3, fd_flags);
+    }
+    case 53: { /* socketpair */
+        int fd_flags;
+        int rc = linux_fd_flags_from(a2 & (04000 | 02000000),
+                                     04000 | 02000000, &fd_flags);
+        if (rc != 0)
+            return rc;
+        if (!user_range_writable(a4, 8))
+            return -L_EFAULT;
+        int fds[2];
+        int64_t src = ipc_socketpair(
+            t, (int)a1, (int)(a2 & ~(uint64_t)(04000 | 02000000)),
+            (int)a3, fd_flags, fds);
+        if (src != 0)
+            return src;
+        int32_t out[2] = {fds[0], fds[1]};
+        if (copy_to_user(a4, out, sizeof(out)) != 0) {
+            fd_close(t, fds[0]);
+            fd_close(t, fds[1]);
+            return -L_EFAULT;
+        }
+        return 0;
+    }
+    case 49:   /* bind */
+    case 42: { /* connect */
+        int encoded, flags;
+        int rc = linux_pin_fd(t, a1, &encoded, &flags);
+        if (rc != 0)
+            return rc;
+        uint8_t addr[128];
+        int alen = linux_copy_sockaddr_in(t, a2, a3, addr);
+        int64_t src = alen < 0 ? alen
+                      : num == 49
+                          ? ipc_bind(t, encoded, addr,
+                                     (uint32_t)alen)
+                          : ipc_connect(t, encoded, flags, addr,
+                                        (uint32_t)alen);
+        fd_unpin(encoded);
+        return src;
+    }
+    case 50: { /* listen */
+        int encoded, flags;
+        int rc = linux_pin_fd(t, a1, &encoded, &flags);
+        if (rc != 0)
+            return rc;
+        int64_t src = ipc_listen(t, encoded, (int)(int32_t)a2);
+        fd_unpin(encoded);
+        return src;
+    }
+    case 43:   /* accept */
+    case 288: { /* accept4 */
+        int accept_flags = 0;
+        if (num == 288) {
+            int rc = linux_fd_flags_from(a4, 04000 | 02000000,
+                                         &accept_flags);
+            if (rc != 0)
+                return rc;
+        }
+        int encoded, flags;
+        int rc = linux_pin_fd(t, a1, &encoded, &flags);
+        if (rc != 0)
+            return rc;
+        uint8_t addr[128];
+        uint32_t alen = 0;
+        int64_t fd = ipc_accept(t, encoded, flags, accept_flags,
+                                a2 ? addr : NULL, sizeof(addr),
+                                a2 ? &alen : NULL);
+        fd_unpin(encoded);
+        if (fd < 0)
+            return fd;
+        if (a2) {
+            int orc = linux_copy_sockaddr_out(a2, a3, addr, alen);
+            if (orc != 0) {
+                fd_close(t, (int)fd);
+                return orc;
+            }
+        }
+        return fd;
+    }
+    case 48: { /* shutdown */
+        int encoded, flags;
+        int rc = linux_pin_fd(t, a1, &encoded, &flags);
+        if (rc != 0)
+            return rc;
+        int64_t src = ipc_shutdown(t, encoded, (int)(int32_t)a2);
+        fd_unpin(encoded);
+        return src;
+    }
+    case 44: { /* sendto */
+        int encoded, flags;
+        int rc = linux_pin_fd(t, a1, &encoded, &flags);
+        if (rc != 0)
+            return rc;
+        uint8_t addr[128];
+        int alen = 0;
+        if (a5) {
+            alen = linux_copy_sockaddr_in(t, a5, a6, addr);
+            if (alen < 0) {
+                fd_unpin(encoded);
+                return alen;
+            }
+        }
+        int64_t src = ipc_send(t, encoded, flags, a2, a3,
+                               (int)(int32_t)a4,
+                               a5 ? addr : NULL, (uint32_t)alen);
+        fd_unpin(encoded);
+        return src;
+    }
+    case 45: { /* recvfrom */
+        int encoded, flags;
+        int rc = linux_pin_fd(t, a1, &encoded, &flags);
+        if (rc != 0)
+            return rc;
+        uint8_t addr[128];
+        uint32_t alen = 0;
+        int64_t src = ipc_recv(t, encoded, flags, a2, a3,
+                               (int)(int32_t)a4,
+                               a5 ? addr : NULL, sizeof(addr),
+                               a5 ? &alen : NULL);
+        fd_unpin(encoded);
+        if (src >= 0 && a5) {
+            int orc = linux_copy_sockaddr_out(a5, a6, addr, alen);
+            if (orc != 0)
+                return orc;
+        }
+        return src;
+    }
+    case 46:   /* sendmsg */
+    case 47: { /* recvmsg: iov only, no ancillary (declared) */
+        int encoded, flags;
+        int rc = linux_pin_fd(t, a1, &encoded, &flags);
+        if (rc != 0)
+            return rc;
+        uint8_t mh[56];
+        if (copy_from_user(mh, a2, sizeof(mh)) != 0) {
+            fd_unpin(encoded);
+            return -L_EFAULT;
+        }
+        uint64_t name_ptr, iov_ptr, control_ptr;
+        uint32_t namelen, controllen;
+        uint64_t iovlen;
+        int32_t msg_flags;
+        memcpy(&name_ptr, mh, 8);
+        memcpy(&namelen, mh + 8, 4);
+        memcpy(&iov_ptr, mh + 16, 8);
+        memcpy(&iovlen, mh + 24, 8);
+        memcpy(&control_ptr, mh + 32, 8);
+        memcpy(&controllen, mh + 40, 4);
+        memcpy(&msg_flags, mh + 48, 4);
+        (void)control_ptr;
+        if (iovlen > 64 || (int64_t)iovlen < 0) {
+            fd_unpin(encoded);
+            return -L_EINVAL;
+        }
+        if (num == 46 && controllen > 0) {
+            fd_unpin(encoded);
+            return -L_EINVAL; /* SCM_RIGHTS not implemented */
+        }
+        struct { uint64_t base, len; } iov[64];
+        for (uint64_t i = 0; i < iovlen; i++)
+            if (copy_from_user(&iov[i], iov_ptr + i * 16, 16) != 0) {
+                fd_unpin(encoded);
+                return -L_EFAULT;
+            }
+        uint8_t addr[128];
+        int alen = 0;
+        if (num == 46 && name_ptr) {
+            alen = linux_copy_sockaddr_in(t, name_ptr, namelen,
+                                          addr);
+            if (alen < 0) {
+                fd_unpin(encoded);
+                return alen;
+            }
+        }
+        int64_t total = 0;
+        /* Gather/scatter via one bounce when it fits: a dgram
+         * sendmsg is one datagram, recvmsg never splits one. */
+        uint64_t iov_total = 0;
+        for (uint64_t i = 0; i < iovlen; i++) {
+            iov_total += iov[i].len;
+            if (iov_total > 0x100000)
+                break;
+        }
+        if (iov_total <= 8192) {
+            static uint8_t msg_bounce[8192];
+            static mutex_t msg_mutex;
+            mutex_lock(&msg_mutex);
+            int64_t src;
+            uint32_t out_alen = 0;
+            if (num == 46) {
+                uint64_t off = 0;
+                src = 0;
+                for (uint64_t i = 0; i < iovlen; i++) {
+                    if (iov[i].len &&
+                        copy_from_user(msg_bounce + off,
+                                       iov[i].base,
+                                       iov[i].len) != 0) {
+                        src = -L_EFAULT;
+                        break;
+                    }
+                    off += iov[i].len;
+                }
+                if (src == 0)
+                    src = ipc_send_kernel(
+                        t, encoded, flags, msg_bounce, iov_total,
+                        (int)(int32_t)a3, name_ptr ? addr : NULL,
+                        (uint32_t)alen);
+            } else {
+                src = ipc_recv_kernel(
+                    t, encoded, flags, msg_bounce, iov_total,
+                    (int)(int32_t)a3, name_ptr ? addr : NULL,
+                    sizeof(addr), name_ptr ? &out_alen : NULL);
+                if (src > 0) {
+                    uint64_t off = 0;
+                    for (uint64_t i = 0; i < iovlen &&
+                                        off < (uint64_t)src;
+                         i++) {
+                        uint64_t n = iov[i].len;
+                        if (n > (uint64_t)src - off)
+                            n = (uint64_t)src - off;
+                        if (n &&
+                            copy_to_user(iov[i].base,
+                                         msg_bounce + off,
+                                         n) != 0) {
+                            src = -L_EFAULT;
+                            break;
+                        }
+                        off += n;
+                    }
+                }
+                if (src >= 0 && name_ptr) {
+                    if (copy_to_user(a2 + 8, &out_alen, 4) != 0 ||
+                        (out_alen &&
+                         copy_to_user(name_ptr, addr,
+                                      out_alen < namelen
+                                          ? out_alen
+                                          : namelen) != 0))
+                        src = -L_EFAULT;
+                }
+                if (src >= 0) {
+                    uint32_t zero = 0;
+                    int32_t mflags = 0;
+                    copy_to_user(a2 + 40, &zero, 4);
+                    copy_to_user(a2 + 48, &mflags, 4);
+                }
+            }
+            mutex_unlock(&msg_mutex);
+            fd_unpin(encoded);
+            return src;
+        }
+        if (num == 46) {
+            for (uint64_t i = 0; i < iovlen; i++) {
+                if (iov[i].len == 0)
+                    continue;
+                int64_t src = ipc_send(t, encoded, flags,
+                                       iov[i].base, iov[i].len,
+                                       (int)(int32_t)a3,
+                                       name_ptr ? addr : NULL,
+                                       (uint32_t)alen);
+                if (src < 0) {
+                    fd_unpin(encoded);
+                    return total ? total : src;
+                }
+                total += src;
+                if ((uint64_t)src < iov[i].len)
+                    break;
+            }
+        } else {
+            uint32_t out_alen = 0;
+            for (uint64_t i = 0; i < iovlen; i++) {
+                if (iov[i].len == 0)
+                    continue;
+                int64_t src = ipc_recv(
+                    t, encoded, flags, iov[i].base, iov[i].len,
+                    (int)(int32_t)a3, name_ptr ? addr : NULL,
+                    sizeof(addr), name_ptr ? &out_alen : NULL);
+                if (src < 0) {
+                    fd_unpin(encoded);
+                    return total ? total : src;
+                }
+                total += src;
+                if ((uint64_t)src < iov[i].len)
+                    break;
+            }
+            if (name_ptr) {
+                uint64_t len_ptr = a2 + 8;
+                /* namelen is in/out inside msghdr */
+                if (copy_to_user(len_ptr, &out_alen, 4) != 0 ||
+                    (out_alen &&
+                     copy_to_user(name_ptr, addr,
+                                  out_alen < namelen ? out_alen
+                                                     : namelen) != 0)) {
+                    fd_unpin(encoded);
+                    return -L_EFAULT;
+                }
+            }
+            uint32_t zero = 0;
+            int32_t mflags = 0;
+            copy_to_user(a2 + 40, &zero, 4);   /* controllen */
+            copy_to_user(a2 + 48, &mflags, 4); /* msg_flags */
+        }
+        fd_unpin(encoded);
+        return total;
+    }
+    case 51:   /* getsockname */
+    case 52: { /* getpeername */
+        int encoded, flags;
+        int rc = linux_pin_fd(t, a1, &encoded, &flags);
+        if (rc != 0)
+            return rc;
+        uint8_t addr[128];
+        uint32_t alen = 0;
+        int64_t src = num == 51
+                          ? ipc_getsockname(t, encoded, addr,
+                                            sizeof(addr), &alen)
+                          : ipc_getpeername(t, encoded, addr,
+                                            sizeof(addr), &alen);
+        fd_unpin(encoded);
+        if (src != 0)
+            return src;
+        return linux_copy_sockaddr_out(a2, a3, addr, alen);
+    }
+    case 54: { /* setsockopt */
+        int encoded, flags;
+        int rc = linux_pin_fd(t, a1, &encoded, &flags);
+        if (rc != 0)
+            return rc;
+        if (a5 > 64) {
+            fd_unpin(encoded);
+            return -L_EINVAL;
+        }
+        uint8_t optval[64];
+        if (a5 && copy_from_user(optval, a4, a5) != 0) {
+            fd_unpin(encoded);
+            return -L_EFAULT;
+        }
+        int64_t src = ipc_setsockopt(t, encoded, (int)(int32_t)a2,
+                                     (int)(int32_t)a3, optval,
+                                     (uint32_t)a5);
+        fd_unpin(encoded);
+        return src;
+    }
+    case 55: { /* getsockopt */
+        int encoded, flags;
+        int rc = linux_pin_fd(t, a1, &encoded, &flags);
+        if (rc != 0)
+            return rc;
+        uint32_t optlen;
+        if (copy_from_user(&optlen, a5, 4) != 0) {
+            fd_unpin(encoded);
+            return -L_EFAULT;
+        }
+        if (optlen > 64) {
+            fd_unpin(encoded);
+            return -L_EINVAL;
+        }
+        uint8_t optval[64];
+        memset(optval, 0, sizeof(optval));
+        int64_t src = ipc_getsockopt(t, encoded, (int)(int32_t)a2,
+                                     (int)(int32_t)a3, optval,
+                                     &optlen);
+        fd_unpin(encoded);
+        if (src != 0)
+            return src;
+        if (optlen && copy_to_user(a4, optval, optlen) != 0)
+            return -L_EFAULT;
+        if (copy_to_user(a5, &optlen, 4) != 0)
+            return -L_EFAULT;
+        return 0;
+    }
+    case 284:   /* eventfd */
+    case 290: { /* eventfd2 */
+        int fd_flags = 0, semaphore = 0;
+        if (num == 290) {
+            if (a2 & ~((uint64_t)1 | 04000 | 02000000))
+                return -L_EINVAL;
+            semaphore = (a2 & 1) != 0;
+            int rc = linux_fd_flags_from(a2 & (04000 | 02000000),
+                                         04000 | 02000000,
+                                         &fd_flags);
+            if (rc != 0)
+                return rc;
+        }
+        return ipc_eventfd_create(t, (uint32_t)a1, semaphore,
+                                  fd_flags);
+    }
+    case 283: { /* timerfd_create */
+        int fd_flags;
+        int rc = linux_fd_flags_from(a2, 04000 | 02000000,
+                                     &fd_flags);
+        if (rc != 0)
+            return rc;
+        return ipc_timerfd_create(t, (int)(int32_t)a1, fd_flags);
+    }
+    case 286: { /* timerfd_settime */
+        if (a2 & ~1ULL)
+            return -L_EINVAL;
+        int encoded, flags;
+        int rc = linux_pin_fd(t, a1, &encoded, &flags);
+        if (rc != 0)
+            return rc;
+        uint64_t its[4];
+        if (copy_from_user(its, a3, sizeof(its)) != 0) {
+            fd_unpin(encoded);
+            return -L_EFAULT;
+        }
+        if (its[1] >= 1000000000ULL || its[3] >= 1000000000ULL ||
+            (int64_t)its[0] < 0 || (int64_t)its[2] < 0 ||
+            its[0] > 1000000000ULL || its[2] > 1000000000ULL) {
+            fd_unpin(encoded);
+            return -L_EINVAL;
+        }
+        uint64_t old_v = 0, old_i = 0;
+        int64_t src = ipc_timerfd_settime(
+            encoded, (a2 & 1) != 0,
+            its[2] * 1000000000ULL + its[3],
+            its[0] * 1000000000ULL + its[1],
+            linux_realtime_now_ns(), &old_v, &old_i);
+        fd_unpin(encoded);
+        if (src != 0)
+            return src;
+        if (a4) {
+            uint64_t old[4] = {old_i / 1000000000ULL,
+                               old_i % 1000000000ULL,
+                               old_v / 1000000000ULL,
+                               old_v % 1000000000ULL};
+            if (copy_to_user(a4, old, sizeof(old)) != 0)
+                return -L_EFAULT;
+        }
+        return 0;
+    }
+    case 287: { /* timerfd_gettime */
+        int encoded, flags;
+        int rc = linux_pin_fd(t, a1, &encoded, &flags);
+        if (rc != 0)
+            return rc;
+        uint64_t v = 0, iv = 0;
+        int64_t src = ipc_timerfd_gettime(encoded,
+                                          linux_realtime_now_ns(),
+                                          &v, &iv);
+        fd_unpin(encoded);
+        if (src != 0)
+            return src;
+        uint64_t its[4] = {iv / 1000000000ULL, iv % 1000000000ULL,
+                           v / 1000000000ULL, v % 1000000000ULL};
+        if (copy_to_user(a2, its, sizeof(its)) != 0)
+            return -L_EFAULT;
+        return 0;
+    }
+    case 282:   /* signalfd */
+    case 289: { /* signalfd4 */
+        if (a3 != 8)
+            return -L_EINVAL;
+        uint64_t mask;
+        if (copy_from_user(&mask, a2, 8) != 0)
+            return -L_EFAULT;
+        mask &= ~((1ULL << 8) | (1ULL << 18)); /* KILL/STOP */
+        if ((int64_t)a1 == -1) {
+            int fd_flags = 0;
+            if (num == 289) {
+                int rc = linux_fd_flags_from(a4, 04000 | 02000000,
+                                             &fd_flags);
+                if (rc != 0)
+                    return rc;
+            }
+            return ipc_signalfd_create(t, mask, fd_flags);
+        }
+        int encoded, flags;
+        int rc = linux_pin_fd(t, a1, &encoded, &flags);
+        if (rc != 0)
+            return rc;
+        int64_t src = ipc_signalfd_setmask(encoded, mask);
+        fd_unpin(encoded);
+        return src == 0 ? (int64_t)a1 : src;
+    }
+    case 213: { /* epoll_create */
+        if ((int64_t)a1 <= 0)
+            return -L_EINVAL;
+        return ipc_epoll_create(t, 0);
+    }
+    case 291: { /* epoll_create1 */
+        int fd_flags;
+        int rc = linux_fd_flags_from(a1, 02000000, &fd_flags);
+        if (rc != 0)
+            return rc;
+        return ipc_epoll_create(t, fd_flags);
+    }
+    case 233: { /* epoll_ctl */
+        int ep_encoded, ep_flags;
+        int rc = linux_pin_fd(t, a1, &ep_encoded, &ep_flags);
+        if (rc != 0)
+            return rc;
+        int target_encoded, target_flags;
+        rc = linux_pin_fd(t, a3, &target_encoded, &target_flags);
+        if (rc != 0) {
+            fd_unpin(ep_encoded);
+            return rc;
+        }
+        uint32_t events = 0;
+        uint64_t data = 0;
+        if (a2 != 2) { /* not DEL: event required */
+            uint8_t ev[12];
+            if (copy_from_user(ev, a4, sizeof(ev)) != 0) {
+                fd_unpin(target_encoded);
+                fd_unpin(ep_encoded);
+                return -L_EFAULT;
+            }
+            memcpy(&events, ev, 4);
+            memcpy(&data, ev + 4, 8);
+        }
+        int64_t src = ipc_epoll_ctl(t, ep_encoded, (int)(int32_t)a2,
+                                    (int)a3, target_encoded,
+                                    events, data);
+        fd_unpin(target_encoded);
+        fd_unpin(ep_encoded);
+        return src;
+    }
+    case 232:   /* epoll_wait */
+    case 281: { /* epoll_pwait */
+        if ((int64_t)a3 <= 0 || a3 > 128)
+            return -L_EINVAL;
+        int ep_encoded, ep_flags;
+        int rc = linux_pin_fd(t, a1, &ep_encoded, &ep_flags);
+        if (rc != 0)
+            return rc;
+        if (!user_range_writable(a2, a3 * 12)) {
+            fd_unpin(ep_encoded);
+            return -L_EFAULT;
+        }
+        uint64_t old_mask = t->blocked_signals;
+        if (num == 281 && a5) {
+            if (a6 != 8) {
+                fd_unpin(ep_encoded);
+                return -L_EINVAL;
+            }
+            uint64_t mask;
+            if (copy_from_user(&mask, a5, 8) != 0) {
+                fd_unpin(ep_encoded);
+                return -L_EFAULT;
+            }
+            t->blocked_signals = mask;
+        }
+        uint8_t out[128 * 12];
+        int64_t src = ipc_epoll_wait(t, ep_encoded, out, (int)a3,
+                                     (int64_t)(int32_t)a4);
+        if (num == 281 && a5)
+            t->blocked_signals = old_mask;
+        fd_unpin(ep_encoded);
+        if (src > 0 && copy_to_user(a2, out, (uint64_t)src * 12) != 0)
+            return -L_EFAULT;
+        return src;
+    }
+    case 441: { /* epoll_pwait2 */
+        if ((int64_t)a3 <= 0 || a3 > 128)
+            return -L_EINVAL;
+        int64_t timeout_ms = -1;
+        if (a4) {
+            uint64_t ts[2];
+            if (copy_from_user(ts, a4, 16) != 0)
+                return -L_EFAULT;
+            if ((int64_t)ts[0] < 0 || ts[1] >= 1000000000ULL)
+                return -L_EINVAL;
+            timeout_ms = ts[0] > 1000000
+                             ? 1000000000LL
+                             : (int64_t)(ts[0] * 1000 +
+                                         ts[1] / 1000000ULL);
+        }
+        int ep_encoded, ep_flags;
+        int rc = linux_pin_fd(t, a1, &ep_encoded, &ep_flags);
+        if (rc != 0)
+            return rc;
+        if (!user_range_writable(a2, a3 * 12)) {
+            fd_unpin(ep_encoded);
+            return -L_EFAULT;
+        }
+        uint64_t old_mask = t->blocked_signals;
+        if (a5) {
+            if (a6 != 8) {
+                fd_unpin(ep_encoded);
+                return -L_EINVAL;
+            }
+            uint64_t mask;
+            if (copy_from_user(&mask, a5, 8) != 0) {
+                fd_unpin(ep_encoded);
+                return -L_EFAULT;
+            }
+            t->blocked_signals = mask;
+        }
+        uint8_t out[128 * 12];
+        int64_t src = ipc_epoll_wait(t, ep_encoded, out, (int)a3,
+                                     timeout_ms);
+        if (a5)
+            t->blocked_signals = old_mask;
+        fd_unpin(ep_encoded);
+        if (src > 0 && copy_to_user(a2, out, (uint64_t)src * 12) != 0)
+            return -L_EFAULT;
+        return src;
+    }
     default: {
         /* ENOSYS discovery log (M13): which numbers real libc
          * code probes for, rate-limited so a probing loop

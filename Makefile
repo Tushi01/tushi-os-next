@@ -29,7 +29,7 @@ KERN_CFLAGS := -target x86_64-unknown-elf -ffreestanding -fno-builtin -fno-stack
                $(WARN) $(KERN_INC) -O2
 
 KERN_SRCS := kernel/main.c kernel/log.c kernel/sched.c \
-             kernel/process.c kernel/syscall.c kernel/compat.c kernel/display.c kernel/m3_test.c \
+             kernel/process.c kernel/syscall.c kernel/compat.c kernel/ipc_sock.c kernel/display.c kernel/m3_test.c \
              kernel/m4_test.c kernel/m5_test.c kernel/m6_test.c \
              kernel/m9_test.c kernel/net.c kernel/acpi.c kernel/sha256.c \
              kernel/smp.c kernel/hwinfo.c \
@@ -327,7 +327,7 @@ MUSL_SRC  := tests/compat/linux/musl
 MUSL_CFLAGS := -O2 -Wall -Wextra -Werror
 MUSL_STATIC := musl-hello musl-fileio musl-stress \
     musl-time-signal musl-proc musl-pthread musl-syscall \
-    musl-review
+    musl-review musl-epoll musl-unix musl-inet
 MUSL_DYN := musl-dyn-hello musl-dyn-lib musl-dlopen musl-dyn-tls \
     musl-static-pie musl-dyn-loadmin
 MUSL_BADINTERP := musl-badinterp-foreign musl-badinterp-malformed \
@@ -365,6 +365,9 @@ $(eval $(call MUSL_STATIC_RULE,musl-proc,musl_proc))
 $(eval $(call MUSL_STATIC_RULE,musl-pthread,musl_pthread))
 $(eval $(call MUSL_STATIC_RULE,musl-syscall,musl_syscall))
 $(eval $(call MUSL_STATIC_RULE,musl-review,musl_review))
+$(eval $(call MUSL_STATIC_RULE,musl-epoll,musl_epoll))
+$(eval $(call MUSL_STATIC_RULE,musl-unix,musl_unix))
+$(eval $(call MUSL_STATIC_RULE,musl-inet,musl_inet))
 
 $(BUILD)/compat/libmusltest.so: $(MUSL_SRC)/libmusltest.c \
     $(MUSL_TOOLCHAIN_DEPS) | musl-toolchain-check $(BUILD)
@@ -656,6 +659,9 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(BUILD)/compat/musl-pthread:/bin/musl-pthread \
     $(BUILD)/compat/musl-syscall:/bin/musl-syscall \
     $(BUILD)/compat/musl-review:/bin/musl-review \
+    $(BUILD)/compat/musl-epoll:/bin/musl-epoll \
+    $(BUILD)/compat/musl-unix:/bin/musl-unix \
+    $(BUILD)/compat/musl-inet:/bin/musl-inet \
     $(BUILD)/compat/musl-dyn-loadmin:/bin/musl-dyn-loadmin \
     $(BUILD)/compat/interp-loadmin.so.1:/lib/interp-loadmin.so.1 \
     $(BUILD)/compat/musl-dyn-hello:/bin/musl-dyn-hello \

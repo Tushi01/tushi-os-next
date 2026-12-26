@@ -126,7 +126,14 @@ monotonic a tick 10 ms, fd max 32 per processo, path max 127
 char, stack main 32 KiB fisso, MAP_FIXED solo in arena mmap e
 finestra brk (dichiarato), hint mmap ignorato, mmap file =
 copia privata (niente write-back), niente /proc /dev, symlink/
-hardlink EPERM, socket Linux ENOSYS.
+hardlink EPERM. IPC/socket (track D): epoll/eventfd/timerfd/
+signalfd/select/pselect veri; AF_UNIX stream+dgram con path VFS
+(file regolare, permessi modo) e abstract; AF_INET TCP/UDP
+loopback locale completo, UDP esterno via stack M9
+(request/response), TCP esterno EHOSTUNREACH e slirp/Internet
+per la socket ABI NOT TESTED; pool 32 oggetti, dgram <=1024 B,
+ring stream 4 KiB, epoll 32 entry/maxevents 128, niente
+SCM_RIGHTS, epoll annidato EINVAL.
 
 ## Audit glibc (solo requisiti, nessuna claim)
 

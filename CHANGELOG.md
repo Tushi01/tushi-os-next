@@ -1,5 +1,18 @@
 # Changelog — Tushi OS NEXT
 
+## Track D IPC/epoll/socket (base M13, 2026-12-25)
+- epoll (ET/ONESHOT/MOD/DEL, pwait/pwait2), eventfd, timerfd
+  (mono/realtime/boottime, ABSTIME, intervallo), signalfd,
+  select/pselect6 veri; poll/ppoll verificati su tutti i tipi.
+- AF_UNIX stream+dgram: bind su path VFS (file 0777&~umask,
+  permessi connect, unlink+rebind) e abstract, socketpair.
+- AF_INET TCP/UDP loopback locale completo (bind/connect/
+  listen/accept/send/recv/sendto/recvfrom/sendmsg/recvmsg/
+  opzioni/shutdown, nonblocking EAGAIN); UDP esterno via stack
+  M9, TCP esterno EHOSTUNREACH dichiarato, slirp NOT TESTED.
+- App musl nominate musl-epoll/unix/inet (exit 48/49/50) in
+  self-test M6. Limiti dichiarati in LINUX_SYSCALL_STATUS.md.
+
 ## M13 Linux Runtime musl (2026-12-25)
 - musl reale: 7 app statiche nominate (exit 31-37: hello,
   fileio, stress, time-signal, proc/posix_spawn, pthread,

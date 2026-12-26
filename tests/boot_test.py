@@ -956,6 +956,7 @@ def main():
               "MUSL-FILEIO-OK", "MUSL-STRESS-OK",
               "MUSL-TIME-SIGNAL-OK", "MUSL-PROC-OK",
               "MUSL-PTHREAD-OK", "MUSL-SYSCALL-OK",
+              "MUSL-EPOLL-OK", "MUSL-UNIX-OK", "MUSL-INET-OK",
               "COMPAT-MUSL-STATIC-OK"])
           and "MUSL-FAIL" not in serial,
           serial.strip()[-300:])

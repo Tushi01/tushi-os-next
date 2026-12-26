@@ -11,6 +11,7 @@
 #include "pit.h"
 #include "idt.h" /* irq_eoi_tick */
 #include "vfs.h"
+#include "ipc_sock.h"
 #include "tushi/syscall.h"
 
 /* ---------------- pipes ---------------- */
@@ -26,6 +27,7 @@ typedef struct {
     uint32_t len;  /* bytes buffered */
     int readers;
     int writers;
+    uint32_t data_gen;
 } pipe_t;
 static pipe_t g_pipes[PIPE_MAX];
 
@@ -228,6 +230,7 @@ static int64_t pipe_write(task_t *t, int fd_flags, pipe_t *p,
         for (uint64_t i = 0; i < chunk; i++)
             p->buf[(tail + i) % PIPE_CAP] = buf[i];
         p->len += (uint32_t)chunk;
+        p->data_gen++;
         if (fl & (1ULL << 9))
             hal_sti();
         done += chunk;
@@ -308,6 +311,8 @@ int fd_pin(task_t *t, int fd, int *flags_out)
         vfs_fd_ref(v); /* fd_mutex -> g_fs_mutex (declared) */
     else if (FD_IS_PIPE(v))
         pipe_ref(v);
+    else if (FD_IS_IPC(v))
+        ipc_ref(v);
     fd_unlock(t);
     return v;
 }
@@ -318,10 +323,36 @@ static void fd_unref_value(int v)
         vfs_fd_unref(v);
     else if (FD_IS_PIPE(v))
         pipe_unref(v);
+    else if (FD_IS_IPC(v))
+        ipc_unref(v);
     /* console: nothing to release */
 }
 
 void fd_unpin(int encoded) { fd_unref_value(encoded); }
+
+/* ipc_sock returns Linux errno; the fd layer speaks TUSHI_E*.
+ * Socket-specific errnos with no native twin collapse to EIO /
+ * EPIPE here; the socket syscalls call ipc_sock directly and
+ * keep the exact Linux value. */
+static int64_t ipc_to_tushi(int64_t rc)
+{
+    if (rc >= 0)
+        return rc;
+    switch (-rc) {
+    case 4: return -TUSHI_EINTR;
+    case 9: return -TUSHI_EBADF;
+    case 11: return -TUSHI_EAGAIN;
+    case 12: return -TUSHI_ENOMEM;
+    case 13: return -TUSHI_EACCES;
+    case 14: return -TUSHI_EFAULT;
+    case 22: return -TUSHI_EINVAL;
+    case 24: return -TUSHI_EMFILE;
+    case 32: return -TUSHI_EPIPE;
+    case 104: return -TUSHI_EPIPE; /* ECONNRESET on read/write */
+    case 107: return -TUSHI_EPIPE; /* ENOTCONN */
+    default: return -TUSHI_EIO;
+    }
+}
 
 int64_t fd_read(task_t *t, int fd, uint64_t user_buf, uint64_t len)
 {
@@ -348,6 +379,8 @@ int64_t fd_read(task_t *t, int fd, uint64_t user_buf, uint64_t len)
             rc = pp ? pipe_read(t, flags, pp, user_buf, len)
                     : -TUSHI_EBADF;
         }
+    } else if (FD_IS_IPC(v)) {
+        rc = ipc_to_tushi(ipc_read(t, v, flags, user_buf, len));
     } else {
         rc = vfs_read_idx(v, user_buf, len);
     }
@@ -377,6 +410,8 @@ int64_t fd_write(task_t *t, int fd, uint64_t user_buf, uint64_t len)
             rc = pp ? pipe_write(t, flags, pp, user_buf, len)
                     : -TUSHI_EBADF;
         }
+    } else if (FD_IS_IPC(v)) {
+        rc = ipc_to_tushi(ipc_write(t, v, flags, user_buf, len));
     } else {
         rc = vfs_write_idx(v, user_buf, len);
     }
@@ -467,6 +502,8 @@ int64_t fd_dup(task_t *t, int oldfd, int newfd, int min_fd,
             vfs_fd_ref(v);
         else if (FD_IS_PIPE(v))
             pipe_ref(v);
+        else if (FD_IS_IPC(v))
+            ipc_ref(v);
         if (t->fds[newfd] != FD_CLOSED)
             fd_close_locked(t, newfd);
         t->fds[newfd] = v;
@@ -492,6 +529,8 @@ void fd_table_copy(task_t *dst, task_t *src)
             vfs_fd_ref(v);
         else if (FD_IS_PIPE(v))
             pipe_ref(v);
+        else if (FD_IS_IPC(v))
+            ipc_ref(v);
     }
     fd_unlock(src);
 }
@@ -530,6 +569,8 @@ int fd_poll(task_t *t, int fd, int events)
             else if (pp->len < PIPE_CAP)
                 r = POLLOUT_;
         }
+    } else if (FD_IS_IPC(v)) {
+        r = ipc_poll(t, v, events);
     } else {
         int info = vfs_fd_info_idx(v);
         if (info < 0)
@@ -546,6 +587,22 @@ int fd_poll(task_t *t, int fd, int events)
     return r;
 }
 
+uint32_t fd_data_gen(task_t *t, int fd)
+{
+    int v = fd_pin(t, fd, NULL);
+    if (v == FD_CLOSED)
+        return 0;
+    uint32_t gen = 0;
+    if (FD_IS_PIPE(v)) {
+        pipe_t *pp = pipe_of(v);
+        gen = pp ? pp->data_gen : 0;
+    } else if (FD_IS_IPC(v)) {
+        gen = ipc_data_gen(v);
+    }
+    fd_unpin(v);
+    return gen;
+}
+
 int64_t fd_readable(task_t *t, int fd)
 {
     int v = fd_pin(t, fd, NULL);
@@ -557,6 +614,8 @@ int64_t fd_readable(task_t *t, int fd)
         r = pp ? pp->len : -1;
     } else if (FD_IS_CONSOLE(v) && v == FD_CONSOLE_BASE) {
         r = serial_rx_available() ? 1 : 0;
+    } else if (FD_IS_IPC(v)) {
+        r = ipc_readable(t, v);
     }
     fd_unpin(v);
     return r;
