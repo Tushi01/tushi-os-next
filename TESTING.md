@@ -33,7 +33,7 @@ un test non eseguito si dichiara NOT TESTED.
    `-smp 4` SMP-OK cpus=4 (contatori/IPI/job), fallback `\NOAPIC`
    PIC+PIT, GOP 1024x768 e 1920x1080 via `\video.cfg`
    (screendump dimensioni+pixel, click dock scalato).
-   Baseline M13: **BOOT-TESTS PASS=162 FAIL=0 SKIP=0**
+   Baseline M13: **BOOT-TESTS PASS=164 FAIL=0 SKIP=0**
    (M12 159 + 3 check musl static/dynamic/interp-negativi;
    app linux-posix/linux-dynamic/linux-m12/win-posix e musl
    nominate in self-test M6 con exit code assertiti e leak
