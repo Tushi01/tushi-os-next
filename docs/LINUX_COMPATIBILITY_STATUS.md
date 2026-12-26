@@ -1,7 +1,9 @@
 # Linux compatibility status
 
-M14 Userspace su branch `feat/swarm-m14-userspace`
-(2026-12-25), da M13 `fee81f5` (host 969, boot 162).
+Stato sincronizzato audit swarm2 G (2026-12-26), integrato
+su main `1354619` (M16 processi): tabella M13-M20 in
+DEVELOPMENT_STATUS.md.
+Baseline: host 1033 PASS (17 suite), boot 171/0/0.
 Dettaglio syscall:
 `docs/LINUX_SYSCALL_STATUS.md`. Runtime: `docs/LINUX_RUNTIME.md`.
 App nominate: `docs/LINUX_APPLICATION_MATRIX.md`.
@@ -14,7 +16,8 @@ memfd_create + MAP_SHARED su memfd (shm nativo), SCM_RIGHTS di un
 memfd tradotto in shm id; ancillary generico resta EINVAL
 dichiarato. Dettaglio e prove: `docs/WAYLAND.md`. Baseline
 integrata su main (M14+track C glibc): host 1026 PASS
-(17 suite, 996+30), boot 170/0/0 (168+2). `/run`+`/run/user` sono nello skeleton
+all'integrazione, 1033 dopo audit G; boot 170/0/0, poi
+171/0/0 con M16 processi (musl-jobctl) su main. `/run`+`/run/user` sono nello skeleton
 FHS M14 (mkimage/installer/seed kernel, 0755 root); il kernel
 crea solo `/run/user/1000` (0700 uid desktop, logind-style).
 
@@ -70,8 +73,9 @@ crea solo `/run/user/1000` (0700 uid desktop, logind-style).
   contatore esatto 20000 e join clear_tid.
 - **Memoria**: madvise DONTNEED reale su arena anonima, mremap
   shrink/grow MAYMOVE con copia, munmap parziale provato con
-  SIGSEGV sul buco. MAP_SHARED/MAP_FIXED restano ENOSYS
-  dichiarati (niente tracking condiviso onesto ancora).
+  SIGSEGV sul buco. (A chiusura M12 MAP_SHARED era ENOSYS;
+  poi MAP_FIXED in M13, MAP_SHARED su memfd in M20 e su
+  file regolare vero + shm POSIX in M16 processi.)
 
 ## Fatto in M13 (provato da app musl nominate in boot test)
 
@@ -97,7 +101,8 @@ crea solo `/run/user/1000` (0700 uid desktop, logind-style).
 - Toolchain musl-tools in CI e locale; nessun blob musl nel
   repo (copia da toolchain a build time con prerequisiti
   anti-stale + `make musl-verify`, MIT completa in
-  THIRD-PARTY.md e in release). Baseline host 969, boot 162.
+  THIRD-PARTY.md e in release). Baseline a chiusura M13:
+host 969, boot 162 (storico; corrente 1033/171).
 - **BusyBox 1.37.0 reale** (tarball ufficiale pinnato
   SHA-256, GPL-2.0 in THIRD-PARTY.md, statico musl 247600 B,
   ash + applet, 26 nomi `--list`): dispatch argv[0] e script
@@ -111,7 +116,8 @@ crea solo `/run/user/1000` (0700 uid desktop, logind-style).
   boot 164, host 979): baseline boot 165 con il check
   BusyBox; integrazione M14 successiva: host 996, boot 166;
   integrazione track C glibc: boot 168; integrazione
-  Wayland finale: host 1026, boot 170 (gate CI `>=170`).
+  Wayland finale: host 1026, boot 170; M16 processi main:
+  boot 171; audit G integrato: host 1033, boot 171.
 
 ## Fatto in track D IPC/epoll/socket (base M13 `fee81f5`)
 
@@ -202,9 +208,9 @@ crea solo `/run/user/1000` (0700 uid desktop, logind-style).
   vero (walk PTE), copy_file_range vero (offset NULL/espliciti,
   overlap EINVAL overflow-free, >1 GiB EFBIG, cap 1 MiB/call).
 - Baseline integrata glibc: host 996, boot 168/0/0 (166+2 check
-  glibc); con l'integrazione Wayland successiva: host 1026
-  (996+30), boot 170/0/0 (168+2), 17 suite host, gate CI
-  `>=170`; CI ubuntu-24.04 installa esplicitamente
+  glibc); Wayland: host 1026, boot 170/0/0; M16 processi:
+  boot 171/0/0; audit swarm2 G integrato: host 1033,
+  boot 171/0/0, 17 suite host; CI ubuntu-24.04 installa esplicitamente
   libc6/sed/grep/libpcre2-8-0/libacl1/libselinux1 in tutti i
   job che buildano l'immagine.
 

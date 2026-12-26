@@ -1,8 +1,7 @@
 # Linux syscall status (x86-64)
 
-Audit M12 su main M11 `1479350`, aggiornato a chiusura M13 +
-track D IPC/socket + M14 userspace (base M13 `fee81f5`) +
-SWARM track C glibc (2026-12-25): app di prova `linux-m12` (exit 13),
+Audit M12 su main M11 `1479350`, aggiornato M13-M20 +
+audit swarm2 G integrato su main M16 processi (2026-12-26, host 1033/boot 171): app di prova `linux-m12` (exit 13),
 `musl-userspace` (exit 46, FHS/dev/proc/symlink) +
 `linux-posix`/`linux-hello`/`linux-dynamic` + app musl nominate
 (statiche exit 31-37, dinamiche 41-45, vedi
@@ -52,12 +51,12 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 | 39 | getpid | IMPLEMENTATA+TESTATA | =tgid |  | linux-posix |
 | 23 | select | IMPLEMENTATA+TESTATA | fd_set 128B, nfds<=1024, bit>=32/chiusi EBADF, timeout timeval | EBADF EINVAL EFAULT EINTR | musl-epoll |
 | 41 | socket | IMPLEMENTATA+TESTATA | AF_UNIX/AF_INET, STREAM/DGRAM, NONBLOCK/CLOEXEC in type, proto 0/TCP/UDP | EAFNOSUPPORT EPROTOTYPE EPROTONOSUPPORT EMFILE | musl-unix/musl-inet/linux-posix |
-| 42 | connect | IMPLEMENTATA+TESTATA | unix path/abstract (incl. `/run/user/1000/wayland-0`: listener kernel-owned del bridge Wayland, bind/listen/accept generici IPC), inet loopback; TCP esterno EHOSTUNREACH dichiarato (stack M9 senza sessione persistente), UDP esterno peer registrato | ENOENT ECONNREFUSED EACCES EPROTOTYPE EISCONN EHOSTUNREACH | musl-unix/musl-inet |
+| 42 | connect | IMPLEMENTATA+TESTATA | unix path/abstract (symlink seguiti, identity inode+generation del file socket + write perm verificati: file sostituito = ECONNREFUSED, audit G; incl. `/run/user/1000/wayland-0` listener kernel-owned bridge Wayland), inet loopback; TCP esterno EHOSTUNREACH dichiarato (stack M9 senza sessione persistente), UDP esterno peer registrato | ENOENT ECONNREFUSED EACCES EPROTOTYPE EISCONN EHOSTUNREACH | musl-unix/musl-inet |
 | 43/288 | accept/accept4 | IMPLEMENTATA+TESTATA | NONBLOCK/CLOEXEC (accept4), addr peer, EAGAIN nonblock | EINVAL EAGAIN EINTR EMFILE | musl-unix/musl-inet |
-| 44/45 | sendto/recvfrom | IMPLEMENTATA+TESTATA | stream+dgram, MSG_DONTWAIT/PEEK/WAITALL/NOSIGNAL/TRUNC; altri MSG EINVAL; dgram max 1024B EMSGSIZE dichiarato | EPIPE EMSGSIZE EAGAIN ECONNREFUSED EDESTADDRREQ | musl-unix/musl-inet |
+| 44/45 | sendto/recvfrom | IMPLEMENTATA+TESTATA | stream+dgram (sendto unix con addr esplicito: stessa identity+write-perm di connect, audit G), MSG_DONTWAIT/PEEK/WAITALL/NOSIGNAL/TRUNC; altri MSG EINVAL; dgram max 1024B EMSGSIZE dichiarato | EPIPE EMSGSIZE EAGAIN ECONNREFUSED EDESTADDRREQ | musl-unix/musl-inet |
 | 46/47 | sendmsg/recvmsg | IMPLEMENTATA+TESTATA | iov<=64; ancillary generico EINVAL dichiarato (controllen azzerato in recv), eccetto SCM_RIGHTS di un memfd su connessione Wayland -> shm id nativo al desktop (dichiarato, docs/WAYLAND.md) | EINVAL EFAULT | musl-inet/musl-wayland |
 | 48 | shutdown | IMPLEMENTATA+TESTATA | RD scarta rx/EOF, WR EOF al peer + EPIPE in send | ENOTCONN EINVAL | musl-unix/musl-inet |
-| 49 | bind | IMPLEMENTATA+TESTATA | unix: file VFS creato 0777&~umask (stat regolare, niente inode socket in TushiFS dichiarato), abstract senza file; inet loopback/0.0.0.0/IP proprio, porta effimera, <1024 EACCES non-root | EADDRINUSE EADDRNOTAVAIL EACCES | musl-unix/musl-inet |
+| 49 | bind | IMPLEMENTATA+TESTATA | unix: path canonicalizzato (parent symlink), lstat: esistente o symlink dangling = EADDRINUSE (target mai creato, audit G), file VFS creato 0777&~umask con identity inode+generation registrata (stat regolare, niente inode socket in TushiFS dichiarato), abstract senza file; inet loopback/0.0.0.0/IP proprio, porta effimera, <1024 EACCES non-root | EADDRINUSE EADDRNOTAVAIL EACCES | musl-unix/musl-inet |
 | 50 | listen | IMPLEMENTATA+TESTATA | backlog 1..16, connect oltre backlog blocca/EAGAIN nonblock | EINVAL EOPNOTSUPP | musl-unix/musl-inet |
 | 51/52 | getsockname/getpeername | IMPLEMENTATA+TESTATA | unix path/abstract, inet ip:porta; truncamento con len vera | ENOTCONN EFAULT | musl-unix/musl-inet |
 | 53 | socketpair | IMPLEMENTATA+TESTATA | AF_UNIX stream/dgram | EAFNOSUPPORT EPROTOTYPE | musl-epoll |
@@ -69,7 +68,7 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 | 282/289 | signalfd/signalfd4 | IMPLEMENTATA+TESTATA | mask sostituibile su fd esistente, siginfo 128B (ssi_pid/uid=0 dichiarato: pending senza sender), consuma pending del thread-group proprietario | EINVAL EAGAIN EINTR | musl-epoll |
 | 283/286/287 | timerfd_create/settime/gettime | IMPLEMENTATA+TESTATA | MONOTONIC/REALTIME/BOOTTIME, ABSTIME, intervallo, expirations u64, grana 10ms PIT dichiarata | EINVAL EAGAIN EINTR | musl-epoll |
 | 284/290 | eventfd/eventfd2 | IMPLEMENTATA+TESTATA | contatore u64, SEMAPHORE, NONBLOCK/CLOEXEC, overflow EAGAIN/blocco, len<8 EINVAL | EINVAL EAGAIN EINTR | musl-epoll |
-| 319 | memfd_create | IMPLEMENTATA+TESTATA | ftruncate alloca shm nativo (max 8MiB, no resize EINVAL), mmap MAP_SHARED stessa memoria del desktop; sealing ENOSYS; fork con memfd aperto ENOSYS dichiarato | EINVAL ENOMEM | musl-wayland |
+| 319 | memfd_create | IMPLEMENTATA+TESTATA | nome validato (EFAULT/EINVAL audit G), ftruncate alloca shm nativo (max 8MiB, no resize EINVAL), mmap MAP_SHARED stessa memoria del desktop (prot non enforced RW+NX, offset 0 dichiarato); sealing ENOSYS; fork con memfd aperto ENOSYS dichiarato | EINVAL ENOMEM EFAULT | musl-wayland |
 | 56 | clone | IMPLEMENTATA+TESTATA | thread VM|FS|FILES(condivisa M13)|SIGHAND|THREAD|SYSVSEM|SETTLS|*SETTID|CLEARTID|DETACHED; fork con stack e shape posix_spawn VM|VFORK=fork eager dichiarato; VM senza VFORK/THREAD ENOSYS; durante exec EAGAIN (gate) | EINVAL ENOSYS ENOMEM EAGAIN | musl-pthread/musl-proc/linux-m12 |
 | 57 | fork | IMPLEMENTATA+TESTATA | eager copy, fd offset condiviso, pending non ereditati, pgid/sid ereditati, MAP_SHARED file ereditato stessi frame/VA (M16); fb/shm nativo ENOSYS; durante exec EAGAIN (gate) | ENOMEM ENOSYS EAGAIN | linux-posix/musl-jobctl |
 | 58 | vfork | IMPLEMENTATA+TESTATA | =fork, padre non sospeso (dichiarato) | ENOMEM EAGAIN | linux-m12 |
@@ -132,7 +131,7 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 | 302 | prlimit64 | IMPLEMENTATA+TESTATA | get+set veri (M13): NOFILE enforcement EMFILE, AS per-mmap, STACK memorizzato (stack main fisso dichiarato); soft>hard EINVAL, raise hard non-root EPERM, NOFILE hard>32 EINVAL; altri pid ESRCH | ESRCH EINVAL EPERM EFAULT | musl-syscall/linux-m12 |
 | 316 | renameat2 | IMPLEMENTATA+TESTATA | flags 0 (flags != 0 EINVAL dichiarato); rename sul link, replace symlink, sticky EPERM src/dst | ENOENT EISDIR ENOTDIR ENOTEMPTY EINVAL EPERM | musl-userspace/linux-m12 |
 | 318 | getrandom | IMPLEMENTATA+TESTATA | NON crittografico dichiarato | EINVAL EFAULT | linux-hello |
-| 326 | copy_file_range | IMPLEMENTATA+TESTATA | copia vera file regolari pread/pwrite su fd pinnati; offset NULL usa/avanza, espliciti aggiornati in place; flags!=0 EINVAL; overlap stesso inode EINVAL; append+offset esplicito EBADF; cap 1 MiB/chiamata dichiarato (short count); offset >1 GiB EFBIG, overlap overflow-free | EINVAL EBADF EISDIR EFAULT EFBIG | glibc-fileio |
+| 326 | copy_file_range | IMPLEMENTATA+TESTATA | copia vera solo file regolari TushiFS (/dev//proc EINVAL, audit G) pread/pwrite su fd pinnati; offset NULL usa/avanza, espliciti aggiornati in place; flags!=0 EINVAL; overlap stesso inode EINVAL; append+offset esplicito EBADF; cap 1 MiB/chiamata dichiarato (short count); offset >1 GiB EFBIG, overlap overflow-free | EINVAL EBADF EISDIR EFAULT EFBIG | glibc-fileio |
 | 332 | statx | IMPLEMENTATA+TESTATA | mask basic senza timestamp, AT_EMPTY_PATH, NOFOLLOW vero, stx_rdev per char dev | ENOENT EINVAL | musl-userspace/linux-m12 |
 | 81 | fchdir | IMPLEMENTATA+TESTATA | da fd directory | EBADF ENOTDIR EACCES | linux-m12 |
 | 82 | rename | IMPLEMENTATA+TESTATA | come renameat; fd aperto sulla destinazione sostituita: EBADF (identity), fd sorgente segue il nuovo nome | ENOENT EISDIR ENOTDIR | linux-m12 |

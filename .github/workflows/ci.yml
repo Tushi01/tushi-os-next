@@ -7,10 +7,12 @@ name: CI
 # asseriti negli step (FAIL=0, SKIP=0, PASS >= baseline dichiarata);
 # se QEMU/OVMF mancano il boot test esce 1 da solo e lo step di
 # verifica dipendenze fallisce prima ancora.
-# Baseline conteggi (integrazione finale Wayland su main con
-# track C glibc, TESTING.md): host 1026 PASS totali nelle 17
-# suite (996 main+glibc + 30 Wayland), boot
-# BOOT-TESTS PASS=171 FAIL=0 SKIP=0 (170 + 1 M16 processi).
+# Baseline conteggi (audit swarm2 G integrato su main con
+# M16 processi, TESTING.md): host 1033 PASS totali nelle 17
+# suite (1026 union M14+glibc+Wayland + 1 wayland title +
+# 6 fuzz audit G), boot
+# BOOT-TESTS PASS=171 FAIL=0 SKIP=0 (170 + 1 M16 processi
+# musl-jobctl).
 # Track C copia a build time ld-linux/libc.so.6/libpcre2/
 # libacl/libselinux + sed/grep NON modificati dall'host
 # ubuntu-24.04 (glibc 2.39): i pacchetti sono installati
@@ -48,7 +50,7 @@ jobs:
           mkdir -p ci-logs
           set -o pipefail
           make 2>&1 | tee ci-logs/build.log
-      - name: Host unit tests (ASan/UBSan, baseline 1026 PASS, 0 FAIL)
+      - name: Host unit tests (ASan/UBSan, baseline 1033 PASS, 0 FAIL)
         run: |
           set -o pipefail
           make test-host 2>&1 | tee ci-logs/test-host.log
@@ -72,8 +74,8 @@ jobs:
                 f"FAIL total={sum(fails)}")
           if sum(fails) != 0:
               sys.exit("host test FAIL > 0")
-          if sum(passes) < 1026:
-              sys.exit(f"host PASS {sum(passes)} < baseline 1026: "
+          if sum(passes) < 1033:
+              sys.exit(f"host PASS {sum(passes)} < baseline 1033: "
                        "copertura persa o suite non eseguita")
           EOF
       - name: Upload logs

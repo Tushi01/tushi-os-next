@@ -1,6 +1,6 @@
 # Linux runtime
 
-Come un binario Linux gira su Tushi OS NEXT (M13: musl vera).
+Come un binario Linux gira su Tushi OS NEXT (musl M13, glibc M19, audit G 2026-12-26).
 
 ## Riconoscimento e caricamento
 
@@ -118,10 +118,12 @@ suo SA_RESTORER.
 ## Limiti runtime dichiarati
 
 glibc provata solo per le app nominate sotto (track C);
-MAP_SHARED file vero M16 (page cache, writeback
+MAP_SHARED vero su file regolare M16 (page cache, writeback
 msync/munmap/exec/exit; anon/FIXED ENOSYS, oltre EOF zeri
 non SIGBUS, read/write incoerenti fino a writeback, shm
-POSIX su file /tmp/.shm-* persistente); futex privati e
+POSIX su file /tmp/.shm-* persistente) e su memfd (shm
+nativo vero, M20; prot non enforced: mapping sempre RW+NX,
+offset deve essere 0, dichiarato); futex privati e
 process-shared (frame fisico, mutex pshared provato),
 robust list
 memorizzata mai percorsa (owner-death non recuperata); niente
@@ -139,8 +141,12 @@ signalfd/select/pselect veri; AF_UNIX stream+dgram con path VFS
 loopback locale completo, UDP esterno via stack M9
 (request/response), TCP esterno EHOSTUNREACH e slirp/Internet
 per la socket ABI NOT TESTED; pool 32 oggetti, dgram <=1024 B,
-ring stream 4 KiB, epoll 32 entry/maxevents 128, niente
-SCM_RIGHTS, epoll annidato EINVAL.
+ring stream 4 KiB, epoll 32 entry/maxevents 128,
+SCM_RIGHTS solo di un memfd verso il bridge Wayland
+(generico EINVAL), epoll annidato EINVAL. Pathname AF_UNIX:
+connect/sendto verificano identity inode+generation del
+file socket e write permission (audit G); bind su symlink
+dangling EADDRINUSE.
 
 ## glibc reale (SWARM track C, 2026-12-25)
 
