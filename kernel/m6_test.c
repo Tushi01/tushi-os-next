@@ -415,6 +415,28 @@ int m6_selftest(int level)
     serial_puts("COMPAT-PYTHON-OK\n");
     task_sleep(2);
 
+    /* SWARM3 track B: real upstream git 2.47.1 + zlib 1.3.1
+     * (static musl, single binary, builtin subcommands only,
+     * NO_CURL/NO_EXPAT/NO_OPENSSL declared): init/config/
+     * add/commit/log/status-clean/diff/branch/checkout/
+     * merge/fsck on a real TushiFS repository, https clone
+     * honestly refused. Script asserts output/exit per step,
+     * exit 55 = all pass. See tests/linux-compat/git/ +
+     * docs/LINUX_APPLICATION_MATRIX.md. */
+    {
+        const char *sh_argv[] = {"busybox", "sh",
+                                 "/etc/git-test.sh"};
+        if (spawn_argv("/bin/busybox", sh_argv, 3, &code) != 0 ||
+            code != 55) {
+            klog(LOG_ERROR, "m6", "git script failed code=%d",
+                 (int64_t)code);
+            serial_puts("M6-SELFTEST-FAIL\n");
+            return level;
+        }
+    }
+    serial_puts("COMPAT-GIT-OK\n");
+    task_sleep(2);
+
     /* SWARM track C: real glibc dynamic apps through the real
      * ld-linux (/lib64/ld-linux-x86-64.so.2 + libc.so.6 from
      * the host, build-time copies), then the unmodified system

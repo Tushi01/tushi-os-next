@@ -698,6 +698,26 @@ python-verify: $(PYTHON_IMAGE_FILES) \
 	$(PYTHON) $(PYTHON_DIR)/verify_python.py \
 	    $(BUILD)/compat/python3 $(BUILD)/compat/python312.zip \
 	    $(PYTHON_DIR)/stdlib-files.txt
+# --- SWARM3 track B: real upstream git (HOTSPOT: Makefile) ---
+# git 2.47.1 + zlib 1.3.1, pinned tarballs fetched +
+# sha256-verified into build/git-cache by
+# tests/linux-compat/git/build-git.sh and built static with
+# musl-gcc (single binary, builtin subcommands only;
+# NO_CURL/NO_EXPAT/NO_OPENSSL/NO_GETTEXT/NO_PERL/NO_PYTHON/
+# NO_TCLTK declared in the script); no third-party
+# source/binary committed (GPL-2.0-only git, zlib licence,
+# docs/THIRD-PARTY.md). GIT_TARBALL_DIR=/path supplies
+# pre-fetched tarballs offline (checksum still pinned).
+# Proof: tests/linux-compat/git/git-test.sh, run by the M6
+# self-test as /bin/busybox sh /etc/git-test.sh (exit 55).
+GIT_DIR := tests/linux-compat/git
+$(BUILD)/compat/git: $(GIT_DIR)/build-git.sh \
+    $(MUSL_TOOLCHAIN_DEPS) | musl-toolchain-check $(BUILD)
+	mkdir -p $(dir $@)
+	MUSL_CC="$(MUSL_CC)" $(GIT_DIR)/build-git.sh \
+	    $@ $(BUILD)/git-cache
+.PHONY: git
+git: $(BUILD)/compat/git
 # --- SWARM track C: real glibc prototype (HOTSPOT: Makefile) ---
 # Apps in tests/linux-compat/glibc/ compiled UNMODIFIED with the
 # host gcc against host glibc (Ubuntu 24.04, glibc 2.39):
@@ -1009,17 +1029,20 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(PYTHON_DIR)/lib-dynload-keep python-verify \
     tests/linux-compat/tools/curl-https-test.sh \
     $(BUILD)/m17-tls/ca.crt \
+    $(BUILD)/compat/git \
+    tests/linux-compat/git/git-test.sh \
     $(GLIBC_IMAGE_FILES) glibc-verify
-	# 32 MiB: union tools track D (~2 MiB) + musl-tls M17
+	# 48 MiB: union tools track D (~2 MiB) + musl-tls M17
 	# filled the 16 MiB default (37 blocks free, M4 FS WRITE /
-	# M5 permtest home-write failed, M6 skipped). glibc2
-	# track E alone: 3490/8126 blocks free (mkimage,
-	# 2026-12-26); CPython binary+zip add ~5.7 MiB more
-	# (python+tools alone: 2694/8126 free). Union verified
-	# 2026-12-26: 2083/8126 blocks free (~8.1 MiB). Headroom
-	# for self-test writes (M4 pattern, tools/busybox/
-	# glibc2/python workdirs).
-	./$(BUILD)/mkimage --size 32M $@ \
+	# M5 permtest home-write failed, M6 skipped). At 32 MiB
+	# the pre-git union had 2083/8126 blocks free (~8.1 MiB);
+	# adding git 2.47.1 (3,956,824 B, SWARM3 track B) +
+	# curl-https test/CA left only 775/8126 free (~3.0 MiB,
+	# mkimage 2026-12-26), too tight for self-test writes
+	# (M4 pattern, tools/busybox/glibc2/python/git workdirs
+	# persist on the same disk). 48 MiB restores >16 MiB
+	# headroom; no test asserts the disk size.
+	./$(BUILD)/mkimage --size 48M $@ \
 	    $(BUILD)/apps/hello:/bin/hello \
 	    $(BUILD)/apps/sh:/bin/sh \
 	    $(BUILD)/apps/permtest:/bin/permtest \
@@ -1092,6 +1115,8 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(PYTHON_DIR)/lib-dynload-keep:/usr/lib/python3.12/lib-dynload/.keep \
     $(PYTHON_DIR)/selftest.py:/usr/share/python/selftest.py \
     tests/linux-compat/tools/curl-https-test.sh:/etc/curl-https-test.sh \
+    $(BUILD)/compat/git:/bin/git \
+    tests/linux-compat/git/git-test.sh:/etc/git-test.sh \
     $(BUILD)/compat/glibc-hello:/bin/glibc-hello \
     $(BUILD)/compat/glibc-fileio:/bin/glibc-fileio \
     $(BUILD)/compat/glibc-pthread:/bin/glibc-pthread \

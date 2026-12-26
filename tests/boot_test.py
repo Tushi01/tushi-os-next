@@ -1210,6 +1210,21 @@ def main():
           and "TOOLS-FAIL" not in serial
           and "M6-SELFTEST-FAIL" not in serial,
           fail_excerpt(serial))
+    # SWARM3 track B: real git 2.47.1 + zlib 1.3.1 static musl
+    # (NO_CURL/NO_EXPAT/NO_OPENSSL); /etc/git-test.sh asserts
+    # init/config/add/commit/log/status/diff/branch/checkout/
+    # merge/fsck on TushiFS + https refused, exit 55 in M6.
+    check("git: real git init/commit/log/branch/merge markers",
+          all(m in serial for m in ["GIT-VERSION-OK",
+              "GIT-INIT-OK", "GIT-CONFIG-OK", "GIT-ADD-OK",
+              "GIT-COMMIT-OK", "GIT-LOG-OK",
+              "GIT-STATUS-CLEAN-OK", "GIT-DIFF-OK",
+              "GIT-BRANCH-OK", "GIT-CHECKOUT-MERGE-OK",
+              "GIT-FSCK-OK", "GIT-NO-HTTPS-OK", "GIT-ALL-OK",
+              "COMPAT-GIT-OK"])
+          and "GIT-FAIL" not in serial
+          and "M6-SELFTEST-FAIL" not in serial,
+          fail_excerpt(serial))
     check("m14 userspace: FHS/dev/proc/symlink/sticky markers",
           all(m in serial for m in ["MUSL-USERSPACE-TTY",
               "MUSL-USERSPACE-CHILD-OK", "MUSL-USERSPACE-OK",

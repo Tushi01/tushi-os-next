@@ -1,5 +1,31 @@
 # Changelog — Tushi OS NEXT
 
+## SWARM3 track B git: integrazione su f905c62 (2026-12-26)
+- Rebase --onto f905c62 (curl-https su 350b7e3 hardening
+  su main 6859b6f = timestamps+3 fix CI PR19/WAYLAND2/
+  CPython/glibc2/tools/M17) da 2c6c3a7, conflitti union:
+  tests/boot_test.py (check git + fail_excerpt nuova base),
+  ci.yml/CHANGELOG/TESTING/DEVELOPMENT_STATUS/
+  LINUX_COMPATIBILITY_STATUS/COMPAT-LINUX/
+  LINUX_SYSCALL_STATUS (baseline e sezioni entrambe
+  preservate); nessuna feature/test/assert perso
+  (+1 check boot, +0 host).
+- disk.img 48 MiB (da integrazione precedente: a 32 MiB
+  con git 3.956.824 B + curl-https restavano 775/8126
+  blocchi liberi ~3,0 MiB, troppo pochi per le scritture
+  self-test; a 48 MiB 4839/12190 liberi). Nessun test
+  asserisce la dimensione.
+- Baseline: host 1103 PASS/0 FAIL 18 suite (track B +0
+  host), boot 195/0/0 (194 base +1 check git).
+- Prove locali integrazione: test-host completo e boot
+  QEMU mirato disco M6 con marker GIT-*/COMPAT-GIT-OK
+  (dettaglio TESTING.md); suite boot completa 195 NOT
+  TESTED in locale, gate CI.
+- Limiti: trasporto git http/https/ssh, clone/fetch/push
+  remoti, template/dashed/hook, pack/gc, worktree/
+  submodule, repo SHA-256 NOT TESTED; Internet reale e
+  hardware reale NOT TESTED.
+
 ## SWARM3 track F curl HTTPS: integrazione su 350b7e3 (2026-12-26)
 - Rebase --onto 350b7e3 (hardening su main 6859b6f =
   timestamps+3 fix CI PR19/WAYLAND2/CPython/glibc2/tools/
@@ -177,6 +203,30 @@
 - Kernel: syscall 40/131/137/138, delivery SA_ONSTACK,
   fd_write_kernel, tushifs_inode_counts. Baseline: host
   1029 (1026+3), boot 172 (170+2 check glibc2).
+## SWARM3 track B: git reale musl (2026-12-26)
+- git 2.47.1 (GPL-2.0-only) + zlib 1.3.1 (licenza zlib) non
+  modificati, statici musl, sorgenti ufficiali pinnate +
+  SHA-256 (`tests/linux-compat/git/`, niente blob nel repo,
+  licenze in docs/THIRD-PARTY.md). Config minima dichiarata:
+  singolo binario builtin-only, NO_CURL/NO_EXPAT/
+  NO_OPENSSL/NO_GETTEXT/NO_ICONV/NO_PERL/NO_PYTHON/
+  NO_TCLTK, NO_REGEX=NeedsStartEnd (regex bundled).
+- Prova M6 `/etc/git-test.sh` exit 55, `COMPAT-GIT-OK`:
+  init/config user/add/commit/log/status pulito/diff/
+  branch/checkout/merge fast-forward/fsck su repository
+  vero TushiFS, clone https rifiutato (NO_CURL).
+- Kernel: nessun fix syscall, zero ENOSYS da git; warmup
+  scratch exec pre-crea entrambi i PT per finestra
+  (EXEC_IMAGE_MAX 4 MiB): git prima main image >2 MiB,
+  il 2o PT allocato alla prima exec sembrava leak 1 frame
+  all'accounting esatto M6.
+- Limiti: trasporto http/https/ssh, clone/fetch/push
+  remoti, template/dashed/hook, pack/gc, worktree/
+  submodule, repo SHA-256 NOT TESTED. Matrice:
+  docs/LINUX_APPLICATION_MATRIX.md.
+- Baseline: integrazione su f905c62 host 1103 PASS,
+  boot 195/0/0 (194+1 check git; su base originaria
+  30692cc era host 1037, boot 183/0/0 = 182+1).
 
 ## SWARM2 track D: tool upstream reali musl (integrato su main M17, 2026-12-26)
 - GNU make 4.4.1 + GNU tar 1.35 + GNU gzip 1.13 + curl 8.11.1
