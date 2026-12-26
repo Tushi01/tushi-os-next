@@ -142,6 +142,8 @@ un test non eseguito si dichiara NOT TESTED.
    TIMESTAMPS-OK, HARDENING-OK, nessun GIT-FAIL/
    M6-SELFTEST-FAIL/PANIC; suite boot completa 195 NOT
    TESTED in locale, gate CI.
+   (Su base originaria 30692cc la suite boot completa
+   locale track C era 183/0/0 rc=0, host 1037/0.)
    Senza QEMU/OVMF la suite esce 1: uno skip non e' un pass.
    Performance compositor misurata in QEMU/TCG (frame full-screen,
    `GFX-OK frame_ticks_x10`, decimi di tick da 10 ms): 1280x800
