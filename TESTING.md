@@ -142,6 +142,23 @@ un test non eseguito si dichiara NOT TESTED.
    TIMESTAMPS-OK, HARDENING-OK, nessun GIT-FAIL/
    M6-SELFTEST-FAIL/PANIC; suite boot completa 195 NOT
    TESTED in locale, gate CI.
+   Prova integrazione cairo su a00a587 in worktree
+   (rebase union da 30692cc via ac333e2): host
+   completa 1103/0
+   18 suite (parser CI), build completa rc=0 (disk.img
+   48 MiB, 4015/12190 blocchi liberi con cairo-test
+   2594744 B + DejaVuSans.ttf; gperf installato in
+   locale, in CI da apt esplicito), boot QEMU mirato
+   disco M6 completo: cairo 1.16.0 pixman 0.42.2
+   fontconfig 21500 freetype 2.13.3, match DejaVu Sans
+   esatto, CAIRO-FONTCONFIG-OK fonts=1,
+   CAIRO-PIXEL-OK dark=516, CAIRO-PNG-OK size=3389
+   pnghash=89077e7b87d226f4, CAIRO-APP-OK,
+   COMPAT-CAIRO-OK, frames 50956 dopo COMPAT-CAIRO-OK, +
+   COMPAT-GIT/PYTHON/TOOLS/BUSYBOX-OK, nessun
+   CAIRO-FAIL/GIT-FAIL/M6-SELFTEST-FAIL/PANIC; suite
+   boot completa 196 NOT TESTED in locale, gate CI.
+   GTK NOT TESTED (solo stack grafico/font).
    (Su base originaria 30692cc la suite boot completa
    locale track C era 183/0/0 rc=0, host 1037/0.)
    Senza QEMU/OVMF la suite esce 1: uno skip non e' un pass.

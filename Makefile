@@ -1066,8 +1066,10 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
 	# curl-https test/CA left only 775/8126 free (~3.0 MiB,
 	# mkimage 2026-12-26), too tight for self-test writes
 	# (M4 pattern, tools/busybox/glibc2/python/git workdirs
-	# persist on the same disk). 48 MiB restores >16 MiB
-	# headroom; no test asserts the disk size.
+	# persist on the same disk). 48 MiB restores headroom;
+	# with cairo-test 2594744 B + DejaVuSans.ttf (SWARM3
+	# track C on a00a587) mkimage leaves 4015/12190 blocks
+	# free (~15.7 MiB); no test asserts the disk size.
 	./$(BUILD)/mkimage --size 48M $@ \
 	    $(BUILD)/apps/hello:/bin/hello \
 	    $(BUILD)/apps/sh:/bin/sh \

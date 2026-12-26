@@ -14,10 +14,10 @@ Baseline: host 1103 PASS (18 suite), boot 195/0/0
 (194 curl-https +1 git COMPAT-GIT-OK, NO_CURL dichiarato;
 Internet reale e trasporto git remoto NOT TESTED).
 Stato SWARM3 track C stack cairo/fontconfig integrato
-(rebase union su `ac333e2` git; GTK-prep, GTK NOT
+(rebase union su `a00a587` git; GTK-prep, GTK NOT
 TESTED): app nominata in LINUX_APPLICATION_MATRIX.md.
-Baseline: host 1100 PASS (18 suite), boot 196/0/0
-(195 ac333e2 +1 check cairo COMPAT-CAIRO-OK).
+Baseline: host 1103 PASS (18 suite), boot 196/0/0
+(195 a00a587 +1 check cairo COMPAT-CAIRO-OK).
 Dettaglio syscall:
 `docs/LINUX_SYSCALL_STATUS.md`. Runtime: `docs/LINUX_RUNTIME.md`.
 App nominate: `docs/LINUX_APPLICATION_MATRIX.md`.
@@ -143,7 +143,9 @@ host 969, boot 162 (storico; corrente 1037/182).
   su main 6859b6f (+3 relatime): host 1103, boot 189;
   SWARM3 track F curl HTTPS integrato su 350b7e3:
   host 1103, boot 194; SWARM3 track B git integrato su
-  f905c62: host 1103, boot 195.
+  f905c62: host 1103, boot 195; SWARM3 track C
+  cairo/fontconfig integrato su a00a587: host 1103,
+  boot 196 (GTK NOT TESTED).
 
 ## Fatto in track D IPC/epoll/socket (base M13 `fee81f5`)
 
@@ -256,12 +258,15 @@ host 969, boot 162 (storico; corrente 1037/182).
   host 1103, boot 189/0/0; SWARM3 track F curl HTTPS
   integrato su 350b7e3: host 1103, boot 194/0/0; SWARM3
   track B git integrato su f905c62: host 1103, boot
-  195/0/0; CI ubuntu-24.04 installa
+  195/0/0; SWARM3 track C cairo/fontconfig integrato
+  su a00a587: host 1103, boot 196/0/0; CI ubuntu-24.04
+  installa
   esplicitamente libc6/sed/grep/libpcre2-8-0/libacl1/
   libselinux1 + curl/openssl/bzip2 (fetch Mbed TLS + CA di
   test M17) + xz-utils/binutils (fetch sorgenti pinnate
-  make/tar/gzip/curl track D) in tutti i job che buildano
-  l'immagine.
+  make/tar/gzip/curl track D) + pkg-config/gperf/unzip
+  (build stack cairo/fontconfig track C) in tutti i job
+  che buildano l'immagine.
 
 ## Fatto in M16 processi (provato da musl-jobctl exit 54)
 
