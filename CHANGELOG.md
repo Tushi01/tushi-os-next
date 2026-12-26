@@ -1,5 +1,27 @@
 # Changelog — Tushi OS NEXT
 
+## SWARM3 track F: curl HTTPS vero (mbedTLS + CA Mozilla, 2026-12-26)
+- curl 8.11.1 statico musl rebuild `--with-mbedtls` contro
+  Mbed TLS 3.6.2 (stesso pin M17, verificato in build-tools.sh:
+  versione diversa = failure), niente zlib/brotli/zstd/psl/
+  idn2/nghttp2, HTTP/1.1. CA bundle Mozilla
+  cacert-2026-12-03.pem (113 cert) pinnato + SHA-256 da
+  sidecar ufficiale, in `/etc/ssl/certs/ca-certificates.crt`,
+  default compilato `--with-ca-bundle`.
+- Prova in-guest vs peer TLS locale harness M17
+  (`/etc/curl-https-test.sh`, exit 55, +5 check boot):
+  HTTPS GET peer.test:18086 con `--cacert` CA di test
+  build-time: 200 + body esatto, verifica catena+hostname;
+  wrong-host (:18087) e CA non fidata rogue (:18088)
+  rifiutati exit 60; bundle Mozilla default rifiuta la CA di
+  test exit 60. Verifica mai disattivata (niente `-k`).
+- Limiti: **Internet reale/slirp egress NOT TESTED** (solo
+  peer locale); CA di test (solo cert pubblico) in immagine
+  fuori dal bundle default per l'harness; redirect/auth/
+  cookie/proxy/HTTP2 NOT TESTED. Baseline integrazione su
+  824c5bd: host 1100, boot 194/0/0 (189+5; su base
+  originaria 30692cc era 187/0/0 = 182+5, host 1037).
+
 ## SWARM3 track A: timestamp FS veri (integrato su 442e894, 2026-12-26)
 - atime/mtime/ctime reali TushiFS nel tail reserved
   dell'inode (immagini vecchie epoch->veri al primo tocco),

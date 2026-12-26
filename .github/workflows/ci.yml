@@ -7,25 +7,29 @@ name: CI
 # asseriti negli step (FAIL=0, SKIP=0, PASS >= baseline dichiarata);
 # se QEMU/OVMF mancano il boot test esce 1 da solo e lo step di
 # verifica dipendenze fallisce prima ancora.
-# Baseline conteggi (SWARM2 track E hardening DRBG/ASLR/
-# SMAP-SMEP integrato rebase union su 6859b6f main =
-# 1a91b65 SWARM3 track A timestamp FS + 3 fix CI PR19
-# (timeout marker-driven, tar-mtime, relatime atime==ctime),
-# su 442e894 WAYLAND2 su main 24cfd08 = CPython/glibc2/
-# tools/M17 30692cc, TESTING.md): host 1103 PASS totali
-# nelle 18 suite (1084 base main: 1061 + 23 check timestamp
-# TushiFS incl. 3 relatime; + 19 RANDOM-HOST hardening),
-# boot BOOT-TESTS PASS=189 FAIL=0 SKIP=0 (188 base + 1
-# check hardening musl-hardening exit 56; CPU harness
-# qemu64,+rdrand,+rdseed,+smap,+smep).
+# Baseline conteggi (SWARM3 track F curl HTTPS integrato
+# rebase union su 350b7e3 = SWARM2 track E hardening su
+# main 6859b6f = 1a91b65 SWARM3 track A timestamp FS + 3
+# fix CI PR19 (timeout marker-driven, tar-mtime, relatime
+# atime==ctime), su 442e894 WAYLAND2 su main 24cfd08 =
+# CPython/glibc2/tools/M17 30692cc, TESTING.md): host 1103
+# PASS totali nelle 18 suite (1084 base main: 1061 + 23
+# check timestamp TushiFS incl. 3 relatime; + 19
+# RANDOM-HOST hardening; track F +0 host), boot
+# BOOT-TESTS PASS=194 FAIL=0 SKIP=0 (189 base hardening
+# + 5 check curl-https vs peer TLS locale; Internet reale
+# NOT TESTED; CPU harness qemu64,+rdrand,+rdseed,+smap,
+# +smep).
 # M17 build: fetch Mbed TLS 3.6.2 pinnato (curl+sha256,
 # tar.bz2) e CA di test build-time (openssl); il peer
 # socket-netdev del boot test usa una porta host effimera
 # (swarm-safe, niente porta fissa). curl/openssl/bzip2
 # installati esplicitamente in ogni job che builda.
-# Track D tools build: fetch sorgenti ufficiali pinnate
-# make 4.4.1/tar 1.35/gzip 1.13/curl 8.11.1 (curl+sha256,
-# tar.gz/tar.xz) in build/tools-cache, statici musl;
+# Track D/F tools build: fetch sorgenti ufficiali pinnate
+# make 4.4.1/tar 1.35/gzip 1.13/curl 8.11.1 + CA bundle
+# Mozilla cacert-2026-12-03.pem (curl+sha256) in
+# build/tools-cache, statici musl, curl --with-mbedtls
+# contro le lib M17 pinnate;
 # xz-utils/binutils (readelf static proof) installati
 # esplicitamente in ogni job che builda l'immagine.
 # Track C+E copia a build time ld-linux/libc.so.6/libpcre2/
@@ -153,7 +157,7 @@ jobs:
           test -f /usr/share/OVMF/OVMF_CODE_4M.fd
           test -f /usr/share/OVMF/OVMF_VARS_4M.fd
           python3 -c "import PIL; print('PIL', PIL.__version__)"
-      - name: QEMU boot tests M1-M10+M17 incl. compat/installer/update (baseline PASS=189 FAIL=0 SKIP=0)
+      - name: QEMU boot tests M1-M10+M17 incl. compat/installer/update (baseline PASS=194 FAIL=0 SKIP=0)
         timeout-minutes: 50
         run: |
           mkdir -p ci-logs
@@ -169,8 +173,8 @@ jobs:
           print(f"boot: PASS={passed} FAIL={failed} SKIP={skipped}")
           if failed != 0 or skipped != 0:
               sys.exit("boot FAIL/SKIP > 0 (SKIP non e' un PASS)")
-          if passed < 189:
-              sys.exit(f"boot PASS {passed} < baseline 189: "
+          if passed < 194:
+              sys.exit(f"boot PASS {passed} < baseline 194: "
                        "copertura persa o suite parziale")
           EOF
       - name: Upload logs + seriali + screendump
