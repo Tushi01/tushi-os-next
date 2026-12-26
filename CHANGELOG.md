@@ -1,5 +1,20 @@
 # Changelog — Tushi OS NEXT
 
+## M17 networking/TLS (integrato su main a3e7440, 2026-12-26)
+- TCP/UDP esterni persistenti AF_INET sopra virtio-net
+  (connect blocking/nonblock EINPROGRESS, refused/RST/
+  timeout, opzioni TTL/MAXSEG/KEEPIDLE/LINGER/PRIORITY,
+  broadcast gate), DNS musl getaddrinfo via UDP
+  (resolv.conf da lease DHCP): musl-net exit 53.
+- TLS 1.3 client Mbed TLS 3.6.2 pinnato (fetch+sha256,
+  Apache-2.0, nessun blob nel repo), verifica obbligatoria
+  catena+hostname vs CA di test build-time, wrong-host
+  rifiutato: musl-tls exit 54.
+- Prova vs peer harness socket-netdev (porta host effimera,
+  swarm-safe/CI); Internet reale/slirp egress NOT TESTED,
+  listen esterno EOPNOTSUPP. Baseline: host 1037 PASS
+  (1033+4), boot 181/0/0 (171+10).
+
 ## Audit swarm2 G: hardening + docs M13-M20 (2026-12-26)
 - Tabella M13-M20 stato/prova/gap (DEVELOPMENT_STATUS.md),
   ROADMAP numerazione coerente M14-M20, claim stale rimossi

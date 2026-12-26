@@ -1,7 +1,7 @@
 # Linux syscall status (x86-64)
 
 Audit M12 su main M11 `1479350`, aggiornato M13-M20 +
-audit swarm2 G integrato su main M16 processi (2026-12-26, host 1033/boot 171): app di prova `linux-m12` (exit 13),
+M17 networking/TLS integrato su main a3e7440 M16+audit G (2026-12-26, host 1037/boot 181): app di prova `linux-m12` (exit 13),
 `musl-userspace` (exit 46, FHS/dev/proc/symlink) +
 `linux-posix`/`linux-hello`/`linux-dynamic` + app musl nominate
 (statiche exit 31-37, dinamiche 41-45, vedi

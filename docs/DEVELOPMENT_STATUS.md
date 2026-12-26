@@ -1,16 +1,14 @@
 # Development status
 
-Audit swarm2 track G (2026-12-26) su base `294669c`,
-integrato (rebase union) su main `1354619` con M16 processi
-(pgid/job control/MAP_SHARED file/shm POSIX, musl-jobctl
-exit 54): tabella M13-M20 verificata contro il codice reale,
-claim stale rimossi dai 5 doc Linux, review avversaria delle
-superfici swarm (IPC socket, memfd/MAP_SHARED, symlink/proc/dev,
-glibc loader, Wayland bridge), fuzz esteso.
-Baseline dopo integrazione: **host 1033 PASS / 0 FAIL**
-(17 suite; 1026 main +1 wayland title +6 fuzz audit G),
-**boot 171/0/0** (170 +1 check M16 processi; regressioni
-audit dentro le app nominate esistenti).
+M17 networking/TLS integrato (rebase union) su main
+`a3e7440` (M16 processi + audit swarm2 G): TCP/UDP esterni
+persistenti, DNS musl getaddrinfo, TLS 1.3 Mbed TLS 3.6.2
+(musl-net exit 53, musl-tls exit 54 vs peer harness su
+socket-netdev, porta host effimera). Tabella M13-M20 sotto.
+Baseline dopo integrazione: **host 1037 PASS / 0 FAIL**
+(17 suite; 1033 main +4 net host M17), **boot 181/0/0**
+(171 main +10 check M17 peer). Internet reale/slirp egress
+NOT TESTED.
 Dettaglio finding: SECURITY.md. Dettaglio syscall/runtime/app:
 LINUX_SYSCALL_STATUS.md, LINUX_RUNTIME.md,
 LINUX_APPLICATION_MATRIX.md, LINUX_COMPATIBILITY_STATUS.md.
@@ -34,7 +32,23 @@ nessuna claim. Numerazione: M15-M20 sopra e' quella coerente
 con la missione Linux-first in coda; i track swarm (D IPC,
 E app, C glibc, F Wayland) sono i veicoli, non milestone.
 
-\1
+## Audit swarm2 G: finding chiusi
+
+HIGH: dgram AF_UNIX sendto senza perm check; connect su file
+socket sostituito (unlink+0777) bypassava chmod 000; bind su
+symlink dangling creava il target; target dgram/connect non
+pinnato (close+reuse aliasing); overflow signed in
+wl_shm_pool.create_buffer (trovato dal fuzz UBSan).
+MEDIUM: SCM_RIGHTS queue leak su sendmsg fallita; titolo
+Wayland con control byte (marker forging seriale); comm /proc
+con delimitatori; copy_file_range su /dev/zero e /proc;
+memfd_create nome non validato; /proc/self = tid invece di tgid.
+Regressioni: musl-unix stage G (62-81), musl-wayland SCM/memfd,
+glibc-fileio copy dev/proc, musl-userspace thread self-link,
+host wayland title-sanitised. Fuzz host 620k -> 920k input
+(+100k sockaddr, +100k proc/dev, +100k wayland-wire).
+Residui LOW dichiarati in SECURITY.md, non corretti qui.
+
 Prossimo gap oltre M17: coreutils musl nominate una a una,
 /proc/self/exe+fd se serve a ldso/BusyBox, getdents oltre 64
 entry, fd oltre 32 se BusyBox lo richiede, MAP_SHARED anonimo

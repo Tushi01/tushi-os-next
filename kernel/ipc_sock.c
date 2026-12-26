@@ -2206,12 +2206,12 @@ static int dgram_recv(task_t *t, ipc_obj_t *o, int nonblock,
                                       (uint64_t)nrc) != 0)
                     return -LX_EFAULT;
                 if (addr_out && addrlen_out) {
-                    sockaddr_parsed_t a;
+                    ipc_sockaddr_t a;
                     memset(&a, 0, sizeof(a));
                     a.family = AF_INET_;
                     a.ip = src_ip;
                     a.port = src_port;
-                    *addrlen_out = format_addr(&a, addr_out,
+                    *addrlen_out = ipc_format_addr(&a, addr_out,
                                                addr_cap);
                 }
                 return (msg_flags & MSG_TRUNC_) ? (int)full : nrc;

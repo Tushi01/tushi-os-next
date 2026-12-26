@@ -7,12 +7,16 @@ name: CI
 # asseriti negli step (FAIL=0, SKIP=0, PASS >= baseline dichiarata);
 # se QEMU/OVMF mancano il boot test esce 1 da solo e lo step di
 # verifica dipendenze fallisce prima ancora.
-# Baseline conteggi (audit swarm2 G integrato su main con
-# M16 processi, TESTING.md): host 1033 PASS totali nelle 17
-# suite (1026 union M14+glibc+Wayland + 1 wayland title +
-# 6 fuzz audit G), boot
-# BOOT-TESTS PASS=171 FAIL=0 SKIP=0 (170 + 1 M16 processi
-# musl-jobctl).
+# Baseline conteggi (M17 networking/TLS integrato su main
+# a3e7440 M16+audit G, TESTING.md): host 1037 PASS totali
+# nelle 17 suite (1033 main + 4 net host M17), boot
+# BOOT-TESTS PASS=181 FAIL=0 SKIP=0 (171 + 10 check M17
+# peer: DNS/TCP/UDP musl-net exit 53, TLS musl-tls exit 54).
+# M17 build: fetch Mbed TLS 3.6.2 pinnato (curl+sha256,
+# tar.bz2) e CA di test build-time (openssl); il peer
+# socket-netdev del boot test usa una porta host effimera
+# (swarm-safe, niente porta fissa). curl/openssl/bzip2
+# installati esplicitamente in ogni job che builda.
 # Track C copia a build time ld-linux/libc.so.6/libpcre2/
 # libacl/libselinux + sed/grep NON modificati dall'host
 # ubuntu-24.04 (glibc 2.39): i pacchetti sono installati
@@ -44,13 +48,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang lld gcc make python3 mtools musl-tools \
+            curl openssl bzip2 \
             libc6 sed grep libpcre2-8-0 libacl1 libselinux1
       - name: Build completa (bootloader + kernel + ESP + dischi)
         run: |
           mkdir -p ci-logs
           set -o pipefail
           make 2>&1 | tee ci-logs/build.log
-      - name: Host unit tests (ASan/UBSan, baseline 1033 PASS, 0 FAIL)
+      - name: Host unit tests (ASan/UBSan, baseline 1037 PASS, 0 FAIL)
         run: |
           set -o pipefail
           make test-host 2>&1 | tee ci-logs/test-host.log
@@ -74,8 +79,8 @@ jobs:
                 f"FAIL total={sum(fails)}")
           if sum(fails) != 0:
               sys.exit("host test FAIL > 0")
-          if sum(passes) < 1033:
-              sys.exit(f"host PASS {sum(passes)} < baseline 1033: "
+          if sum(passes) < 1037:
+              sys.exit(f"host PASS {sum(passes)} < baseline 1037: "
                        "copertura persa o suite non eseguita")
           EOF
       - name: Upload logs
@@ -101,7 +106,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang lld gcc make python3 mtools \
             musl-tools qemu-system-x86 ovmf python3-pil sbsigntool \
-            libc6 sed grep libpcre2-8-0 libacl1 libselinux1
+            curl openssl bzip2 libc6 sed grep libpcre2-8-0 libacl1 libselinux1
       - name: Verifica QEMU/OVMF presenti (assenza = failure, non skip)
         run: |
           musl-gcc --version | head -1
@@ -120,7 +125,7 @@ jobs:
           test -f /usr/share/OVMF/OVMF_CODE_4M.fd
           test -f /usr/share/OVMF/OVMF_VARS_4M.fd
           python3 -c "import PIL; print('PIL', PIL.__version__)"
-      - name: QEMU boot tests M1-M10 incl. compat/installer/update (baseline PASS=171 FAIL=0 SKIP=0)
+      - name: QEMU boot tests M1-M10+M17 incl. compat/installer/update (baseline PASS=181 FAIL=0 SKIP=0)
         timeout-minutes: 50
         run: |
           mkdir -p ci-logs
@@ -136,8 +141,8 @@ jobs:
           print(f"boot: PASS={passed} FAIL={failed} SKIP={skipped}")
           if failed != 0 or skipped != 0:
               sys.exit("boot FAIL/SKIP > 0 (SKIP non e' un PASS)")
-          if passed < 171:
-              sys.exit(f"boot PASS {passed} < baseline 171: "
+          if passed < 181:
+              sys.exit(f"boot PASS {passed} < baseline 181: "
                        "copertura persa o suite parziale")
           EOF
       - name: Upload logs + seriali + screendump
@@ -164,6 +169,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang lld gcc make python3 mtools musl-tools \
+            curl openssl bzip2 \
             libc6 sed grep libpcre2-8-0 libacl1 libselinux1
       - name: Genera artefatti release + verifica SHA256SUMS
         run: |
