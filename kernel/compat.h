@@ -16,6 +16,10 @@
 
 #define FD_FLAG_NONBLOCK 1
 #define FD_FLAG_CLOEXEC  2
+/* O_PATH/O_SEARCH fd (SWARM2 track D, guided by GNU tar -C):
+ * names a file/dir for fchdir/openat/fstat only; read,
+ * write, seek and getdents on it are EBADF like Linux. */
+#define FD_FLAG_PATH     4
 
 #define FD_PIPE_BASE (-1000)
 #define FD_IS_PIPE(v) ((v) <= FD_PIPE_BASE && (v) > FD_PIPE_BASE - 64)

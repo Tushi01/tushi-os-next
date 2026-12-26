@@ -48,7 +48,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang lld gcc make python3 mtools musl-tools \
-            curl openssl bzip2 \
+            curl openssl bzip2 xz-utils binutils \
             libc6 sed grep libpcre2-8-0 libacl1 libselinux1
       - name: Build completa (bootloader + kernel + ESP + dischi)
         run: |
@@ -106,7 +106,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang lld gcc make python3 mtools \
             musl-tools qemu-system-x86 ovmf python3-pil sbsigntool \
-            curl openssl bzip2 libc6 sed grep libpcre2-8-0 libacl1 libselinux1
+            curl openssl bzip2 xz-utils binutils \
+            libc6 sed grep libpcre2-8-0 libacl1 libselinux1
       - name: Verifica QEMU/OVMF presenti (assenza = failure, non skip)
         run: |
           musl-gcc --version | head -1
@@ -169,7 +170,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang lld gcc make python3 mtools musl-tools \
-            curl openssl bzip2 \
+            curl openssl bzip2 xz-utils binutils \
             libc6 sed grep libpcre2-8-0 libacl1 libselinux1
       - name: Genera artefatti release + verifica SHA256SUMS
         run: |

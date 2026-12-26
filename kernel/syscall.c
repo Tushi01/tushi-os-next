@@ -805,8 +805,15 @@ static int64_t linux_open_at(task_t *t, int64_t dirfd,
                              uint64_t user_path, uint64_t lflags,
                              uint64_t mode)
 {
-    if (lflags & 010000000ULL) /* O_PATH */
-        return -L_ENOSYS;
+    /* O_PATH/O_SEARCH (010000000): implemented SWARM2 track D
+     * (GNU tar -C opens the target dir O_SEARCH + fchdir).
+     * The fd only names the object: access mode, O_CREAT,
+     * O_TRUNC and O_APPEND are ignored like Linux, I/O on it
+     * is EBADF (FD_FLAG_PATH in compat.c). Declared
+     * simplification: the underlying read-only open still
+     * applies read-permission checks, where Linux O_PATH
+     * needs only search permission on the path. */
+    int is_path = (lflags & 010000000ULL) != 0;
     if (lflags & 020000000ULL) /* O_TMPFILE */
         return -L_ENOSYS;
     /* O_NOFOLLOW (0400000): final symlink is ELOOP (M14). */
@@ -825,17 +832,19 @@ static int64_t linux_open_at(task_t *t, int64_t dirfd,
                              01000000 | 020000000 | 010000000))
         return -L_EINVAL;
     uint64_t flags = 0;
-    switch (lflags & 3) {
+    if (is_path)
+        flags |= TUSHI_OPEN_READ_ONLY;
+    else switch (lflags & 3) {
     case 0: flags |= TUSHI_OPEN_READ_ONLY; break;
     case 1: flags |= TUSHI_OPEN_WRITE_ONLY; break;
     case 2: break; /* RDWR */
     default: return -L_EINVAL;
     }
-    if (lflags & 0100) /* O_CREAT */
+    if (!is_path && (lflags & 0100)) /* O_CREAT */
         flags |= TUSHI_OPEN_CREATE;
-    if (lflags & 01000) /* O_TRUNC */
+    if (!is_path && (lflags & 01000)) /* O_TRUNC */
         flags |= TUSHI_OPEN_TRUNC;
-    if (lflags & 02000) /* O_APPEND */
+    if (!is_path && (lflags & 02000)) /* O_APPEND */
         flags |= TUSHI_OPEN_APPEND;
     if (lflags & 0400000) /* O_NOFOLLOW */
         flags |= TUSHI_OPEN_NOFOLLOW;
@@ -848,8 +857,9 @@ static int64_t linux_open_at(task_t *t, int64_t dirfd,
     rc = linux_shm_redirect(path); /* shm_open (M16) */
     if (rc < 0)
         return rc;
-    if ((lflags & 0200) && (lflags & 0100)) { /* O_EXCL|O_CREAT:
-        lstat, so even a dangling symlink counts as existing */
+    if (!is_path && (lflags & 0200) && (lflags & 0100)) {
+        /* O_EXCL|O_CREAT: lstat, so even a dangling symlink
+         * counts as existing */
         tushi_stat_t st;
         if (vfs_lstat_path(t, path, &st) == 0)
             return -L_EEXIST;
@@ -869,9 +879,11 @@ static int64_t linux_open_at(task_t *t, int64_t dirfd,
         fd_flags |= FD_FLAG_NONBLOCK;
     if (lflags & 02000000) /* O_CLOEXEC */
         fd_flags |= FD_FLAG_CLOEXEC;
+    if (is_path)
+        fd_flags |= FD_FLAG_PATH;
     int64_t fd = vfs_open_path(t, path, flags,
-                               (lflags & 0100) ? (int)(mode & 0777)
-                                               : -1,
+                               (!is_path && (lflags & 0100))
+                                   ? (int)(mode & 0777) : -1,
                                fd_flags);
     return linux_err(fd);
 }
@@ -3178,6 +3190,8 @@ static int64_t linux_dispatch(syscall_frame_t *f)
                 }
                 if (t->fd_flags[fd] & FD_FLAG_NONBLOCK)
                     fl |= 04000;
+                if (t->fd_flags[fd] & FD_FLAG_PATH)
+                    fl |= 010000000; /* O_PATH */
                 rc = fl;
             }
             fd_unlock(t);
@@ -3613,12 +3627,14 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         int fd = linux_fd_arg(t, a1);
         if (fd < 0)
             return fd;
-        int idx = fd_pin(t, fd, NULL);
+        int gflags = 0;
+        int idx = fd_pin(t, fd, &gflags);
         if (idx == FD_CLOSED)
             return -L_EBADF;
-        if (idx < 0) {
+        if (idx < 0 || (gflags & FD_FLAG_PATH)) {
             fd_unpin(idx);
-            return -L_ENOTDIR;
+            return (gflags & FD_FLAG_PATH) ? -L_EBADF
+                                           : -L_ENOTDIR;
         }
         int64_t rc = vfs_getdents64_idx(idx, a2, a3);
         fd_unpin(idx);

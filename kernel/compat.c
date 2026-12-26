@@ -366,7 +366,9 @@ int64_t fd_read(task_t *t, int fd, uint64_t user_buf, uint64_t len)
     if (v == FD_CLOSED)
         return -TUSHI_EBADF;
     int64_t rc;
-    if (FD_IS_CONSOLE(v)) {
+    if (flags & FD_FLAG_PATH)
+        rc = -TUSHI_EBADF; /* O_PATH: no I/O, like Linux */
+    else if (FD_IS_CONSOLE(v)) {
         if (v != FD_CONSOLE_BASE) /* stdout/stderr not readable */
             rc = -TUSHI_EBADF;
         else if ((flags & FD_FLAG_NONBLOCK) &&
@@ -400,7 +402,9 @@ int64_t fd_write(task_t *t, int fd, uint64_t user_buf, uint64_t len)
     if (v == FD_CLOSED)
         return -TUSHI_EBADF;
     int64_t rc;
-    if (FD_IS_CONSOLE(v)) {
+    if (flags & FD_FLAG_PATH)
+        rc = -TUSHI_EBADF; /* O_PATH: no I/O, like Linux */
+    else if (FD_IS_CONSOLE(v)) {
         if (v == FD_CONSOLE_BASE) /* stdin not writable */
             rc = -TUSHI_EBADF;
         else
@@ -453,10 +457,12 @@ void fd_close_all(task_t *t)
 
 int64_t fd_seek(task_t *t, int fd, int64_t offset, int whence)
 {
-    int v = fd_pin(t, fd, NULL);
+    int flags = 0;
+    int v = fd_pin(t, fd, &flags);
     if (v == FD_CLOSED)
         return -TUSHI_EBADF;
-    int64_t rc = v < 0 ? -TUSHI_ESPIPE
+    int64_t rc = (flags & FD_FLAG_PATH) ? -TUSHI_EBADF
+                 : v < 0 ? -TUSHI_ESPIPE
                        : vfs_seek_idx(v, offset, whence);
     fd_unpin(v);
     return rc;
@@ -510,7 +516,12 @@ int64_t fd_dup(task_t *t, int oldfd, int newfd, int min_fd,
         if (t->fds[newfd] != FD_CLOSED)
             fd_close_locked(t, newfd);
         t->fds[newfd] = v;
-        t->fd_flags[newfd] = cloexec ? FD_FLAG_CLOEXEC : 0;
+        /* dup shares file status flags (NONBLOCK/PATH);
+         * only CLOEXEC is per-descriptor. */
+        t->fd_flags[newfd] =
+            (t->fd_flags[oldfd] &
+             (FD_FLAG_NONBLOCK | FD_FLAG_PATH)) |
+            (cloexec ? FD_FLAG_CLOEXEC : 0);
         rc = newfd;
     }
 out:

@@ -1088,6 +1088,23 @@ def main():
           and "BUSYBOX-FAIL" not in serial
           and "M6-SELFTEST-FAIL" not in serial,
           serial.strip()[-300:])
+    # SWARM2 track D: real GNU make/tar/gzip + curl (HTTP-only)
+    # static musl; /etc/tools-test.sh asserts output/exit per
+    # tool on real files + loopback HTTP, exit 54 gated in M6.
+    check("tools: gnu make/tar/gzip + curl http markers",
+          all(m in serial for m in ["TOOLS-MAKE-VERSION-OK",
+              "TOOLS-TAR-VERSION-OK", "TOOLS-GZIP-VERSION-OK",
+              "TOOLS-CURL-VERSION-OK", "TOOLS-MAKE-BUILD-OK",
+              "TOOLS-MAKE-UPTODATE-OK", "TOOLS-MAKE-REBUILD-OK",
+              "TOOLS-MAKE-PARALLEL-OK", "TOOLS-MAKE-FAILPROP-OK",
+              "TOOLS-TAR-CREATE-OK", "TOOLS-GZIP-OK",
+              "TOOLS-GZIP-CORRUPT-OK", "TOOLS-TAR-EXTRACT-OK",
+              "TOOLS-TAR-GZIP-OK", "TOOLS-CURL-HTTP-OK",
+              "TOOLS-CURL-NO-TLS-OK", "TOOLS-ALL-OK",
+              "COMPAT-TOOLS-OK"])
+          and "TOOLS-FAIL" not in serial
+          and "M6-SELFTEST-FAIL" not in serial,
+          serial.strip()[-300:])
     check("m14 userspace: FHS/dev/proc/symlink/sticky markers",
           all(m in serial for m in ["MUSL-USERSPACE-TTY",
               "MUSL-USERSPACE-CHILD-OK", "MUSL-USERSPACE-OK",

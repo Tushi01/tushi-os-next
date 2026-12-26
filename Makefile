@@ -569,6 +569,31 @@ $(BUILD)/compat/busybox: $(BUSYBOX_DIR)/build-busybox.sh \
 	mkdir -p $(dir $@)
 	MUSL_CC="$(MUSL_CC)" $(BUSYBOX_DIR)/build-busybox.sh \
 	    $@ $(BUILD)/busybox-cache
+# --- SWARM2 track D: real upstream tools (HOTSPOT: Makefile) ---
+# GNU make 4.4.1 + GNU tar 1.35 + GNU gzip 1.13 + curl 8.11.1
+# (HTTP-only, no TLS), pinned tarballs fetched + sha256-verified
+# into build/tools-cache by
+# tests/linux-compat/tools/build-tools.sh and built static with
+# musl-gcc; no third-party source/binary committed (GPL-3.0 /
+# curl licence, docs/THIRD-PARTY.md). TOOLS_TARBALL_DIR=/path
+# supplies pre-fetched tarballs offline (checksum still pinned).
+# Proof: tests/linux-compat/tools/tools-test.sh, run by the M6
+# self-test as /bin/busybox sh /etc/tools-test.sh (exit 54);
+# /bin/tools-httpd is our one-shot loopback HTTP harness.
+TOOLS_DIR := tests/linux-compat/tools
+TOOLS_BINS := $(BUILD)/compat/tools/make $(BUILD)/compat/tools/tar \
+    $(BUILD)/compat/tools/gzip $(BUILD)/compat/tools/curl
+$(TOOLS_BINS) &: $(TOOLS_DIR)/build-tools.sh \
+    $(MUSL_TOOLCHAIN_DEPS) | musl-toolchain-check $(BUILD)
+	mkdir -p $(BUILD)/compat/tools
+	MUSL_CC="$(MUSL_CC)" $(TOOLS_DIR)/build-tools.sh \
+	    $(BUILD)/compat/tools $(BUILD)/tools-cache
+$(BUILD)/compat/tools-httpd: $(TOOLS_DIR)/tools_httpd.c \
+    $(MUSL_TOOLCHAIN_DEPS) | musl-toolchain-check $(BUILD)
+	mkdir -p $(dir $@)
+	$(MUSL_CC) -O2 -s -static -o $@ $(TOOLS_DIR)/tools_httpd.c
+.PHONY: tools
+tools: $(TOOLS_BINS) $(BUILD)/compat/tools-httpd
 # --- SWARM track C: real glibc prototype (HOTSPOT: Makefile) ---
 # Apps in tests/linux-compat/glibc/ compiled UNMODIFIED with the
 # host gcc against host glibc (Ubuntu 24.04, glibc 2.39):
@@ -791,6 +816,8 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(BUILD)/compat/busybox \
     tests/linux-compat/busybox/busybox-test.sh \
     $(BUILD)/compat/musl-tls \
+    $(TOOLS_BINS) $(BUILD)/compat/tools-httpd \
+    tests/linux-compat/tools/tools-test.sh \
     $(GLIBC_IMAGE_FILES) glibc-verify
 	./$(BUILD)/mkimage $@ \
 	    $(BUILD)/apps/hello:/bin/hello \
@@ -848,6 +875,12 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     tests/linux-compat/apps/lua_selftest.lua:/usr/share/lua/selftest.lua \
     $(BUILD)/compat/busybox:/bin/busybox \
     tests/linux-compat/busybox/busybox-test.sh:/etc/busybox-test.sh \
+    $(BUILD)/compat/tools/make:/bin/make \
+    $(BUILD)/compat/tools/tar:/bin/tar \
+    $(BUILD)/compat/tools/gzip:/bin/gzip \
+    $(BUILD)/compat/tools/curl:/bin/curl \
+    $(BUILD)/compat/tools-httpd:/bin/tools-httpd \
+    tests/linux-compat/tools/tools-test.sh:/etc/tools-test.sh \
     $(BUILD)/compat/glibc-hello:/bin/glibc-hello \
     $(BUILD)/compat/glibc-fileio:/bin/glibc-fileio \
     $(BUILD)/compat/glibc-pthread:/bin/glibc-pthread \
