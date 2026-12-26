@@ -498,7 +498,7 @@ def m9_boot(check, build, find_ovmf, esp, disk, ahci_img, wav_path,
                 time.sleep(0.3)
                 q.mon_cmd("mouse_move 10 5")
                 time.sleep(0.3)
-        ok = q.wait("TUSHI-NEXT-M9-OK", 90)
+        ok = q.wait("TUSHI-NEXT-M9-OK", 180)  # swarm CPU contention
         serial = q.serial()
         check(f"{name}: M9-OK all devices", ok, serial[-800:])
         for marker in ["ACPI-OK", "AHCI-OK", "AHCI-TUSHIFS-OK",
@@ -579,7 +579,7 @@ def run_m9_m10(check, build, find_ovmf, read_ppm, esp, disk):
     ], serial_socket=True)
     try:
         q.shell_commands(["admin installer 1 --yes tushi --with-test-update-fixtures"], 120)
-        ok = q.wait("INSTALL-OK", 60)
+        ok = q.wait("INSTALL-OK", 180)  # swarm CPU contention; installer alone ~9s post-prompt
         check("m10: installer completes", ok, q.serial()[-800:])
     finally:
         q.close()
