@@ -28,7 +28,7 @@
 #include "serial.h"
 #include "pit.h"
 #include "hal.h"
-#include "compat.h" /* signal_deliverable for /dev/tty reads */
+#include "compat.h" /* signal_deliverable + tty_read_gate (M16) */
 
 #define OPEN_MAX 32
 #define PATH_MAX 128
@@ -1094,6 +1094,9 @@ static int64_t tty_read(int nonblock, uint64_t user_buf,
 {
     if (len == 0)
         return 0;
+    int gate = tty_read_gate(task_current()); /* SIGTTIN (M16) */
+    if (gate != 0)
+        return gate;
     if (!user_range_writable(user_buf, len))
         return -TUSHI_EFAULT;
     if (nonblock && !serial_rx_available())

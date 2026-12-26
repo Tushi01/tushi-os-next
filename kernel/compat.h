@@ -86,9 +86,29 @@ int64_t fd_readable(task_t *t, int fd);
 int signal_deliverable(task_t *t);
 /* Send sig to a task (permission checked by caller). Returns
  * 0 or negative TUSHI_E*. SIGKILL/SIGSTOP cannot be blocked,
- * caught or ignored; stop signals without a handler are an
- * honest ENOSYS (no job control). */
+ * caught or ignored. M16 job control: a stop signal with the
+ * default disposition stops the whole thread group (scheduler
+ * never picks it) until SIGCONT, which resumes it even when
+ * blocked/ignored and discards pending stop signals; SIGKILL
+ * terminates a stopped process. Linux personality only:
+ * stopping a native task is honest ENOSYS. */
 int signal_send(task_t *dst, int sig);
+/* 1 when sig is blocked or ignored for t (tty gate checks). */
+int signal_blocked_or_ignored(task_t *t, int sig);
+/* Park the current task while it is job-control stopped.
+ * Called at syscall-return boundaries so kill(self,SIGSTOP)
+ * stops before returning to user code. */
+void signal_park_if_stopped(void);
+/* Console tty foreground process group (M16): one serial
+ * console, fg pgid claimed by tcsetpgrp, 0 = unclaimed (no
+ * read gate). A stale fg group with no live member clears. */
+int tty_fg_pgrp(void);
+void tty_set_fg_pgrp(int pgid);
+/* SIGTTIN gate for console/tty reads by a background Linux
+ * process group: 0 ok, -TUSHI_EINTR (SIGTTIN sent, process
+ * stops at the syscall boundary), -TUSHI_EIO when SIGTTIN is
+ * blocked/ignored. Native tasks are not job-controlled. */
+int tty_read_gate(task_t *t);
 /* Deliver one pending signal at a syscall return boundary:
  * rewrites the frame to enter the handler, or terminates the
  * task for fatal defaults. Called by syscall_dispatch after
@@ -123,8 +143,8 @@ void signal_irq_deliver(regs_t *r, int pid_before);
  * implementation: returns negative TUSHI_E* except timeout
  * which returns 1. */
 int64_t futex_wait(uint64_t user_addr, uint32_t expected,
-                   uint64_t timeout_ticks);
-int64_t futex_wake(uint64_t user_addr, int count);
+                   uint64_t timeout_ticks, int shared);
+int64_t futex_wake(uint64_t user_addr, int count, int shared);
 /* Wake waiters on an address in another process (clear_tid). */
 void futex_wake_process(process_t *p, uint64_t user_addr, int count);
 

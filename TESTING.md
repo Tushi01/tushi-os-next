@@ -35,7 +35,8 @@ un test non eseguito si dichiara NOT TESTED.
    `-smp 4` SMP-OK cpus=4 (contatori/IPI/job), fallback `\NOAPIC`
    PIC+PIT, GOP 1024x768 e 1920x1080 via `\video.cfg`
    (screendump dimensioni+pixel, click dock scalato).
-   Baseline: **BOOT-TESTS PASS=170 FAIL=0 SKIP=0**
+   Baseline: **BOOT-TESTS PASS=171 FAIL=0 SKIP=0** (170 +1 check
+   M16 processi musl-jobctl exit 54)
    (165 su main con fuzz hardening + Lua/SQLite + BusyBox +
    IPC epoll/unix/inet, +1 check M14 musl-userspace exit 46,
    +2 check track C glibc: app ld-linux exit 51-53 con uname
@@ -321,7 +322,7 @@ trigger push/pull_request/workflow_dispatch, log come artifact
    failure), `make test-boot` — QEMU UEFI M1-M10 inclusi compat
    Linux/Windows, installer e update A/B/rollback/recovery, che
    stanno dentro la suite boot — con assert
-   `BOOT-TESTS PASS>=170 FAIL=0 SKIP=0`. Artifact: log, seriali,
+   `BOOT-TESTS PASS>=171 FAIL=0 SKIP=0`. Artifact: log, seriali,
    screendump PPM, WAV.
 3. **release** (timeout 20m): apt come host (inclusi pacchetti
    glibc track C), `make release`, `sha256sum -c

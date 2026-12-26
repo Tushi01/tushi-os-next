@@ -242,6 +242,8 @@ void task_group_exit(task_t *t, int code)
             continue;
         o->group_exit_code = code;
         o->group_exit_pending = 1;
+        o->stopped = 0; /* exit_group resumes stopped threads
+                            so they can actually exit (M16) */
         if (o->state == TASK_SLEEPING)
             o->state = TASK_RUNNABLE;
     }
@@ -288,6 +290,9 @@ task_t *task_alloc(const char *name, int priority)
     task_clear(t);
     t->id = g_next_pid++;
     t->tgid = t->id;
+    t->pgid = t->id; /* own group/session until inherited or
+                         setpgid/setsid (M16) */
+    t->sid = t->id;
     t->priority = priority < 0 ? 0 : priority > 2 ? 2 : priority;
     t->pml4_phys = kernel_pml4_phys();
     for (int i = 0; i < TASK_NAME_MAX - 1 && name[i]; i++)
@@ -422,6 +427,8 @@ void sched_init(uint64_t init_kstack_top)
     task_t *init = &g_tasks[0];
     init->id = g_next_pid++;
     init->tgid = init->id;
+    init->pgid = init->id;
+    init->sid = init->id;
     init->priority = PRIO_NORMAL;
     init->state = TASK_RUNNING;
     init->kstack_top = init_kstack_top;
@@ -452,12 +459,12 @@ static task_t *pick_next(void)
     int cur_slot = (int)(g_current - g_tasks);
     for (int k = 1; k <= TASK_MAX; k++) {
         task_t *t = &g_tasks[(cur_slot + k) % TASK_MAX];
-        if (t->state != TASK_RUNNABLE)
-            continue;
+        if (t->state != TASK_RUNNABLE || t->stopped)
+            continue; /* job-control stopped: never picked (M16) */
         if (!best || t->priority > best->priority)
             best = t;
     }
-    if (g_current->state == TASK_RUNNING) {
+    if (g_current->state == TASK_RUNNING && !g_current->stopped) {
         if (!best || best->priority < g_current->priority)
             return g_current;
         return best;
@@ -528,6 +535,11 @@ void sched_tick(void)
      * when the current task dies (EOI sent inside). */
     for (int i = 0; i < TASK_MAX; i++)
         signal_tick(&g_tasks[i], &g_tasks[i] == g_current);
+    if (g_current && g_current != g_idle && g_current->stopped) {
+        irq_eoi_tick();
+        schedule(); /* stopped by signal_tick above (M16) */
+        return;
+    }
     if (!g_current || g_current == g_idle) {
         /* Idle: switch away as soon as anything is runnable. */
         if (g_current == g_idle && pick_next() != g_idle) {
@@ -580,6 +592,22 @@ static void task_become_zombie(task_t *t, int code, int sig)
     t->exit_code = code;
     t->exit_signal = sig;
     t->state = TASK_ZOMBIE;
+    t->stopped = 0;
+    t->cont_pending = 0;
+    t->job_seq++;
+    /* SIGCHLD to a Linux parent (M16; stop/cont notify the same
+     * way from compat.c). Default disposition drops it at
+     * delivery; a handler wakes a sleeping parent for EINTR. */
+    if (!t->is_thread && t->parent_pid > 0 &&
+        t->parent_pid != t->id) {
+        task_t *par = task_by_pid(t->parent_pid);
+        if (par && par->is_user &&
+            par->personality == PERSONALITY_LINUX) {
+            par->pending_signals |= 1ULL << (17 - 1);
+            if (par->state == TASK_SLEEPING)
+                par->state = TASK_RUNNABLE;
+        }
+    }
     /* RUSAGE_CHILDREN accounting: credit the parent (threads
      * are not waitable children and do not count). */
     if (!t->is_thread && t->parent_pid > 0 &&
@@ -751,11 +779,12 @@ int sched_snapshot(tushi_proc_info_t *out, int max)
     return n;
 }
 
-int task_wait_child_claim(int parent_pid, int pid, int *child_pid,
-                          int *code_out, int *signal_out,
-                          int *uid_out)
+int task_wait_child_peek(int parent_pid, int sel_kind, int sel_id,
+                         int want, wait_event_t *ev)
 {
     int found = 0;
+    wait_event_t stop_ev, cont_ev;
+    int have_stop = 0, have_cont = 0;
     uint64_t flags = hal_read_rflags();
     hal_cli();
     for (int i = 0; i < TASK_MAX; i++) {
@@ -763,26 +792,111 @@ int task_wait_child_claim(int parent_pid, int pid, int *child_pid,
         if (t->state == TASK_FREE || t->parent_pid != parent_pid ||
             t->is_thread)
             continue; /* threads are not wait4 children */
-        if (pid > 0 && t->id != pid)
+        if (sel_kind == WAIT_SEL_PID && t->id != sel_id)
+            continue;
+        if (sel_kind == WAIT_SEL_PGID && t->pgid != sel_id)
             continue;
         found = 1;
-        if (t->state == TASK_ZOMBIE) {
+        if ((want & WAIT_WANT_EXIT) && t->state == TASK_ZOMBIE) {
             t->state = TASK_REAPING; /* claim under cli */
-            *child_pid = t->id;
-            if (code_out)
-                *code_out = t->exit_code;
-            if (signal_out)
-                *signal_out = t->exit_signal;
-            if (uid_out)
-                *uid_out = t->uid;
+            ev->child_pid = t->id;
+            ev->kind = WAIT_EV_EXIT;
+            ev->code = t->exit_code;
+            ev->signal = t->exit_signal;
+            ev->uid = t->uid;
+            ev->seq = t->job_seq;
             if (flags & (1ULL << 9))
                 hal_sti();
             return 1;
         }
+        if ((want & WAIT_WANT_STOP) && t->stopped &&
+            !t->stop_reported && !have_stop) {
+            have_stop = 1;
+            stop_ev.child_pid = t->id;
+            stop_ev.kind = WAIT_EV_STOP;
+            stop_ev.code = 0;
+            stop_ev.signal = t->stop_signal;
+            stop_ev.uid = t->uid;
+            stop_ev.seq = t->job_seq;
+        }
+        if ((want & WAIT_WANT_CONT) && !t->stopped &&
+            t->cont_pending && !have_cont) {
+            have_cont = 1;
+            cont_ev.child_pid = t->id;
+            cont_ev.kind = WAIT_EV_CONT;
+            cont_ev.code = 0;
+            cont_ev.signal = 18; /* SIGCONT */
+            cont_ev.uid = t->uid;
+            cont_ev.seq = t->job_seq;
+        }
     }
     if (flags & (1ULL << 9))
         hal_sti();
+    /* Priority: exit (above) > stopped > continued. */
+    if (have_stop) {
+        *ev = stop_ev;
+        return 1;
+    }
+    if (have_cont) {
+        *ev = cont_ev;
+        return 1;
+    }
     return found ? 0 : -1;
+}
+
+int task_wait_child_commit(const wait_event_t *ev)
+{
+    if (ev->kind == WAIT_EV_EXIT) {
+        task_t *t = task_by_pid(ev->child_pid);
+        if (!t || t->state != TASK_REAPING)
+            return -1;
+        task_reap(t);
+        return 0;
+    }
+    uint64_t flags = hal_read_rflags();
+    hal_cli();
+    task_t *t = task_by_pid(ev->child_pid);
+    int ok = t && t->job_seq == ev->seq &&
+             ((ev->kind == WAIT_EV_STOP && t->stopped &&
+               !t->stop_reported) ||
+              (ev->kind == WAIT_EV_CONT && !t->stopped &&
+               t->cont_pending));
+    if (ok) {
+        if (ev->kind == WAIT_EV_STOP)
+            t->stop_reported = 1;
+        else
+            t->cont_pending = 0;
+    }
+    if (flags & (1ULL << 9))
+        hal_sti();
+    return ok ? 0 : -1;
+}
+
+void task_wait_child_abort(const wait_event_t *ev)
+{
+    if (ev->kind != WAIT_EV_EXIT)
+        return; /* stop/cont peek consumed nothing */
+    task_wait_child_unclaim(ev->child_pid);
+}
+
+int task_wait_child_claim(int parent_pid, int pid, int *child_pid,
+                          int *code_out, int *signal_out,
+                          int *uid_out)
+{
+    wait_event_t ev;
+    int rc = task_wait_child_peek(
+        parent_pid, pid > 0 ? WAIT_SEL_PID : WAIT_SEL_ANY, pid,
+        WAIT_WANT_EXIT, &ev);
+    if (rc == 1) {
+        *child_pid = ev.child_pid;
+        if (code_out)
+            *code_out = ev.code;
+        if (signal_out)
+            *signal_out = ev.signal;
+        if (uid_out)
+            *uid_out = ev.uid;
+    }
+    return rc;
 }
 
 void task_wait_child_unclaim(int child_pid)

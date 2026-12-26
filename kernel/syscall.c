@@ -487,6 +487,7 @@ static int64_t linux_err(int64_t native_ret)
     case TUSHI_ESPIPE: return -L_ESPIPE;
     case TUSHI_EMFILE: return -L_EMFILE;
     case TUSHI_ELOOP: return -L_ELOOP;
+    case TUSHI_ENODEV: return -19; /* ENODEV */
     default: return -L_EIO;
     }
 }
@@ -755,6 +756,48 @@ static int linux_resolve(task_t *t, int64_t dirfd, uint64_t user_path,
     return 0;
 }
 
+/* POSIX shm (M16): musl shm_open opens /dev/shm/<name> and
+ * shm_unlink unlinks it. /dev is a read-only virtual namespace,
+ * so a valid shm name redirects to a real TushiFS file
+ * /tmp/.shm-<name>: ftruncate/mmap MAP_SHARED/msync then run
+ * on the true file-backed shared mapping, with file mode and
+ * O_CREAT/O_EXCL semantics from the normal open path. Declared
+ * limits: the object persists in /tmp across reboots (no
+ * tmpfs), /dev/shm itself is not listable/stat-able, name max
+ * 64 chars without '/'. Returns 1 when redirected, 0 when the
+ * path is not a shm path, negative errno for a bad shm name. */
+static int linux_shm_redirect(char *path)
+{
+    static const char prefix[] = "/dev/shm/";
+    for (int i = 0; prefix[i]; i++)
+        if (path[i] != prefix[i])
+            return 0;
+    const char *name = path + sizeof(prefix) - 1;
+    int n = 0;
+    while (name[n]) {
+        if (name[n] == '/')
+            return -L_EINVAL;
+        n++;
+    }
+    if (n == 0 || n > 64 ||
+        (n == 1 && name[0] == '.') ||
+        (n == 2 && name[0] == '.' && name[1] == '.'))
+        return -L_EINVAL;
+    char out[128];
+    const char *pre = "/tmp/.shm-";
+    int i = 0;
+    while (pre[i]) {
+        out[i] = pre[i];
+        i++;
+    }
+    for (int j = 0; j < n; j++)
+        out[i++] = name[j];
+    out[i] = '\0';
+    for (int j = 0; j <= i; j++)
+        path[j] = out[j];
+    return 1;
+}
+
 /* Linux open flags -> native. access mode in low 2 bits.
  * dirfd is AT_FDCWD or a real directory fd (M12); mode is the
  * creation mode (masked by umask in the VFS). */
@@ -801,6 +844,9 @@ static int64_t linux_open_at(task_t *t, int64_t dirfd,
     if (rc == -2)
         return -L_ENOENT;
     if (rc != 0)
+        return rc;
+    rc = linux_shm_redirect(path); /* shm_open (M16) */
+    if (rc < 0)
         return rc;
     if ((lflags & 0200) && (lflags & 0100)) { /* O_EXCL|O_CREAT:
         lstat, so even a dangling symlink counts as existing */
@@ -989,43 +1035,64 @@ static int64_t linux_write_all(uint64_t fd, uint64_t buf, uint64_t len)
 static int64_t linux_wait4(task_t *t, int64_t pid, uint64_t user_status,
                            uint64_t options, uint64_t user_rusage)
 {
-    if (options & ~1ULL) /* only WNOHANG; WUNTRACED unsupported */
+    /* WNOHANG|WUNTRACED|WCONTINUED (M16 job control). */
+    if (options & ~(uint64_t)(1 | 2 | 8))
         return -L_EINVAL;
-    if (pid == 0 || pid < -1)
-        return -L_ENOSYS; /* process groups not tracked */
-    if (pid > 0x7fffffffLL)
-        return -L_ECHILD; /* never truncate a hostile pid */
+    int sel_kind, sel_id;
+    if (pid > 0) {
+        if (pid > 0x7fffffffLL)
+            return -L_ECHILD; /* never truncate a hostile pid */
+        sel_kind = WAIT_SEL_PID;
+        sel_id = (int)pid;
+    } else if (pid == 0) {
+        sel_kind = WAIT_SEL_PGID; /* caller's process group */
+        sel_id = t->pgid;
+    } else if (pid == -1) {
+        sel_kind = WAIT_SEL_ANY;
+        sel_id = 0;
+    } else {
+        if (pid < -0x7fffffffLL)
+            return -L_ECHILD;
+        sel_kind = WAIT_SEL_PGID;
+        sel_id = (int)-pid;
+    }
     if (user_status && !user_range_writable(user_status, 4))
         return -L_EFAULT;
     if (user_rusage && !user_range_writable(user_rusage, 144))
         return -L_EFAULT;
+    int want = WAIT_WANT_EXIT |
+               ((options & 2) ? WAIT_WANT_STOP : 0) |
+               ((options & 8) ? WAIT_WANT_CONT : 0);
     for (;;) {
-        int child = 0, code = 0, sig = 0, uid = 0;
-        /* Claim (not reap) first: if copying the status out
-         * fails, unclaim and the child stays waitable instead
-         * of the status being lost with the reap (review). */
-        int rc = task_wait_child_claim(t->id, (int)pid, &child,
-                                       &code, &sig, &uid);
+        wait_event_t ev;
+        int rc = task_wait_child_peek(t->tgid, sel_kind, sel_id,
+                                      want, &ev);
         if (rc < 0)
             return -L_ECHILD;
         if (rc == 1) {
-            if (user_status) {
-                int32_t status = sig ? sig : ((code & 0xff) << 8);
-                if (copy_to_user(user_status, &status, 4) != 0) {
-                    task_wait_child_unclaim(child);
-                    return -L_EFAULT;
-                }
+            int32_t status = ev.kind == WAIT_EV_STOP
+                                 ? ((ev.signal << 8) | 0x7f)
+                             : ev.kind == WAIT_EV_CONT
+                                 ? 0xffff
+                             : ev.signal ? ev.signal
+                                         : ((ev.code & 0xff) << 8);
+            if (user_status &&
+                copy_to_user(user_status, &status, 4) != 0) {
+                task_wait_child_abort(&ev);
+                return -L_EFAULT; /* status not lost */
             }
             if (user_rusage) {
                 uint8_t zero[144];
                 memset(zero, 0, sizeof(zero));
-                if (copy_to_user(user_rusage, zero, sizeof(zero)) != 0) {
-                    task_wait_child_unclaim(child);
+                if (copy_to_user(user_rusage, zero,
+                                 sizeof(zero)) != 0) {
+                    task_wait_child_abort(&ev);
                     return -L_EFAULT;
                 }
             }
-            task_wait_child_finish(child);
-            return child;
+            if (task_wait_child_commit(&ev) != 0)
+                continue; /* raced a transition: re-peek */
+            return ev.child_pid;
         }
         if (options & 1) /* WNOHANG */
             return 0;
@@ -1694,30 +1761,41 @@ static int64_t linux_execve(task_t *t, uint64_t user_path,
     return linux_err(erc);
 }
 
-/* waitid: P_ALL/P_PID, WEXITED|WNOHANG. WSTOPPED/WCONTINUED
- * have no job control behind them: EINVAL, declared. */
+/* waitid (M16): P_ALL/P_PID/P_PGID, WEXITED/WSTOPPED/
+ * WCONTINUED + WNOHANG, siginfo CLD_* codes. WNOWAIT is
+ * EINVAL declared (no peek-without-consume contract). */
 static int64_t linux_waitid(task_t *t, uint64_t idtype, uint64_t id,
                             uint64_t user_info, uint64_t options)
 {
-    if (options & ~(uint64_t)(4 /* WEXITED */ | 1 /* WNOHANG */))
+    if (options & ~(uint64_t)(1 | 2 | 4 | 8))
         return -L_EINVAL;
-    if (!(options & 4))
+    if (!(options & (2 | 4 | 8)))
         return -L_EINVAL;
-    int64_t pid;
-    if (idtype == 0) /* P_ALL */
-        pid = -1;
-    else if (idtype == 1) { /* P_PID */
+    int sel_kind, sel_id;
+    if (idtype == 0) { /* P_ALL */
+        sel_kind = WAIT_SEL_ANY;
+        sel_id = 0;
+    } else if (idtype == 1) { /* P_PID */
         if (id > 0x7fffffffULL)
             return -L_ECHILD;
-        pid = (int64_t)id;
+        sel_kind = WAIT_SEL_PID;
+        sel_id = (int)id;
+    } else if (idtype == 2) { /* P_PGID: id 0 = caller's group */
+        if (id > 0x7fffffffULL)
+            return -L_ECHILD;
+        sel_kind = WAIT_SEL_PGID;
+        sel_id = id ? (int)id : t->pgid;
     } else
-        return -L_ENOSYS; /* P_PGID: no process groups */
+        return -L_EINVAL;
     if (user_info && !user_range_writable(user_info, 128))
         return -L_EFAULT;
+    int want = ((options & 4) ? WAIT_WANT_EXIT : 0) |
+               ((options & 2) ? WAIT_WANT_STOP : 0) |
+               ((options & 8) ? WAIT_WANT_CONT : 0);
     for (;;) {
-        int child = 0, code = 0, sig = 0, child_uid = 0;
-        int rc = task_wait_child_claim(t->id, (int)pid, &child,
-                                       &code, &sig, &child_uid);
+        wait_event_t ev;
+        int rc = task_wait_child_peek(t->tgid, sel_kind, sel_id,
+                                      want, &ev);
         if (rc < 0)
             return -L_ECHILD;
         if (rc == 1) {
@@ -1725,29 +1803,38 @@ static int64_t linux_waitid(task_t *t, uint64_t idtype, uint64_t id,
                 uint8_t info[128];
                 memset(info, 0, sizeof(info));
                 int32_t signo = 17; /* SIGCHLD */
-                int32_t si_code = sig ? 2 /* CLD_KILLED */
-                                      : 1 /* CLD_EXITED */;
-                int32_t si_pid = child;
-                int32_t si_uid = child_uid; /* child's uid */
-                int32_t si_status = sig ? sig : (code & 0xff);
+                int32_t si_code =
+                    ev.kind == WAIT_EV_STOP ? 5 /* CLD_STOPPED */
+                    : ev.kind == WAIT_EV_CONT ? 6 /* CLD_CONTINUED */
+                    : ev.signal ? 2 /* CLD_KILLED */
+                                : 1; /* CLD_EXITED */
+                int32_t si_pid = ev.child_pid;
+                int32_t si_uid = ev.uid; /* child's uid */
+                int32_t si_status =
+                    ev.kind == WAIT_EV_EXIT && !ev.signal
+                        ? (ev.code & 0xff)
+                        : ev.signal;
                 memcpy(info + 0, &signo, 4);
                 memcpy(info + 8, &si_code, 4);
                 memcpy(info + 16, &si_pid, 4);
                 memcpy(info + 20, &si_uid, 4);
                 memcpy(info + 24, &si_status, 4);
-                if (copy_to_user(user_info, info, sizeof(info)) != 0) {
-                    task_wait_child_unclaim(child);
+                if (copy_to_user(user_info, info,
+                                 sizeof(info)) != 0) {
+                    task_wait_child_abort(&ev);
                     return -L_EFAULT; /* status not lost */
                 }
             }
-            task_wait_child_finish(child);
+            if (task_wait_child_commit(&ev) != 0)
+                continue; /* raced a transition: re-peek */
             return 0;
         }
         if (options & 1) { /* WNOHANG: zeroed siginfo */
             if (user_info) {
                 uint8_t info[128];
                 memset(info, 0, sizeof(info));
-                if (copy_to_user(user_info, info, sizeof(info)) != 0)
+                if (copy_to_user(user_info, info,
+                                 sizeof(info)) != 0)
                     return -L_EFAULT;
             }
             return 0;
@@ -2203,20 +2290,32 @@ static int64_t linux_dispatch(syscall_frame_t *f)
     }
     case 9: { /* mmap (M13: MAP_FIXED/NOREPLACE for ld-musl) */
         uint64_t len = a2, prot = a3, flags = a4;
-        if (flags & 0x01) { /* MAP_SHARED: memfd only (Wayland
-                               wl_shm pool); file MAP_SHARED is
-                               still honest ENOSYS */
+        if (flags & 0x01) { /* MAP_SHARED: memfd (Wayland) or
+                               regular file page cache (M16) */
             if (flags & 0x20)
-                return -L_ENOSYS; /* MAP_SHARED|ANON unsupported */
+                return -L_ENOSYS; /* MAP_SHARED|ANON declared */
+            if (flags & ~(uint64_t)(0x01 | 0x10 | 0x100000))
+                return -L_EINVAL;
+            if (flags & (0x10 | 0x100000))
+                return -L_ENOSYS; /* SHARED|FIXED declared */
             int mfd = linux_fd_arg(t, a5);
             if (mfd < 0)
                 return -L_EBADF;
-            wl_memfd_t *m = wl_memfd_of(t, mfd);
-            if (!m)
-                return -L_ENOSYS;
             if (prot & ~7ULL)
                 return -L_EINVAL;
-            return wl_memfd_mmap(t, m, len, a6);
+            wl_memfd_t *m = wl_memfd_of(t, mfd);
+            if (m)
+                return wl_memfd_mmap(t, m, len, a6);
+            uint64_t nprot = 0;
+            if (prot & 1)
+                nprot |= TUSHI_PROT_READ;
+            if (prot & 2)
+                nprot |= TUSHI_PROT_WRITE;
+            if (prot & 4)
+                nprot |= TUSHI_PROT_EXEC;
+            int64_t r = process_mmap_shared_file(mfd, a6, len,
+                                                 nprot);
+            return r < 0 ? linux_err(r) : r;
         }
         if (!(flags & 0x02)) /* MAP_PRIVATE required */
             return -L_EINVAL;
@@ -2301,6 +2400,13 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         }
         return linux_err(process_munmap(a1, a2));
     }
+    case 26: { /* msync (M16): writeback of MAP_SHARED pages */
+        if (a3 & ~(uint64_t)(1 | 2 | 4))
+            return -L_EINVAL;
+        if ((a3 & 1) && (a3 & 4))
+            return -L_EINVAL; /* MS_ASYNC|MS_SYNC */
+        return linux_err(process_msync(a1, a2));
+    }
     case 12: /* brk */
         return process_brk(a1);
     case 13: { /* rt_sigaction */
@@ -2382,6 +2488,57 @@ static int64_t linux_dispatch(syscall_frame_t *f)
             int32_t v = (int32_t)n;
             if (copy_to_user(a3, &v, 4) != 0)
                 return -L_EFAULT;
+            return 0;
+        }
+        if (a2 == 0x540F || a2 == 0x5410) {
+            /* TIOCGPGRP/TIOCSPGRP (M16 job control on the
+             * serial console). tcgetpgrp/tcsetpgrp in musl. */
+            int v = fd_pin(t, fd, NULL);
+            int is_console = FD_IS_CONSOLE(v) ||
+                             (v >= 0 && vfs_fd_is_tty_idx(v));
+            fd_unpin(v);
+            if (!is_console)
+                return -L_ENOTTY;
+            if (a2 == 0x540F) {
+                int fg = tty_fg_pgrp();
+                int32_t out = fg ? fg : t->pgid; /* unclaimed
+                    console: caller's group, declared */
+                if (copy_to_user(a3, &out, 4) != 0)
+                    return -L_EFAULT;
+                return 0;
+            }
+            int32_t want;
+            if (copy_from_user(&want, a3, 4) != 0)
+                return -L_EFAULT;
+            if (want <= 0)
+                return -L_EINVAL;
+            int exists = 0, same_session = 0;
+            for (int i = 0; i < TASK_MAX; i++) {
+                task_t *o = task_by_index(i);
+                if (o && o->is_user && o->pgid == want &&
+                    o->state != TASK_ZOMBIE &&
+                    o->state != TASK_REAPING) {
+                    exists = 1;
+                    if (o->sid == t->sid)
+                        same_session = 1;
+                }
+            }
+            if (!exists)
+                return -L_ESRCH;
+            if (!same_session)
+                return -L_EPERM;
+            int fg = tty_fg_pgrp();
+            if (fg && t->pgid != fg &&
+                !signal_blocked_or_ignored(t, 22 /* SIGTTOU */)) {
+                /* Background tcsetpgrp: SIGTTOU stops the
+                 * caller; the call does not take effect. When
+                 * SIGTTOU is blocked/ignored it proceeds
+                 * (POSIX). No TOSTOP: termios absent, declared,
+                 * so background writes never raise SIGTTOU. */
+                signal_send(t, 22);
+                return -L_EINTR;
+            }
+            tty_set_fg_pgrp(want);
             return 0;
         }
         return -L_ENOTTY; /* no termios, honest */
@@ -2882,21 +3039,52 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         task_exit((int)a1);
     case 61: /* wait4 */
         return linux_wait4(t, (int64_t)a1, a2, a3, a4);
-    case 62: { /* kill */
+    case 62: { /* kill (M16: pid 0 = own group, -1 = all
+                   permitted except init/self, <-1 = group) */
         int64_t pid = (int64_t)a1;
         if (a2 > 31)
             return -L_EINVAL;
         int sig = (int)a2;
-        if (pid <= 0)
-            return -L_ENOSYS; /* no process groups */
-        if (pid > 0x7fffffffLL)
+        if (pid > 0) {
+            if (pid > 0x7fffffffLL)
+                return -L_ESRCH;
+            task_t *dst = task_by_pid((int)pid);
+            if (!dst || dst->state == TASK_ZOMBIE ||
+                dst->state == TASK_REAPING)
+                return -L_ESRCH;
+            if (!linux_kill_perm(t, dst))
+                return -L_EPERM;
+            return linux_err(signal_send(dst, sig));
+        }
+        if (pid < -0x7fffffffLL)
             return -L_ESRCH;
-        task_t *dst = task_by_pid((int)pid);
-        if (!dst || dst->state == TASK_ZOMBIE)
+        int want_pgid = pid == 0 ? t->pgid : (int)-pid;
+        int found = 0, sent = 0, last_err = 0;
+        for (int i = 0; i < TASK_MAX; i++) {
+            task_t *dst = task_by_index(i);
+            if (!dst || !dst->is_user || dst->is_thread ||
+                dst->state == TASK_ZOMBIE ||
+                dst->state == TASK_REAPING || dst->id == 1)
+                continue;
+            if (pid == -1) {
+                if (dst->tgid == t->tgid)
+                    continue; /* broadcast excludes self */
+            } else if (dst->pgid != want_pgid)
+                continue;
+            found = 1;
+            if (!linux_kill_perm(t, dst))
+                continue;
+            int rc = signal_send(dst, sig);
+            if (rc == 0)
+                sent++;
+            else
+                last_err = rc;
+        }
+        if (!found)
             return -L_ESRCH;
-        if (!linux_kill_perm(t, dst))
-            return -L_EPERM;
-        return linux_err(signal_send(dst, sig));
+        if (!sent)
+            return last_err ? linux_err(last_err) : -L_EPERM;
+        return 0;
     }
     case 63: { /* uname */
         char buf[6 * 65];
@@ -3049,6 +3237,11 @@ static int64_t linux_dispatch(syscall_frame_t *f)
             return -L_ENOENT;
         if (rc != 0)
             return rc;
+        if (num == 87) { /* shm_unlink (M16) */
+            rc = linux_shm_redirect(path);
+            if (rc < 0)
+                return rc;
+        }
         return linux_err(vfs_unlink_path(t, path, num == 84 ? 1 : 0));
     }
     case 82: { /* rename */
@@ -3237,6 +3430,87 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         return 0;
     case 110: /* getppid */
         return t->parent_pid;
+    case 109: { /* setpgid (M16) */
+        int64_t pid = (int64_t)a1, pgid = (int64_t)a2;
+        if (pid < 0 || pid > 0x7fffffffLL || pgid < 0 ||
+            pgid > 0x7fffffffLL)
+            return -L_EINVAL;
+        task_t *dst = pid == 0 ? task_by_pid(t->tgid)
+                               : task_by_pid((int)pid);
+        if (!dst || !dst->is_user || dst->is_thread ||
+            dst->state == TASK_ZOMBIE ||
+            dst->state == TASK_REAPING)
+            return -L_ESRCH;
+        if (dst->tgid != t->tgid && dst->parent_pid != t->tgid)
+            return -L_ESRCH; /* self or own child only */
+        if (dst->sid != t->sid)
+            return -L_EPERM; /* different session */
+        if (dst->pgid == dst->id && dst->sid == dst->id)
+            return -L_EPERM; /* session leader */
+        if (dst->tgid != t->tgid && dst->did_exec)
+            return -L_EACCES; /* child already exec'd */
+        int new_pgid = pgid == 0 ? dst->id : (int)pgid;
+        if (new_pgid != dst->id) {
+            /* Target group must exist in the same session. */
+            int exists = 0;
+            for (int i = 0; i < TASK_MAX; i++) {
+                task_t *o = task_by_index(i);
+                if (o && o->is_user && o->pgid == new_pgid &&
+                    o->sid == dst->sid &&
+                    o->state != TASK_ZOMBIE &&
+                    o->state != TASK_REAPING)
+                    exists = 1;
+            }
+            if (!exists)
+                return -L_EPERM;
+        }
+        for (int i = 0; i < TASK_MAX; i++) {
+            task_t *o = task_by_index(i);
+            if (o && o->is_user && o->tgid == dst->tgid &&
+                o->proc == dst->proc)
+                o->pgid = new_pgid;
+        }
+        return 0;
+    }
+    case 111: /* getpgrp */
+        return t->pgid;
+    case 112: { /* setsid (M16): new session+group, detach tty */
+        if (t->pgid == t->tgid)
+            return -L_EPERM; /* process group leader */
+        for (int i = 0; i < TASK_MAX; i++) {
+            task_t *o = task_by_index(i);
+            if (o && o->is_user && o->tgid == t->tgid &&
+                o->proc == t->proc) {
+                o->pgid = t->tgid;
+                o->sid = t->tgid;
+            }
+        }
+        if (tty_fg_pgrp() == t->tgid)
+            tty_set_fg_pgrp(0);
+        return t->tgid;
+    }
+    case 121: { /* getpgid */
+        int64_t pid = (int64_t)a1;
+        if (pid < 0 || pid > 0x7fffffffLL)
+            return -L_ESRCH;
+        task_t *dst = pid == 0 ? t : task_by_pid((int)pid);
+        if (!dst || !dst->is_user ||
+            dst->state == TASK_ZOMBIE ||
+            dst->state == TASK_REAPING)
+            return -L_ESRCH;
+        return dst->pgid;
+    }
+    case 124: { /* getsid */
+        int64_t pid = (int64_t)a1;
+        if (pid < 0 || pid > 0x7fffffffLL)
+            return -L_ESRCH;
+        task_t *dst = pid == 0 ? t : task_by_pid((int)pid);
+        if (!dst || !dst->is_user ||
+            dst->state == TASK_ZOMBIE ||
+            dst->state == TASK_REAPING)
+            return -L_ESRCH;
+        return dst->sid;
+    }
     case 127: { /* rt_sigpending */
         if (a2 != 8)
             return -L_EINVAL;
@@ -3299,8 +3573,10 @@ static int64_t linux_dispatch(syscall_frame_t *f)
             return -L_EPERM;
         return linux_err(signal_send(dst, (int)a2));
     }
-    case 202: { /* futex */
+    case 202: { /* futex (M16: process-shared when
+                   FUTEX_PRIVATE_FLAG is absent) */
         int op = (int)(a2 & 0x7f);
+        int shared = !(a2 & 128);
         if (op == 0 || op == 9) { /* WAIT / WAIT_BITSET */
             uint64_t timeout = UINT64_MAX;
             if (a4) {
@@ -3311,13 +3587,14 @@ static int64_t linux_dispatch(syscall_frame_t *f)
                               ? (1ULL << 40)
                               : ts[0] * 100 + ts[1] / 10000000ULL;
             }
-            int64_t rc = futex_wait(a1, (uint32_t)a3, timeout);
+            int64_t rc = futex_wait(a1, (uint32_t)a3, timeout,
+                                    shared);
             if (rc == 1)
                 return -L_ETIMEDOUT;
             return linux_err(rc);
         }
         if (op == 1 || op == 10) /* WAKE / WAKE_BITSET */
-            return linux_err(futex_wake(a1, (int)a3));
+            return linux_err(futex_wake(a1, (int)a3, shared));
         return -L_ENOSYS;
     }
     case 217: { /* getdents64 */
@@ -3457,6 +3734,9 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         if (rc == -2)
             return -L_ENOENT;
         if (rc != 0)
+            return rc;
+        rc = linux_shm_redirect(path); /* shm_unlink (M16) */
+        if (rc < 0)
             return rc;
         return linux_err(vfs_unlink_path(t, path,
                                          (a3 & 0x200) ? 1 : 0));

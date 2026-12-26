@@ -118,16 +118,20 @@ suo SA_RESTORER.
 ## Limiti runtime dichiarati
 
 glibc provata solo per le app nominate sotto (track C);
-MAP_SHARED ENOSYS (niente
-tracking frame condiviso: pthread process-shared non provato);
-futex solo privati (processo, indirizzo), robust list
+MAP_SHARED file vero M16 (page cache, writeback
+msync/munmap/exec/exit; anon/FIXED ENOSYS, oltre EOF zeri
+non SIGBUS, read/write incoerenti fino a writeback, shm
+POSIX su file /tmp/.shm-* persistente); futex privati e
+process-shared (frame fisico, mutex pshared provato),
+robust list
 memorizzata mai percorsa (owner-death non recuperata); niente
 setuid/setgid memorizzati mai onorati, uid/gid unici (euid=uid), niente
 supplementary groups reali, getrandom non crittografico, clock
 monotonic a tick 10 ms, fd max 32 per processo, path max 127
 char, stack main 32 KiB fisso, MAP_FIXED solo in arena mmap e
-finestra brk (dichiarato), hint mmap ignorato, mmap file =
-copia privata (niente write-back), /proc snapshot a open senza
+finestra brk (dichiarato), hint mmap ignorato, mmap file MAP_PRIVATE =
+copia privata (niente write-back), MAP_SHARED = page cache
+con write-back (M16), /proc snapshot a open senza
 self/exe/fd/maps, /dev namespace read-only e tty senza termios,
 hardlink EPERM (symlink veri M14). IPC/socket (track D): epoll/eventfd/timerfd/
 signalfd/select/pselect veri; AF_UNIX stream+dgram con path VFS

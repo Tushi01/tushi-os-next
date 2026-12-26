@@ -26,14 +26,14 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 | 6 | lstat | IMPLEMENTATA+TESTATA | link finale non seguito (M14), S_IFLNK+size target | ENOENT | musl-userspace/linux-m12 |
 | 7 | poll | IMPLEMENTATA+TESTATA | POLLIN/OUT/HUP/ERR/NVAL | EFAULT EINTR EINVAL | linux-posix |
 | 8 | lseek | IMPLEMENTATA+TESTATA | pipe/console ESPIPE | EBADF EINVAL ESPIPE | linux-posix |
-| 9 | mmap | IMPLEMENTATA+TESTATA | anon+file MAP_PRIVATE (copia); MAP_FIXED/NOREPLACE in arena+finestra brk (M13, segmenti ld-musl); DENYWRITE/EXECUTABLE/LOCKED accettati (track C, segmenti ld-linux MAP_COPY: copia privata, deny-write sul file non modellato dichiarato); MAP_SHARED solo su memfd (shm nativo vero, Wayland), SHARED file/anon ENOSYS dichiarato; hint ignorato; flag ignoti EINVAL | EINVAL ENOMEM EBADF EEXIST ENOSYS | musl-dyn-*/musl-syscall/linux-posix |
+| 9 | mmap | IMPLEMENTATA+TESTATA | anon+file MAP_PRIVATE (copia); MAP_FIXED/NOREPLACE in arena+finestra brk (M13, segmenti ld-musl); DENYWRITE/EXECUTABLE/LOCKED accettati (track C); MAP_SHARED su memfd (Wayland) e su file regolare vero (M16: page cache kernel per (path,inode), frame condivisi tra processi, writeback msync/munmap/exec/exit cappato a size corrente, max 4MiB/8 mapping, PROT_WRITE richiede fd scrivibile EACCES, solo file regolari ENODEV); SHARED anon/FIXED ENOSYS dichiarato; hint ignorato; flag ignoti EINVAL | EINVAL ENOMEM EBADF EEXIST ENOSYS EACCES ENODEV | musl-dyn-*/musl-jobctl |
 | 10 | mprotect | IMPLEMENTATA+TESTATA | incl PROT_NONE; W+X EINVAL | EINVAL ENOMEM | linux-posix |
-| 11 | munmap | IMPLEMENTATA+TESTATA | arena mmap + finestra brk; parziale ok | EINVAL | musl-*/linux-posix |
+| 11 | munmap | IMPLEMENTATA+TESTATA | arena mmap + finestra brk; parziale ok; MAP_SHARED solo whole-mapping con writeback (parziale EINVAL dichiarato M16) | EINVAL | musl-*/musl-jobctl |
 | 12 | brk | IMPLEMENTATA+TESTATA | fallimento ritorna break vecchio | - | linux-hello |
 | 13 | rt_sigaction | IMPLEMENTATA+TESTATA | handler/mask/restorer; KILL/STOP EINVAL | EINVAL EFAULT | linux-posix |
 | 14 | rt_sigprocmask | IMPLEMENTATA+TESTATA | BLOCK/UNBLOCK/SETMASK | EINVAL EFAULT | linux-posix |
 | 15 | rt_sigreturn | IMPLEMENTATA+TESTATA | frame ucontext gregset | EFAULT | linux-posix |
-| 16 | ioctl | IMPLEMENTATA+TESTATA | TIOCGWINSZ console+/dev/tty, FIONREAD console/tty; TCGETS ENOTTY (niente termios, isatty vero (musl sonda TIOCGWINSZ), TCGETS ENOTTY dichiarato) | EBADF ENOTTY EFAULT | musl-userspace/linux-posix |
+| 16 | ioctl | IMPLEMENTATA+TESTATA | TIOCGWINSZ/FIONREAD console+/dev/tty; TIOCGPGRP/TIOCSPGRP job control M16 (fg group console, SIGTTOU da background se non bloccato/ignorato, gruppo altra sessione EPERM, inesistente ESRCH); TCGETS ENOTTY (niente termios/TOSTOP, isatty vero) | EBADF ENOTTY EFAULT EPERM ESRCH EINTR | musl-userspace/musl-jobctl |
 | 17 | pread64 | IMPLEMENTATA+TESTATA | offset non si muove; write-only EBADF; fd invalido EBADF, pipe/console ESPIPE; buffer su stack kernel | EBADF ESPIPE EFAULT | linux-m12/linux-posix |
 | 18 | pwrite64 | IMPLEMENTATA+TESTATA | offset NON si muove (fix M11); buffer su stack kernel | EBADF ESPIPE EFAULT | linux-m12 |
 | 19 | readv | IMPLEMENTATA+TESTATA | max 64 iov | EFAULT EBADF | musl stdio |
@@ -41,6 +41,7 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 | 21 | access | IMPLEMENTATA+TESTATA | perm uid/gid reali, cwd, segue symlink, W_OK su root ro EROFS | ENOENT EACCES EROFS | musl-userspace/linux-m12 |
 | 22 | pipe | IMPLEMENTATA+TESTATA |  | ENOMEM | linux-posix |
 | 24 | sched_yield | IMPLEMENTATA NON TESTATA |  | - | - |
+| 26 | msync | IMPLEMENTATA+TESTATA | writeback vero pagine MAP_SHARED nel range (M16); MS_ASYNC/MS_SYNC/MS_INVALIDATE validati, ASYNC+SYNC EINVAL; range non mappato ENOMEM | EINVAL ENOMEM | musl-jobctl |
 | 25 | mremap | IMPLEMENTATA+TESTATA | arena: shrink in place, grow MAYMOVE+copy, bounce su stack kernel | EINVAL ENOMEM EFAULT | linux-m12 |
 | 27 | mincore | IMPLEMENTATA+TESTATA | bit0 present vero (walk PTE); PROT_NONE=0; pagina non mappata ENOMEM; addr non allineato EINVAL | EINVAL ENOMEM EFAULT | glibc-fileio/grep-sys |
 | 28 | madvise | IMPLEMENTATA+TESTATA | DONTNEED/FREE azzerano arena anonima (M13); advisory noti 0-4,10-25 no-op su range validato; REMOVE ENOSYS; ignoti EINVAL | EINVAL ENOMEM ENOSYS | musl-syscall/linux-m12 |
@@ -70,12 +71,12 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 | 284/290 | eventfd/eventfd2 | IMPLEMENTATA+TESTATA | contatore u64, SEMAPHORE, NONBLOCK/CLOEXEC, overflow EAGAIN/blocco, len<8 EINVAL | EINVAL EAGAIN EINTR | musl-epoll |
 | 319 | memfd_create | IMPLEMENTATA+TESTATA | ftruncate alloca shm nativo (max 8MiB, no resize EINVAL), mmap MAP_SHARED stessa memoria del desktop; sealing ENOSYS; fork con memfd aperto ENOSYS dichiarato | EINVAL ENOMEM | musl-wayland |
 | 56 | clone | IMPLEMENTATA+TESTATA | thread VM|FS|FILES(condivisa M13)|SIGHAND|THREAD|SYSVSEM|SETTLS|*SETTID|CLEARTID|DETACHED; fork con stack e shape posix_spawn VM|VFORK=fork eager dichiarato; VM senza VFORK/THREAD ENOSYS; durante exec EAGAIN (gate) | EINVAL ENOSYS ENOMEM EAGAIN | musl-pthread/musl-proc/linux-m12 |
-| 57 | fork | IMPLEMENTATA+TESTATA | eager copy, fd offset condiviso, pending non ereditati; fb/shm ENOSYS; durante exec EAGAIN (gate) | ENOMEM ENOSYS EAGAIN | linux-posix/linux-m12 |
+| 57 | fork | IMPLEMENTATA+TESTATA | eager copy, fd offset condiviso, pending non ereditati, pgid/sid ereditati, MAP_SHARED file ereditato stessi frame/VA (M16); fb/shm nativo ENOSYS; durante exec EAGAIN (gate) | ENOMEM ENOSYS EAGAIN | linux-posix/musl-jobctl |
 | 58 | vfork | IMPLEMENTATA+TESTATA | =fork, padre non sospeso (dichiarato) | ENOMEM EAGAIN | linux-m12 |
 | 59 | execve | IMPLEMENTATA+TESTATA | replace-image, rollback totale pre-load, argv/envp/auxv completa, PT_INTERP generalizzato VFS (ld-tushi/ld-musl/qualsiasi, negativi ENOENT/ENOEXEC/EACCES provati M13), static-PIE ET_DYN, CLOEXEC, handler reset/IGN, caps azzerate al commit, de-exec con re-scan SIGKILL senza timeout, gate clone/fork EAGAIN; non-leader/fb/shm ENOSYS | ENOENT ENOEXEC EACCES EFAULT EAGAIN | musl-proc/linux-m12 |
 | 60 | exit | IMPLEMENTATA+TESTATA | solo thread |  | linux-posix |
-| 61 | wait4 | IMPLEMENTATA+TESTATA | WNOHANG; rusage azzerata; pid<=0 ENOSYS; pid ostile ECHILD; EFAULT su status non perde il figlio (claim) | ECHILD EINVAL EFAULT | linux-posix/linux-m12 |
-| 62 | kill | IMPLEMENTATA+TESTATA | perm uid; pid<=0 ENOSYS (niente pgrp) | ESRCH EPERM EINVAL | linux-posix |
+| 61 | wait4 | IMPLEMENTATA+TESTATA | WNOHANG/WUNTRACED/WCONTINUED (M16, status stop (sig<<8)\|0x7f, cont 0xffff, riportati una volta); pid 0=gruppo caller, <-1=gruppo; rusage azzerata; pid ostile ECHILD; EFAULT non perde lo status (peek/commit) | ECHILD EINVAL EFAULT EINTR | linux-m12/musl-jobctl |
+| 62 | kill | IMPLEMENTATA+TESTATA | perm uid; pid 0=gruppo proprio, -1=broadcast permessi eccetto init/self, <-1=gruppo (M16), ESRCH nessun target, EPERM nessuno permesso; SIGSTOP/TSTP/TTIN/TTOU fermano davvero il thread-group, SIGCONT riprende anche bloccato/ignorato, SIGKILL uccide fermato | ESRCH EPERM EINVAL ENOSYS | linux-posix/musl-jobctl |
 | 63 | uname | IMPLEMENTATA+TESTATA | TushiOS x86_64 | EFAULT | linux-hello |
 | 72 | fcntl | IMPLEMENTATA+TESTATA | DUPFD(_CLOEXEC) GETFD SETFD GETFL SETFL(nonblock); GETLK/SETLK/SETLKW lock POSIX byte-range veri (owner tgid, chiave inode, conflitto EAGAIN, SETLKW poll+EINTR; semplificazioni dichiarate in syscall.c: reap lazy a owner morto, niente split range, niente deadlock detection); resto ENOSYS | EBADF EINVAL EAGAIN ENOLCK EINTR ENOSYS | linux-posix, sqlite-test (BUSY da contender forkato) |
 | 74 | fsync | IMPLEMENTATA+TESTATA | flush device; pipe/char-dev EINVAL, console/proc 0 | EBADF EINVAL | musl-userspace/linux-m12 |
@@ -95,7 +96,12 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 | 106 | setgid | IMPLEMENTATA NON TESTATA | root only | EPERM EINVAL | - |
 | 107 | geteuid | IMPLEMENTATA NON TESTATA | =uid (niente euid separato) |  | - |
 | 108 | getegid | IMPLEMENTATA NON TESTATA | =gid |  | - |
+| 109 | setpgid | IMPLEMENTATA+TESTATA | self/figlio, stessa sessione, session leader EPERM, figlio exec EACCES, gruppo target esistente stessa sessione o nuovo (M16) | ESRCH EPERM EACCES EINVAL | musl-jobctl |
 | 110 | getppid | IMPLEMENTATA NON TESTATA |  | - | - |
+| 111 | getpgrp | IMPLEMENTATA+TESTATA | pgid vero (M16) | - | musl-jobctl |
+| 112 | setsid | IMPLEMENTATA+TESTATA | nuova sessione+gruppo, leader EPERM (M16) | EPERM | musl-jobctl |
+| 121 | getpgid | IMPLEMENTATA+TESTATA | 0=self, altro pid, ESRCH inesistente (M16) | ESRCH | musl-jobctl |
+| 124 | getsid | IMPLEMENTATA+TESTATA | 0=self, altro pid, ESRCH inesistente (M16) | ESRCH | musl-jobctl |
 | 115 | getgroups | IMPLEMENTATA+TESTATA | solo gid primario (dichiarato); size<0 EINVAL senza scrivere | EINVAL EFAULT | linux-m12 |
 | 127 | rt_sigpending | IMPLEMENTATA+TESTATA |  | EINVAL EFAULT | linux-posix |
 | 130 | rt_sigsuspend | IMPLEMENTATA+TESTATA | maschera temporanea, EINTR | EINVAL EFAULT EINTR | linux-m12 |
@@ -103,14 +109,14 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 | 158 | arch_prctl | IMPLEMENTATA+TESTATA | SET/GET_FS, SET/GET_GS | EINVAL EFAULT | linux-m12/linux-posix |
 | 186 | gettid | IMPLEMENTATA+TESTATA |  | - | linux-posix |
 | 200 | tkill | IMPLEMENTATA NON TESTATA |  | ESRCH EPERM | - |
-| 202 | futex | IMPLEMENTATA+TESTATA | WAIT/WAKE(+BITSET) privati (proc,addr), timeout, EINTR; REQUEUE/PI ENOSYS | EAGAIN ETIMEDOUT EFAULT ENOSYS | musl-pthread/linux-posix |
+| 202 | futex | IMPLEMENTATA+TESTATA | WAIT/WAKE(+BITSET) privati (proc,addr) e process-shared senza FUTEX_PRIVATE_FLAG chiave frame fisico (M16, mutex pshared provato); timeout, EINTR; REQUEUE/PI ENOSYS | EAGAIN ETIMEDOUT EFAULT ENOSYS | musl-pthread/musl-jobctl |
 | 217 | getdents64 | IMPLEMENTATA+TESTATA | max 64 entry/dir dichiarato; d_type DIR/REG/LNK/CHR, /proc e /dev listabili | EBADF ENOTDIR EINVAL | musl-userspace/linux-posix |
 | 218 | set_tid_address | IMPLEMENTATA+TESTATA | ritorna tid, clear on exit |  | linux-m12 |
 | 228 | clock_gettime | IMPLEMENTATA+TESTATA | REALTIME RTC, REALTIME_COARSE RTC 1 s, MONOTONIC/RAW/COARSE/BOOTTIME tick (niente suspend), PROCESS/THREAD CPU-time | EINVAL EFAULT | musl-time-signal/musl-review |
 | 230 | clock_nanosleep | IMPLEMENTATA+TESTATA | relativo + TIMER_ABSTIME (realtime/mono/raw/coarse/boottime), overflow saturato, EINTR | EINVAL EFAULT EINTR | musl-time-signal/musl-review |
 | 231 | exit_group | IMPLEMENTATA+TESTATA | tutti i thread |  | linux-posix |
 | 234 | tgkill | IMPLEMENTATA+TESTATA | verifica tgid | ESRCH EPERM | musl raise/pthread |
-| 247 | waitid | IMPLEMENTATA+TESTATA | P_ALL/P_PID WEXITED|WNOHANG siginfo con si_uid del figlio; EFAULT non perde lo stato; WSTOPPED EINVAL, P_PGID ENOSYS | ECHILD EINVAL EINTR EFAULT | linux-m12 |
+| 247 | waitid | IMPLEMENTATA+TESTATA | P_ALL/P_PID/P_PGID, WEXITED/WSTOPPED/WCONTINUED/WNOHANG, CLD_EXITED/KILLED/STOPPED/CONTINUED, si_uid figlio (M16); EFAULT non perde lo stato; WNOWAIT EINVAL dichiarato | ECHILD EINVAL EINTR EFAULT | linux-m12/musl-jobctl |
 | 257 | openat | IMPLEMENTATA+TESTATA | dirfd reali + AT_FDCWD, mode/umask | EBADF ENOTDIR ENOENT EACCES | linux-m12 |
 | 258 | mkdirat | IMPLEMENTATA+TESTATA | dirfd + mode | EEXIST EBADF | linux-m12 |
 | 262 | newfstatat | IMPLEMENTATA+TESTATA | dirfd, AT_EMPTY_PATH, AT_SYMLINK_NOFOLLOW vero (M14) | EBADF ENOENT | musl-userspace/linux-m12 |
