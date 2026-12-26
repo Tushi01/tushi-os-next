@@ -1531,8 +1531,10 @@ int64_t ipc_connect(task_t *t, int encoded, int fd_flags,
                     return -LX_ECONNREFUSED;
                 if (st & NET_TCP_F_RESET)
                     return -LX_ETIMEDOUT;
-                if (pit_ticks() >= deadline)
+                if (pit_ticks() >= deadline) {
+                    o->connect_pending = 1;
                     return -LX_ETIMEDOUT;
+                }
                 if (signal_deliverable(t)) {
                     o->connect_pending = 1;
                     return -LX_EINTR;

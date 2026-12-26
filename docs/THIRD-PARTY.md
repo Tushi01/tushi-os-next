@@ -130,3 +130,23 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 Everything else in the tree (kernel, bootloader, ld-tushi,
 libtushilinux, drivers, apps) is original code under the
 repository LICENSE (GPL-3.0).
+## Mbed TLS 3.6.2 (TLS test application, build-time fetch)
+
+- What: the TLS client library statically linked into
+  `/bin/musl-tls` in the disk image (M17), built musl-static
+  from the official tarball
+  `https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.2/mbedtls-3.6.2.tar.bz2`,
+  sha256
+  `8b54fb9bcf4d5a7078028e0520acddefb7900b3e66fec7f7175bb5b7d85ccdca`
+  pinned and verified on every build by
+  `tests/linux-compat/tls/fetch.sh` into `build/tls-src/`.
+  No Mbed TLS source or binary is committed.
+- License: dual Apache-2.0 OR GPL-2.0-or-later; this project
+  takes it under **Apache-2.0**. The full license text ships in
+  the fetched tarball (`LICENSE`); this notice covers the
+  statically linked binary in the disk image.
+- Test CA: generated at build time in `build/m17-tls/` by the
+  Makefile (openssl), certificate embedded in `musl-tls`, key
+  used by the boot harness to sign the peer's server
+  certificates. It is a test fixture only, never a production
+  trust anchor, and is not committed.

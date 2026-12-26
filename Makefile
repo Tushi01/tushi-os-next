@@ -333,7 +333,7 @@ MUSL_CFLAGS := -O2 -Wall -Wextra -Werror
 MUSL_STATIC := musl-hello musl-fileio musl-stress \
     musl-time-signal musl-proc musl-pthread musl-syscall \
     musl-review musl-epoll musl-unix musl-inet musl-userspace \
-    musl-wayland musl-jobctl
+    musl-wayland musl-jobctl musl-net
 MUSL_DYN := musl-dyn-hello musl-dyn-lib musl-dlopen musl-dyn-tls \
     musl-static-pie musl-dyn-loadmin
 MUSL_BADINTERP := musl-badinterp-foreign musl-badinterp-malformed \
@@ -374,6 +374,7 @@ $(eval $(call MUSL_STATIC_RULE,musl-review,musl_review))
 $(eval $(call MUSL_STATIC_RULE,musl-epoll,musl_epoll))
 $(eval $(call MUSL_STATIC_RULE,musl-unix,musl_unix))
 $(eval $(call MUSL_STATIC_RULE,musl-inet,musl_inet))
+$(eval $(call MUSL_STATIC_RULE,musl-net,musl_net))
 $(eval $(call MUSL_STATIC_RULE,musl-userspace,musl_userspace))
 $(eval $(call MUSL_STATIC_RULE,musl-wayland,musl_wayland))
 $(eval $(call MUSL_STATIC_RULE,musl-jobctl,musl_jobctl))
@@ -461,6 +462,53 @@ musl-verify: $(MUSL_APPS) $(BUILD)/compat/ld-musl-x86_64.so.1 \
     tools/verify_musl.py | musl-toolchain-check
 	$(PYTHON) tools/verify_musl.py --build-dir $(BUILD)/compat \
 	    --musl-libc "$(MUSL_LIBC)"
+
+# --- M17 TLS: Mbed TLS 3.6.2 client (musl-tls) ---
+# Pinned official tarball fetched + sha256-verified into
+# build/tls-src by tests/linux-compat/tls/fetch.sh (dual
+# Apache-2.0 OR GPL-2.0-or-later, taken under Apache-2.0; see
+# docs/THIRD-PARTY.md). No Mbed TLS source/binary is committed.
+# The test CA is generated at build time (build/m17-tls/): its
+# certificate is embedded in musl-tls, and the boot harness
+# signs the peer's server certificates with the CA key. It is a
+# test fixture, never a production trust anchor.
+TLS_SRC := $(BUILD)/tls-src
+TLS_DIR := $(TLS_SRC)/mbedtls-3.6.2
+TLS_LIBS := $(TLS_DIR)/library/libmbedtls.a \
+    $(TLS_DIR)/library/libmbedx509.a \
+    $(TLS_DIR)/library/libmbedcrypto.a
+$(TLS_SRC)/.fetched: tests/linux-compat/tls/fetch.sh \
+    | musl-toolchain-check $(BUILD)
+	sh tests/linux-compat/tls/fetch.sh $(TLS_SRC)
+	touch $@
+$(TLS_SRC)/.libs-built: $(TLS_SRC)/.fetched \
+    $(MUSL_TOOLCHAIN_DEPS) | musl-toolchain-check
+	$(MAKE) -C $(TLS_DIR) lib CC=$(MUSL_CC) AR=ar CFLAGS='-O2'
+	touch $@
+$(TLS_LIBS): $(TLS_SRC)/.libs-built
+	@test -f $@ || { echo "ERROR: $@ missing after mbedtls build"; exit 1; }
+$(BUILD)/m17-tls/ca.crt: | $(BUILD)
+	mkdir -p $(BUILD)/m17-tls
+	openssl req -x509 -newkey rsa:2048 -nodes \
+	    -keyout $(BUILD)/m17-tls/ca.key -out $@ -days 3650 \
+	    -subj "/CN=Tushi OS NEXT Test CA" \
+	    -addext "basicConstraints=critical,CA:TRUE" \
+	    -addext "keyUsage=critical,keyCertSign,cRLSign"
+$(BUILD)/generated/m17_tls_ca.h: $(BUILD)/m17-tls/ca.crt \
+    tools/embed.py | $(BUILD)
+	mkdir -p $(BUILD)/generated
+	$(PYTHON) tools/embed.py $< $@ m17_tls_ca
+$(BUILD)/compat/musl-tls: $(MUSL_SRC)/musl_tls.c \
+    $(MUSL_SRC)/musl_common.h $(TLS_LIBS) \
+    $(BUILD)/generated/m17_tls_ca.h \
+    $(MUSL_TOOLCHAIN_DEPS) | musl-toolchain-check $(BUILD)
+	mkdir -p $(dir $@)
+	$(MUSL_CC) $(MUSL_CFLAGS) -static \
+	    -I$(TLS_DIR)/include -I$(BUILD)/generated \
+	    -o $@ $(MUSL_SRC)/musl_tls.c \
+	    -L$(TLS_DIR)/library -lmbedtls -lmbedx509 -lmbedcrypto
+.PHONY: tls
+tls: $(BUILD)/compat/musl-tls
 
 # --- Swarm track E: big third-party musl apps (Lua + SQLite) ---
 # Pinned official sources fetched + checksum-verified into
@@ -742,6 +790,7 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(APPS_BINS) tests/linux-compat/apps/lua_selftest.lua \
     $(BUILD)/compat/busybox \
     tests/linux-compat/busybox/busybox-test.sh \
+    $(BUILD)/compat/musl-tls \
     $(GLIBC_IMAGE_FILES) glibc-verify
 	./$(BUILD)/mkimage $@ \
 	    $(BUILD)/apps/hello:/bin/hello \
@@ -772,6 +821,8 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(BUILD)/compat/musl-epoll:/bin/musl-epoll \
     $(BUILD)/compat/musl-unix:/bin/musl-unix \
     $(BUILD)/compat/musl-inet:/bin/musl-inet \
+    $(BUILD)/compat/musl-net:/bin/musl-net \
+    $(BUILD)/compat/musl-tls:/bin/musl-tls \
     $(BUILD)/compat/musl-userspace:/usr/bin/musl-userspace \
     $(BUILD)/compat/musl-wayland:/bin/musl-wayland \
     $(BUILD)/compat/musl-jobctl:/bin/musl-jobctl \

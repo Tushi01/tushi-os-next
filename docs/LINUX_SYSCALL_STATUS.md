@@ -51,16 +51,16 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 | 39 | getpid | IMPLEMENTATA+TESTATA | =tgid |  | linux-posix |
 | 23 | select | IMPLEMENTATA+TESTATA | fd_set 128B, nfds<=1024, bit>=32/chiusi EBADF, timeout timeval | EBADF EINVAL EFAULT EINTR | musl-epoll |
 | 41 | socket | IMPLEMENTATA+TESTATA | AF_UNIX/AF_INET, STREAM/DGRAM, NONBLOCK/CLOEXEC in type, proto 0/TCP/UDP | EAFNOSUPPORT EPROTOTYPE EPROTONOSUPPORT EMFILE | musl-unix/musl-inet/linux-posix |
-| 42 | connect | IMPLEMENTATA+TESTATA | unix path/abstract (symlink seguiti, identity inode+generation del file socket + write perm verificati: file sostituito = ECONNREFUSED, audit G; incl. `/run/user/1000/wayland-0` listener kernel-owned bridge Wayland), inet loopback; TCP esterno EHOSTUNREACH dichiarato (stack M9 senza sessione persistente), UDP esterno peer registrato | ENOENT ECONNREFUSED EACCES EPROTOTYPE EISCONN EHOSTUNREACH | musl-unix/musl-inet |
+| 42 | connect | IMPLEMENTATA+TESTATA | unix path/abstract (symlink seguiti, identity inode+generation del file socket + write perm verificati: file sostituito = ECONNREFUSED, audit G; incl. `/run/user/1000/wayland-0` listener kernel-owned bridge Wayland), inet loopback + TCP esterno persistente M17 (blocking con timeout SNDTIMEO/15s, nonblock EINPROGRESS/EALREADY, completamento via poll+SO_ERROR, ECONNREFUSED da RST/ICMP), UDP esterno con endpoint persistente | ENOENT ECONNREFUSED EACCES EPROTOTYPE EISCONN EINPROGRESS EALREADY ETIMEDOUT ENETUNREACH | musl-unix/musl-inet/musl-net |
 | 43/288 | accept/accept4 | IMPLEMENTATA+TESTATA | NONBLOCK/CLOEXEC (accept4), addr peer, EAGAIN nonblock | EINVAL EAGAIN EINTR EMFILE | musl-unix/musl-inet |
-| 44/45 | sendto/recvfrom | IMPLEMENTATA+TESTATA | stream+dgram (sendto unix con addr esplicito: stessa identity+write-perm di connect, audit G), MSG_DONTWAIT/PEEK/WAITALL/NOSIGNAL/TRUNC; altri MSG EINVAL; dgram max 1024B EMSGSIZE dichiarato | EPIPE EMSGSIZE EAGAIN ECONNREFUSED EDESTADDRREQ | musl-unix/musl-inet |
+| 44/45 | sendto/recvfrom | IMPLEMENTATA+TESTATA | stream+dgram locali+esterni M17 (sendto unix con addr esplicito: stessa identity+write-perm di connect, audit G), MSG_DONTWAIT/PEEK/WAITALL/NOSIGNAL/TRUNC; altri MSG EINVAL; dgram locale/unix max 1024B, esterno max 1472B (MTU, niente frammentazione) EMSGSIZE dichiarato; UDP connected: ICMP port-unreachable -> ECONNREFUSED; broadcast solo con SO_BROADCAST | EPIPE EMSGSIZE EAGAIN ECONNREFUSED ECONNRESET EDESTADDRREQ EACCES | musl-unix/musl-inet/musl-net |
 | 46/47 | sendmsg/recvmsg | IMPLEMENTATA+TESTATA | iov<=64; ancillary generico EINVAL dichiarato (controllen azzerato in recv), eccetto SCM_RIGHTS di un memfd su connessione Wayland -> shm id nativo al desktop (dichiarato, docs/WAYLAND.md) | EINVAL EFAULT | musl-inet/musl-wayland |
 | 48 | shutdown | IMPLEMENTATA+TESTATA | RD scarta rx/EOF, WR EOF al peer + EPIPE in send | ENOTCONN EINVAL | musl-unix/musl-inet |
 | 49 | bind | IMPLEMENTATA+TESTATA | unix: path canonicalizzato (parent symlink), lstat: esistente o symlink dangling = EADDRINUSE (target mai creato, audit G), file VFS creato 0777&~umask con identity inode+generation registrata (stat regolare, niente inode socket in TushiFS dichiarato), abstract senza file; inet loopback/0.0.0.0/IP proprio, porta effimera, <1024 EACCES non-root | EADDRINUSE EADDRNOTAVAIL EACCES | musl-unix/musl-inet |
-| 50 | listen | IMPLEMENTATA+TESTATA | backlog 1..16, connect oltre backlog blocca/EAGAIN nonblock | EINVAL EOPNOTSUPP | musl-unix/musl-inet |
+| 50 | listen | IMPLEMENTATA+TESTATA | backlog 1..16 locale (loopback/wildcard), connect oltre backlog blocca/EAGAIN nonblock; listen su IP esterno EOPNOTSUPP dichiarato (TCP esterno solo client M17) | EINVAL EOPNOTSUPP | musl-unix/musl-inet |
 | 51/52 | getsockname/getpeername | IMPLEMENTATA+TESTATA | unix path/abstract, inet ip:porta; truncamento con len vera | ENOTCONN EFAULT | musl-unix/musl-inet |
 | 53 | socketpair | IMPLEMENTATA+TESTATA | AF_UNIX stream/dgram | EAFNOSUPPORT EPROTOTYPE | musl-epoll |
-| 54/55 | setsockopt/getsockopt | IMPLEMENTATA+TESTATA | REUSEADDR/KEEPALIVE/TYPE/DOMAIN/ERROR/RCVBUF/SNDBUF (memorizzati, ring fisso 4KiB dichiarato)/RCVTIMEO/SNDTIMEO veri, TCP_NODELAY memorizzato; resto ENOPROTOOPT | ENOPROTOOPT EINVAL | musl-inet |
+| 54/55 | setsockopt/getsockopt | IMPLEMENTATA+TESTATA | SOL_SOCKET REUSEADDR/KEEPALIVE/BROADCAST/PRIORITY/RCVLOWAT/SNDLOWAT/LINGER(0=RST in close)/TYPE/DOMAIN/PROTOCOL/ERROR/RCVBUF/SNDBUF (memorizzati, ring fissi dichiarati)/RCVTIMEO/SNDTIMEO veri; IPPROTO_IP TTL/TOS applicati sul filo; IPPROTO_TCP NODELAY/MAXSEG/KEEPIDLE/KEEPINTVL/KEEPCNT (timing keepalive memorizzati, niente probe dichiarati); resto ENOPROTOOPT | ENOPROTOOPT EINVAL | musl-inet/musl-net |
 | 213/291 | epoll_create/epoll_create1 | IMPLEMENTATA+TESTATA | CLOEXEC; size<=0 EINVAL | EINVAL EMFILE | musl-epoll |
 | 232/281/441 | epoll_wait/epoll_pwait/epoll_pwait2 | IMPLEMENTATA+TESTATA | maxevents<=128 dichiarato, timeout ms/timespec, sigmask pwait/pwait2, EINTR; target chiuso esce dal set (snapshot fd+encoded+generation; dup poi close originale NON mantiene entry, dichiarato) | EINVAL EFAULT EINTR | musl-epoll |
 | 233 | epoll_ctl | IMPLEMENTATA+TESTATA | ADD/MOD/DEL, ET/ONESHOT/RDHUP veri, max 32 entry/epoll; epoll-in-epoll EINVAL dichiarato | EEXIST ENOENT EINVAL EBADF | musl-epoll |
@@ -157,12 +157,23 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 
 ## Limiti track D dichiarati
 
-Pool oggetti IPC/socket 32, ring stream 4 KiB, coda dgram
-4 x 1024 B (oltre: EMSGSIZE), accept queue <=16, epoll
-32 entry / maxevents 128. AF_INET: loopback locale completo
-(TCP+UDP tra processi); UDP esterno via `net_udp_exchange`
-dello stack M9 (una request/response, reply accodata se arriva
-nella finestra); TCP esterno EHOSTUNREACH onesto (lo stack M9
-non ha sessione TCP persistente ne listen), slirp/Internet per
-la socket ABI NOT TESTED. File socket unix = file regolare
-TushiFS (niente tipo inode socket), permessi via modo file.
+Pool oggetti IPC/socket 32, ring stream locale 4 KiB, coda
+dgram locale 4 x 1024 B, accept queue <=16, epoll 32 entry /
+maxevents 128. AF_INET M17: loopback locale completo (TCP+UDP
+tra processi) + esterno persistente sullo stack virtio-net
+(8 connessioni TCP client, 8 endpoint UDP, ring rx TCP 8 KiB,
+send stop-and-wait con retransmit, consegna in-order senza
+riassemblaggio out-of-order, niente listen esterno/IPv6/
+frammentazione IP). Lo stack e' polling: le connessioni
+progrediscono mentre un task e' in una socket call/poll o nel
+loop idle (`net_poll`). DNS userspace: musl getaddrinfo via
+UDP, `/etc/resolv.conf` riscritto a ogni lease DHCP (default
+seed 10.0.2.3 slirp/peer). TLS client: musl-tls con Mbed TLS
+3.6.2 pinnato, verifica certificato+hostname obbligatoria
+contro CA di test generata a build-time, cert wrong-host
+rifiutato. Prove contro il peer harness su socket netdev
+(10.0.2.2/10.0.2.3, stessi indirizzi di slirp): Internet
+reale via slirp/egress NOT TESTED (sandbox blocca l'egress
+UDP; vedi tests/boot_m9m10.py). File socket unix = file
+regolare TushiFS (niente tipo inode socket), permessi via
+modo file.

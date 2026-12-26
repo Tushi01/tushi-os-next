@@ -135,9 +135,15 @@ host 969, boot 162 (storico; corrente 1033/171).
   connect/accept/fork, opzioni (REUSEADDR/TYPE/ERROR/RCVTIMEO/
   TCP_NODELAY), nonblocking EAGAIN, UDP connected
   ECONNREFUSED, sendmsg/recvmsg iov. Provato da musl-inet
-  (exit 50). UDP esterno sopra stack M9 (exchange
-  request/response); TCP esterno EHOSTUNREACH dichiarato,
-  slirp/Internet per socket ABI NOT TESTED.
+  (exit 50). M17: TCP/UDP esterni persistenti sopra virtio-net
+  (connect blocking/nonblock, refused/RST/timeout veri, opzioni
+  complete, ICMP refused su UDP connected), DNS musl
+  getaddrinfo via UDP con resolv.conf da lease DHCP, TLS
+  client Mbed TLS 3.6.2 con verifica certificato+hostname
+  (wrong-host rifiutato). Provato da musl-net (exit 53) e
+  musl-tls (exit 54) contro il peer harness su socket netdev
+  (10.0.2.2/10.0.2.3); Internet reale/slirp egress NOT TESTED
+  (sandbox), listen esterno/IPv6 NOT TESTED/non implementati.
 
 ## Fatto in M14 (provato da musl-userspace exit 46 in /usr/bin)
 
@@ -147,8 +153,9 @@ host 969, boot 162 (storico; corrente 1033/171).
   mkimage, dall'installer e dal seed kernel a mount (upgrade
   immagini vecchie, mai sovrascrive file esistenti).
   /etc/passwd+group (root + tushi 1000, niente hash/login),
-  /etc/resolv.conf (commento: nessun DNS configurato, nessun
-  nameserver inventato), symlink /etc/mtab->/proc/mounts,
+  /etc/resolv.conf (seed nameserver 10.0.2.3 slirp/peer,
+  riscritto a ogni lease DHCP con il DNS del lease, M17),
+  symlink /etc/mtab->/proc/mounts,
   /usr/bin/sh->../../bin/sh, /usr/lib/libc.so->../../lib/libc.so.
 - **/dev virtuale** (overlay VFS, namespace read-only EROFS):
   null (EOF/discard), zero (zeri/discard), full (zeri in
@@ -253,9 +260,10 @@ host 969, boot 162 (storico; corrente 1033/171).
 glibc provata solo per app nominate track C (hello/fileio/
 pthread exit 51-53 via ld-linux reale + sed/grep di sistema
 non modificati exit 0; statfs/sigaltstack/sendfile ENOSYS
-con fallback, dettaglio LINUX_RUNTIME.md); TCP esterno
-EHOSTUNREACH / slirp socket NOT TESTED (loopback locale e UDP
-esterno via stack M9 implementati, track D); niente hardlink
+con fallback, dettaglio LINUX_RUNTIME.md); TCP/UDP/DNS/TLS
+esterni provati vs peer harness (M17, musl-net/musl-tls),
+Internet reale/slirp egress NOT TESTED, listen TCP esterno
+EOPNOTSUPP; niente hardlink
 (EPERM), /proc senza self/exe, self/fd, self/maps, self/environ
 (ENOENT onesto), snapshot proc a open, tty senza termios (isatty
 vero (musl sonda TIOCGWINSZ), TCGETS ENOTTY),

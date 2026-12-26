@@ -29,7 +29,9 @@ build da Makefile. glibc: app nominate track C sotto
 | musl-syscall | sched_getaffinity CPU0, membarrier QUERY/EINVAL, rseq/clone3 ENOSYS, robust list set/get+EINVAL, MAP_FIXED/NOREPLACE EEXIST, MAP_SHARED|ANON ENOSYS (file vero da M16, musl-jobctl), MADV_FREE, prlimit NOFILE+EMFILE+EINVAL/EPERM, getcpu | MUSL-SYSCALL-OK | 37 |
 | musl-epoll | eventfd (counter/semaphore/EAGAIN/EINVAL), timerfd mono+realtime ABSTIME+intervallo, signalfd, epoll ADD/MOD/DEL/ET/ONESHOT su pipe/socketpair/eventfd/timerfd/signalfd, target chiuso, select/pselect/poll/ppoll, negativi fd ostili | MUSL-EPOLL-OK | 48 |
 | musl-unix | AF_UNIX stream bind VFS/listen/connect/accept/echo fork/shutdown/EPIPE, EADDRINUSE/ENOENT/ECONNREFUSED/EACCES chmod000, unlink+rebind, abstract, dgram sendto/recvfrom+reply/connected/MSG_TRUNC/EMSGSIZE, poll | MUSL-UNIX-OK | 49 |
-| musl-inet | AF_INET TCP loopback bind effimera/connect/accept/fork/shutdown, EADDRINUSE/EACCES porta privilegiata/EADDRNOTAVAIL/ECONNREFUSED/EHOSTUNREACH esterno, opzioni+NODELAY+RCVTIMEO, UDP loopback connected/ECONNREFUSED, sendmsg iov | MUSL-INET-OK | 50 |
+| musl-inet | AF_INET TCP loopback bind effimera/connect/accept/fork/shutdown, EADDRINUSE/EACCES porta privilegiata/EADDRNOTAVAIL/ECONNREFUSED locale+esterno onesto, opzioni+NODELAY+RCVTIMEO, UDP loopback connected/ECONNREFUSED, sendmsg iov | MUSL-INET-OK | 50 |
+| musl-net (M17, via shell nel boot peer) | esterno vero su virtio-net vs peer harness 10.0.2.2/10.0.2.3: getaddrinfo musl via UDP DNS (peer.test + NXDOMAIN), TCP echo 30 KiB/PEEK/WAITALL/shutdown-EOF, source 64 KiB+FIN, connect nonblock EINPROGRESS/poll/SO_ERROR, refused blocking+nonblock, RST mid-connection ECONNRESET, RCVTIMEO, UDP echo unconnected/connected/1400B, ICMP ECONNREFUSED, broadcast gate SO_BROADCAST, opzioni TTL/MAXSEG/KEEPIDLE/LINGER/PRIORITY, fork esterno | MUSL-NET-OK (+DNS/TCP/SOURCE/CONNECT/UDP) | 53 |
+| musl-tls (M17, via shell nel boot peer) | TLS client Mbed TLS 3.6.2 pinnato musl-statico, verifica obbligatoria catena+hostname vs CA di test build-time, sessione peer.test ping/pong, cert wrong-host other.test rifiutato | MUSL-TLS-OK + MUSL-TLS-BADCERT-REJECTED | 54 |
 | musl-userspace (`/usr/bin/musl-userspace`, M14) | FHS/passwd/group/resolv, /dev zero/null/full/random/urandom/tty (semantica+errno), /proc self/cmdline/stat/status/meminfo/cpuinfo/uptime/version/mounts+ls d_type, symlink follow/lstat/readlink/NOFOLLOW/ELOOP/dangling/dir/exec, sticky /tmp, cwd/dirfd virtuali | MUSL-USERSPACE-OK (+TTY/CHILD) | 46 |
 | musl-jobctl (M16) | getpgrp/getpgid/getsid/setsid/setpgid regole+negativi, SIGSTOP/SIGTSTP stop vero WUNTRACED una volta, SIGCONT WCONTINUED+handler, TSTP handler/ignore/blocked-pending, kill -pgid e SIGKILL su fermato, waitpid(0), setpgid figlio exec EACCES, setsid figlio, waitid P_PGID CLD_STOPPED/CONTINUED/KILLED, tcgetpgrp/tcsetpgrp+SIGTTIN stop/EIO bloccato+SIGTTOU bloccato, shm_open/ftruncate/mmap MAP_SHARED+mutex PTHREAD_PROCESS_SHARED+futex shared wake/wait+fork-inherit+msync/pread+shm_unlink/ENOENT/EINVAL, MAP_SHARED file+exit writeback+EACCES readonly+anon ENOSYS+msync ENOMEM | MUSL-JOBCTL-OK | 54 |
 | musl-review | regressioni review M13: churn fd 4 thread (slot unici, contenuto esatto) + fork durante churn + leak round tabella piena x2, dup refcount, O_NOCTTY, NOFILE dup2/dup3 EBADF + F_DUPFD EINVAL, AS mremap/brk, MAP_FIXED alto + plain mmap, readv/writev esatti, getcpu tcache EINVAL, affinity mask/size EINVAL, clock COARSE/BOOTTIME, getitimer/alarm valori veri + tv negativo EINVAL, nanosleep overflow EINTR, itimer fork disarmato + alarm/robust non sopravvivono execve, get_robust_list altro task, clone SETTID bad ptr EFAULT senza figlio | MUSL-REVIEW-OK (+MUSL-REVIEW-EXEC-OK) | 38 |
@@ -143,12 +145,12 @@ TushiFS) = NOT TESTED, nessuna claim.
 
 Limitazioni per app: vedi limiti dichiarati in
 LINUX_RUNTIME.md (MAP_SHARED file/memfd limiti M16/M20, robust owner-death,
-/proc senza self/exe+fd+maps, tty senza termios, TCP
-esterno/slirp socket NOT TESTED). Regressioni audit swarm2 G
-nelle app esistenti: musl-unix stage G check 62-81 (dgram
-perm, bind dangling symlink, file socket sostituito, connect
-via symlink), musl-wayland SCM queue leak + memfd nome NULL,
-musl-userspace /proc/self tgid da thread non-leader.
+/proc senza self/exe+fd+maps, tty senza termios, TCP/UDP esterni
+provati vs peer harness M17; Internet reale/slirp egress NOT TESTED).
+Regressioni audit swarm2 G nelle app esistenti: musl-unix stage G
+check 62-81 (dgram perm, bind dangling symlink, file socket
+sostituito, connect via symlink), musl-wayland SCM queue leak +
+memfd nome NULL, musl-userspace /proc/self tgid da thread non-leader.
 
 ## App glibc dinamiche (track C, gcc host, ld-linux reale)
 

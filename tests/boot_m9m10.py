@@ -230,22 +230,56 @@ def _udp(src_ip, dst_ip, sport, dport, payload):
     return bytes(seg)
 
 
-class NetPeer(threading.Thread):
-    """DHCP + ARP + ICMP echo + DNS + one TCP echo service."""
+class _TcpConn:
+    """One peer-side TCP connection (reliable socket netdev: no
+    loss/reorder, so no retransmit; guest window is honoured)."""
 
-    def __init__(self, port):
+    def __init__(self, sport, dport, isn):
+        self.sport = sport      # guest port
+        self.dport = dport      # service port
+        self.seq = isn          # next seq to send
+        self.ack = 0            # next guest seq expected
+        self.guest_window = 8192
+        self.inflight = 0       # sent but unacked bytes
+        self.snd = bytearray()  # queued application bytes
+        self.peer_fin = False
+        self.fin_sent = False
+        self.established = False
+        self.tls_in = None      # ssl.MemoryBIO pair for TLS ports
+        self.tls_out = None
+        self.tls_obj = None
+        self.tls_plain = bytearray()
+
+
+class NetPeer(threading.Thread):
+    """DHCP + ARP + ICMP + DNS + TCP/UDP services on raw Ethernet.
+
+    Services (gateway 10.0.2.2): TCP 18080 legacy PING/PONG (M9),
+    18081 echo, 18082 64 KiB pattern source + FIN, 18083/18084
+    TLS (valid / wrong-host cert, ssl.MemoryBIO over this TCP),
+    18085 RST after first data; other TCP ports RST (refused).
+    UDP 18053 echo, other UDP ports ICMP port-unreachable.
+    DNS at 10.0.2.3:53: peer.test A=10.0.2.2, example.com A,
+    AAAA no-data, nx.test NXDOMAIN."""
+
+    TCP_SERVICES = (18080, 18081, 18082, 18083, 18084, 18085)
+
+    def __init__(self, port, tls_contexts=None):
         super().__init__(daemon=True)
         self.port = port
         self.ready = threading.Event()
         self.conn = None
-        self.tcp_seq = 1000
-        self.tcp_state = "closed"
         self.guest_mac = None
         self.ip_ident = 1
+        self.tcp_conns = {}     # guest sport -> _TcpConn
+        self.tls_contexts = tls_contexts or {}
+        self._lock = threading.Lock()
 
     def send_frame(self, frame):
         if self.conn:
-            self.conn.sendall(len(frame).to_bytes(4, "big") + frame)
+            with self._lock:
+                self.conn.sendall(
+                    len(frame).to_bytes(4, "big") + frame)
 
     def send_ip(self, src, dst, proto, payload):
         self.ip_ident += 1
@@ -258,13 +292,13 @@ class NetPeer(threading.Thread):
         srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         srv.bind(("127.0.0.1", self.port))
         srv.listen(1)
-        srv.settimeout(180)
+        srv.settimeout(300)
         self.ready.set()
         try:
             self.conn, _ = srv.accept()
         except OSError:
             return
-        self.conn.settimeout(180)
+        self.conn.settimeout(300)
         buf = b""
         try:
             while True:
@@ -296,7 +330,7 @@ class NetPeer(threading.Thread):
             src, dst = payload[12:16], payload[16:20]
             body = payload[ihl:]
             if proto == 17:
-                self.handle_udp(src, dst, body)
+                self.handle_udp(src, dst, payload, body)
             elif proto == 1:
                 self.handle_icmp(src, dst, body)
             elif proto == 6:
@@ -313,7 +347,7 @@ class NetPeer(threading.Thread):
                  + target_ip + sender_mac + sender_ip)
         self.send_frame(_eth(sender_mac, 0x0806, reply))
 
-    def handle_udp(self, src, dst, seg):
+    def handle_udp(self, src, dst, ip_packet, seg):
         if len(seg) < 8:
             return
         sport = int.from_bytes(seg[0:2], "big")
@@ -323,6 +357,19 @@ class NetPeer(threading.Thread):
             self.handle_dhcp(data)
         elif dport == 53 and dst == _DNS:
             self.handle_dns(src, sport, data)
+        elif dport == 18053 and dst == _GW:
+            reply = _udp(_GW, src, 18053, sport, data)
+            self.send_ip(_GW, src, 17, reply)
+        elif dst == _GW:
+            # ICMP port-unreachable quoting the original packet.
+            total = int.from_bytes(ip_packet[2:4], "big")
+            quote = ip_packet[:min(total, 28)]
+            icmp = bytearray(8 + len(quote))
+            icmp[0] = 3
+            icmp[1] = 3
+            icmp[8:] = quote
+            icmp[2:4] = _cksum(bytes(icmp)).to_bytes(2, "big")
+            self.send_ip(_GW, src, 1, bytes(icmp))
 
     def handle_dhcp(self, data):
         if len(data) < 240 or data[236:240] != b"\x63\x82\x53\x63":
@@ -363,17 +410,41 @@ class NetPeer(threading.Thread):
     def handle_dns(self, src, sport, data):
         if len(data) < 12:
             return
+        # Parse qname labels + qtype.
         i = 12
+        labels = []
         while i < len(data) and data[i] != 0:
-            i += data[i] + 1
-        question = data[12:i + 5]
-        if len(question) < 5:
+            ln = data[i]
+            labels.append(data[i + 1:i + 1 + ln].decode(
+                "ascii", "replace"))
+            i += ln + 1
+        if i + 5 > len(data):
             return
-        header = (data[0:2] + b"\x81\x80" + b"\x00\x01\x00\x01"
+        qname = ".".join(labels).lower()
+        qtype = int.from_bytes(data[i + 1:i + 3], "big")
+        question = data[12:i + 5]
+        answers = b""
+        nans = 0
+        rcode = 0
+        if qname == "nx.test":
+            rcode = 3  # NXDOMAIN
+        elif qtype == 1 and qname == "peer.test":
+            answers = (b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c"
+                       b"\x00\x04" + _GW)
+            nans = 1
+        elif qtype == 1 and qname == "example.com":
+            answers = (b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c"
+                       b"\x00\x04" + bytes([93, 184, 216, 34]))
+            nans = 1
+        elif qname in ("peer.test", "example.com"):
+            pass  # AAAA etc.: NOERROR, no data
+        else:
+            rcode = 3
+        flags = 0x8180 | rcode
+        header = (data[0:2] + flags.to_bytes(2, "big")
+                  + b"\x00\x01" + nans.to_bytes(2, "big")
                   + b"\x00\x00\x00\x00")
-        answer = (b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c"
-                  b"\x00\x04" + bytes([93, 184, 216, 34]))
-        seg = _udp(_DNS, src, 53, sport, header + question + answer)
+        seg = _udp(_DNS, src, 53, sport, header + question + answers)
         self.send_ip(_DNS, src, 17, seg)
 
     def handle_icmp(self, src, dst, body):
@@ -385,6 +456,7 @@ class NetPeer(threading.Thread):
         reply[2:4] = _cksum(bytes(reply)).to_bytes(2, "big")
         self.send_ip(dst, src, 1, bytes(reply))
 
+    # ---- TCP ----
     def _tcp_seg(self, sport, dport, seq, ack, flags, payload=b""):
         seg = bytearray(20 + len(payload))
         seg[0:2] = sport.to_bytes(2, "big")
@@ -399,42 +471,150 @@ class NetPeer(threading.Thread):
         seg[16:18] = _cksum(pseudo + bytes(seg)).to_bytes(2, "big")
         return bytes(seg)
 
+    def _tcp_send(self, c, flags, payload=b""):
+        out = self._tcp_seg(c.dport, c.sport, c.seq, c.ack,
+                            flags, payload)
+        self.send_ip(_GW, _GUEST, 6, out)
+        c.seq += len(payload)
+        c.inflight += len(payload)
+        if flags & 0x01:  # FIN consumes a sequence number
+            c.seq += 1
+            c.fin_sent = True
+
+    def _tcp_flush(self, c):
+        """Send queued bytes within the guest window; FIN when the
+        application is done and the queue drained."""
+        SYN, ACK, PSH, FIN, RST = 0x02, 0x10, 0x08, 0x01, 0x04
+        while c.snd and c.inflight < c.guest_window:
+            room = c.guest_window - c.inflight
+            chunk = bytes(c.snd[:min(1460, room)])
+            del c.snd[:len(chunk)]
+            self._tcp_send(c, PSH | ACK, chunk)
+        if (not c.snd and not c.fin_sent and
+                (c.peer_fin or c.dport == 18082)):
+            self._tcp_send(c, FIN | ACK)
+
+    def _tls_feed(self, c, data):
+        """Feed ciphertext to the TLS server; queue ciphertext
+        replies; answer plaintext ping with pong."""
+        import ssl as _ssl
+        if c.tls_obj is None:
+            ctx = self.tls_contexts.get(c.dport)
+            if ctx is None:
+                return
+            c.tls_in = _ssl.MemoryBIO()
+            c.tls_out = _ssl.MemoryBIO()
+            c.tls_obj = ctx.wrap_bio(c.tls_in, c.tls_out,
+                                     server_side=True)
+        if data:
+            c.tls_in.write(data)
+        try:
+            c.tls_obj.do_handshake()
+        except _ssl.SSLWantReadError:
+            pass
+        except _ssl.SSLError:
+            pass
+        for _ in range(8):
+            try:
+                plain = c.tls_obj.read(4096)
+            except _ssl.SSLWantReadError:
+                break
+            except _ssl.SSLError:
+                break
+            if not plain:
+                break
+            c.tls_plain += plain
+            if b"TUSHI-TLS-PING" in c.tls_plain:
+                c.tls_plain = bytearray()
+                try:
+                    c.tls_obj.write(b"TUSHI-TLS-PONG")
+                except _ssl.SSLError:
+                    pass
+        while True:
+            out = c.tls_out.read()
+            if not out:
+                break
+            c.snd += out
+
     def handle_tcp(self, src, dst, seg):
         if len(seg) < 20 or dst != _GW:
             return
         sport = int.from_bytes(seg[0:2], "big")
         dport = int.from_bytes(seg[2:4], "big")
-        if dport != 18080:
-            return
         seq = int.from_bytes(seg[4:8], "big")
+        ack = int.from_bytes(seg[8:12], "big")
         flags = seg[13]
+        window = int.from_bytes(seg[14:16], "big")
         doff = (seg[12] >> 4) * 4
         data = seg[doff:]
         SYN, ACK, PSH, FIN, RST = 0x02, 0x10, 0x08, 0x01, 0x04
+
         if flags & SYN and not flags & ACK:
-            self.tcp_seq = 1000
-            self.tcp_state = "synack"
-            out = self._tcp_seg(18080, sport, self.tcp_seq, seq + 1,
-                                SYN | ACK)
-            self.tcp_seq += 1
-            self.send_ip(_GW, src, 6, out)
-        elif data:
-            ack = seq + len(data)
-            out = self._tcp_seg(18080, sport, self.tcp_seq, ack, ACK)
-            self.send_ip(_GW, src, 6, out)
-            if b"TUSHI-TCP-PING" in data:
-                pong = b"TUSHI-TCP-PONG"
-                out = self._tcp_seg(18080, sport, self.tcp_seq, ack,
-                                    PSH | ACK, pong)
-                self.tcp_seq += len(pong)
+            if dport not in self.TCP_SERVICES:
+                out = self._tcp_seg(dport, sport, 0, seq + 1,
+                                    RST | ACK)
                 self.send_ip(_GW, src, 6, out)
-        if flags & FIN:
-            ack = seq + len(data) + 1
-            out = self._tcp_seg(18080, sport, self.tcp_seq, ack,
-                                FIN | ACK)
-            self.tcp_seq += 1
+                return
+            c = _TcpConn(sport, dport, isn=1000 + sport)
+            c.ack = seq + 1
+            c.guest_window = window or 8192
+            self.tcp_conns[sport] = c
+            out = self._tcp_seg(dport, sport, c.seq, c.ack,
+                                SYN | ACK)
+            c.seq += 1
             self.send_ip(_GW, src, 6, out)
-            self.tcp_state = "closed"
+            if dport == 18082:
+                c.snd += bytes(((i * 17 + 3) & 0xFF)
+                               for i in range(65536))
+            return
+
+        c = self.tcp_conns.get(sport)
+        if c is None or c.dport != dport:
+            if not flags & RST:
+                out = self._tcp_seg(dport, sport, ack, seq + len(data),
+                                    RST | ACK)
+                self.send_ip(_GW, src, 6, out)
+            return
+        if flags & RST:
+            del self.tcp_conns[sport]
+            return
+        c.established = True
+        c.guest_window = window
+        if flags & ACK:
+            # Bytes the guest acked leave the inflight count.
+            acked = (ack - (c.seq - c.inflight)) & 0xFFFFFFFF
+            if acked <= c.inflight:
+                c.inflight -= acked
+        if data and seq == c.ack:
+            c.ack += len(data)
+            if c.dport == 18080:
+                if b"TUSHI-TCP-PING" in data:
+                    c.snd += b"TUSHI-TCP-PONG"
+            elif c.dport == 18081:
+                c.snd += data
+            elif c.dport in (18083, 18084):
+                self._tls_feed(c, data)
+            elif c.dport == 18085:
+                out = self._tcp_seg(dport, sport, c.seq, c.ack,
+                                    RST | ACK)
+                self.send_ip(_GW, src, 6, out)
+                del self.tcp_conns[sport]
+                return
+            # ACK the data (flush may piggyback).
+            if not c.snd:
+                self._tcp_send(c, ACK)
+        elif data:
+            self._tcp_send(c, ACK)  # duplicate/gap: re-ACK
+        if flags & FIN and seq + len(data) == c.ack:
+            c.ack += 1
+            c.peer_fin = True
+            if c.dport in (18083, 18084):
+                self._tls_feed(c, b"")
+            if not c.snd and not c.fin_sent:
+                self._tcp_send(c, FIN | ACK)
+            else:
+                self._tcp_send(c, ACK)
+        self._tcp_flush(c)
 
 
 def analyse_wav(path):
@@ -523,6 +703,104 @@ def m9_boot(check, build, find_ovmf, esp, disk, ahci_img, wav_path,
         peer.join(timeout=2)
 
 
+def _m17_tls_contexts(check, build):
+    """Server certs for the TLS peer, signed by the build-time
+    test CA (build/m17-tls/ca.{crt,key}, Makefile): peer.test
+    (valid) and other.test (wrong host for the client's SNI)."""
+    import ssl
+    ca_crt = os.path.join(build, "m17-tls", "ca.crt")
+    ca_key = os.path.join(build, "m17-tls", "ca.key")
+    if not (os.path.exists(ca_crt) and os.path.exists(ca_key)):
+        check("m17: test CA present (make build/compat/musl-tls)",
+              False, ca_crt)
+        return {}
+    contexts = {}
+    for port, host in ((18083, "peer.test"), (18084, "other.test")):
+        key = os.path.join(build, "m17-tls", f"{host}.key")
+        csr = os.path.join(build, "m17-tls", f"{host}.csr")
+        crt = os.path.join(build, "m17-tls", f"{host}.crt")
+        ext = os.path.join(build, "m17-tls", f"{host}.ext")
+        with open(ext, "w") as f:
+            f.write(f"subjectAltName=DNS:{host}\n"
+                    "basicConstraints=critical,CA:FALSE\n"
+                    "keyUsage=critical,digitalSignature,"
+                    "keyEncipherment\n"
+                    "extendedKeyUsage=serverAuth\n")
+        subprocess.run(
+            ["openssl", "req", "-newkey", "rsa:2048", "-nodes",
+             "-keyout", key, "-out", csr, "-subj", f"/CN={host}"],
+            check=True, capture_output=True)
+        subprocess.run(
+            ["openssl", "x509", "-req", "-in", csr, "-CA", ca_crt,
+             "-CAkey", ca_key, "-CAcreateserial", "-out", crt,
+             "-days", "3650", "-extfile", ext],
+            check=True, capture_output=True)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ctx.load_cert_chain(crt, key)
+        contexts[port] = ctx
+    return contexts
+
+
+def run_m17_net(check, build, find_ovmf, esp, disk):
+    """M17: external TCP/UDP/DNS/TLS from musl apps over the
+    socket-netdev peer, driven through the interactive shell.
+    Internet egress is NOT TESTED (sandbox blocks it)."""
+    contexts = _m17_tls_contexts(check, build)
+    peer = NetPeer(12346, tls_contexts=contexts)
+    peer.start()
+    peer.ready.wait(5)
+    # Private disk copy: the boot mutates it (resolv.conf,
+    # persistence markers) and must not race other scenarios.
+    m17_disk = os.path.join(build, "m17-disk.img")
+    shutil.copy(disk, m17_disk)
+    q = Qemu(build, find_ovmf, "m17net", [
+        "-drive", f"format=raw,file={esp}",
+        "-drive", f"if=none,format=raw,file={m17_disk},id=vd0",
+        "-device", "virtio-blk-pci,drive=vd0",
+        "-netdev", "socket,id=net0,connect=127.0.0.1:12346",
+        "-device", "virtio-net-pci,netdev=net0,disable-modern=on",
+    ], serial_socket=True)
+    try:
+        q.shell_commands(["run /bin/musl-net",
+                          "run /bin/musl-tls",
+                          "cat /etc/resolv.conf"], 600)
+        q.wait("MUSL-TLS-BADCERT-REJECTED", 180)
+        # resolv.conf cat comes after; give it a moment.
+        q.wait("nameserver 10.0.2.3", 30)
+        serial = q.serial()
+        check("m17: musl getaddrinfo DNS over UDP",
+              "MUSL-NET-DNS-OK" in serial, serial[-800:])
+        check("m17: external TCP echo/peek/shutdown",
+              "MUSL-NET-TCP-OK" in serial, serial[-800:])
+        check("m17: external TCP 64KiB source + EOF",
+              "MUSL-NET-TCP-SOURCE-OK" in serial, serial[-800:])
+        check("m17: nonblocking + refused connect semantics",
+              "MUSL-NET-CONNECT-OK" in serial, serial[-800:])
+        check("m17: external UDP echo/ICMP-refused/broadcast",
+              "MUSL-NET-UDP-OK" in serial, serial[-800:])
+        check("m17: musl-net exit 53",
+              "MUSL-NET-OK" in serial and "[exit 53]" in serial
+              and "MUSL-FAIL musl-net" not in serial,
+              serial[-800:])
+        check("m17: TLS verified session (mbedTLS, test CA)",
+              "MUSL-TLS-OK" in serial
+              and "MUSL-TLS-VERSION TLSv1.3" in serial,
+              serial[-800:])
+        check("m17: TLS wrong-host cert rejected",
+              "MUSL-TLS-BADCERT-REJECTED" in serial
+              and "[exit 54]" in serial
+              and "MUSL-FAIL musl-tls" not in serial,
+              serial[-800:])
+        check("m17: resolv.conf from DHCP lease",
+              "nameserver 10.0.2.3" in serial, serial[-800:])
+        check("m17: no panic",
+              "TUSHI-NEXT-PANIC" not in serial, serial[-800:])
+    finally:
+        q.close()
+        peer.join(timeout=2)
+
+
 def run_m9_m10(check, build, find_ovmf, read_ppm, esp, disk):
     # ---------- M9 ----------
     ahci_img = os.path.join(build, "ahci-disk.img")
@@ -545,6 +823,9 @@ def run_m9_m10(check, build, find_ovmf, read_ppm, esp, disk):
         check("m9: audio wav exists", False, wav_path)
     m9_boot(check, build, find_ovmf, esp, disk, ahci_img, wav_path,
             "m9b", expect_persist=True, nvme_img=nvme_img)
+
+    # ---------- M17: external networking + TLS ----------
+    run_m17_net(check, build, find_ovmf, esp, disk)
 
     # ---------- M10: GPT image boot ----------
     gpt_img = os.path.join(build, "tushi-gpt.img")

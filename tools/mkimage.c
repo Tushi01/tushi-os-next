@@ -408,9 +408,12 @@ int main(int argc, char **argv)
                "root:x:0:\ntushi:x:1000:\n",
                strlen("root:x:0:\ntushi:x:1000:\n"));
     write_file(&fs, "/etc/resolv.conf",
-               "# Tushi OS NEXT: no DNS server configured\n",
-               strlen("# Tushi OS NEXT: no DNS server "
-                      "configured\n"));
+               "# Tushi OS NEXT: QEMU slirp/peer default; the DHCP "
+               "lease rewrites this file (M17)\n"
+               "nameserver 10.0.2.3\n",
+               strlen("# Tushi OS NEXT: QEMU slirp/peer default; "
+                      "the DHCP lease rewrites this file (M17)\n"
+                      "nameserver 10.0.2.3\n"));
     if (tushifs_symlink(&fs, "/etc/mtab", "/proc/mounts", 0,
                         0) != 0 ||
         tushifs_symlink(&fs, "/usr/bin/sh", "../../bin/sh", 0,
