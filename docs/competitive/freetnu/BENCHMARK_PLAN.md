@@ -93,7 +93,7 @@ TCG locali non confrontabili con numeri upstream senza dichiarare versione.
 Nessuna suite benchmark esiste in nessuno dei due repo; riusabili gli harness
 QEMU (FreeTNU `tools/qemu_script.py`/`vmprof.py`, Tushi `tests/boot_test.py`)
 dopo lo sblocco. FreeTNU dichiara VirtIO testato solo in TCG, mai KVM; Tushi
-dichiara hardware reale desktop NOT TESTED: entrambi i lati sono onesti, il
+dichiara desktop su hardware reale NOT TESTED (boot ASUS TESTED limitato a UEFI/kernel/GOP/RAM): entrambi i lati sono onesti, il
 piano li prende sul serio.
 
 ## 3. Piano per famiglia
