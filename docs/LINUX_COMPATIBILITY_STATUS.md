@@ -1,9 +1,9 @@
 # Linux compatibility status
 
-Stato sincronizzato M17 networking/TLS integrato su main
-`a3e7440` (M16 processi + audit swarm2 G): tabella M13-M20
-in DEVELOPMENT_STATUS.md.
-Baseline: host 1037 PASS (17 suite), boot 181/0/0.
+Stato sincronizzato SWARM2 track D tool integrato su main
+M17 `0a5afd8` (M16 processi + audit swarm2 G + M17
+networking/TLS): tabella M13-M20 in DEVELOPMENT_STATUS.md.
+Baseline: host 1037 PASS (17 suite), boot 182/0/0.
 Dettaglio syscall:
 `docs/LINUX_SYSCALL_STATUS.md`. Runtime: `docs/LINUX_RUNTIME.md`.
 App nominate: `docs/LINUX_APPLICATION_MATRIX.md`.
@@ -102,7 +102,7 @@ crea solo `/run/user/1000` (0700 uid desktop, logind-style).
   repo (copia da toolchain a build time con prerequisiti
   anti-stale + `make musl-verify`, MIT completa in
   THIRD-PARTY.md e in release). Baseline a chiusura M13:
-host 969, boot 162 (storico; corrente 1037/181).
+host 969, boot 162 (storico; corrente 1037/182).
 - **BusyBox 1.37.0 reale** (tarball ufficiale pinnato
   SHA-256, GPL-2.0 in THIRD-PARTY.md, statico musl 247600 B,
   ash + applet, 26 nomi `--list`): dispatch argv[0] e script
@@ -118,7 +118,8 @@ host 969, boot 162 (storico; corrente 1037/181).
   integrazione track C glibc: boot 168; integrazione
   Wayland finale: host 1026, boot 170; M16 processi main:
   boot 171; audit G integrato: host 1033, boot 171; M17
-  networking/TLS integrato: host 1037, boot 181.
+  networking/TLS integrato: host 1037, boot 181; SWARM2
+  track D tools integrato: host 1037, boot 182.
 
 ## Fatto in track D IPC/epoll/socket (base M13 `fee81f5`)
 
@@ -219,10 +220,13 @@ host 969, boot 162 (storico; corrente 1037/181).
   glibc); Wayland: host 1026, boot 170/0/0; M16 processi:
   boot 171/0/0; audit swarm2 G integrato: host 1033,
   boot 171/0/0; M17 networking/TLS integrato: host 1037,
-  boot 181/0/0, 17 suite host; CI ubuntu-24.04 installa
+  boot 181/0/0; SWARM2 track D tools integrato: host 1037,
+  boot 182/0/0, 17 suite host; CI ubuntu-24.04 installa
   esplicitamente libc6/sed/grep/libpcre2-8-0/libacl1/
   libselinux1 + curl/openssl/bzip2 (fetch Mbed TLS + CA di
-  test M17) in tutti i job che buildano l'immagine.
+  test M17) + xz-utils/binutils (fetch sorgenti pinnate
+  make/tar/gzip/curl track D) in tutti i job che buildano
+  l'immagine.
 
 ## Fatto in M16 processi (provato da musl-jobctl exit 54)
 

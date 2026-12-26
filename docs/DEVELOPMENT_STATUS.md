@@ -1,13 +1,15 @@
 # Development status
 
-M17 networking/TLS integrato (rebase union) su main
-`a3e7440` (M16 processi + audit swarm2 G): TCP/UDP esterni
-persistenti, DNS musl getaddrinfo, TLS 1.3 Mbed TLS 3.6.2
-(musl-net exit 53, musl-tls exit 54 vs peer harness su
-socket-netdev, porta host effimera). Tabella M13-M20 sotto.
+SWARM2 track D tool (GNU make/tar/gzip + curl HTTP-only
+statici musl, COMPAT-TOOLS-OK) integrato (rebase union) su
+main M17 `0a5afd8` (M16 processi + audit swarm2 G + M17
+networking/TLS: TCP/UDP esterni persistenti, DNS musl
+getaddrinfo, TLS 1.3 Mbed TLS 3.6.2, musl-net exit 53,
+musl-tls exit 54 vs peer harness su socket-netdev, porta
+host effimera). Tabella M13-M20 sotto.
 Baseline dopo integrazione: **host 1037 PASS / 0 FAIL**
-(17 suite; 1033 main +4 net host M17), **boot 181/0/0**
-(171 main +10 check M17 peer). Internet reale/slirp egress
+(17 suite; 1033 main +4 net host M17), **boot 182/0/0**
+(181 main M17 +1 check tools). Internet reale/slirp egress
 NOT TESTED.
 Dettaglio finding: SECURITY.md. Dettaglio syscall/runtime/app:
 LINUX_SYSCALL_STATUS.md, LINUX_RUNTIME.md,

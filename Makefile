@@ -819,7 +819,11 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(TOOLS_BINS) $(BUILD)/compat/tools-httpd \
     tests/linux-compat/tools/tools-test.sh \
     $(GLIBC_IMAGE_FILES) glibc-verify
-	./$(BUILD)/mkimage $@ \
+	# 32 MiB: union tools track D (~2 MiB) + musl-tls M17
+	# filled the 16 MiB default (37 blocks free, M4 FS WRITE /
+	# M5 permtest home-write failed, M6 skipped). Headroom for
+	# self-test writes (M4 pattern, tools/busybox workdirs).
+	./$(BUILD)/mkimage --size 32M $@ \
 	    $(BUILD)/apps/hello:/bin/hello \
 	    $(BUILD)/apps/sh:/bin/sh \
 	    $(BUILD)/apps/permtest:/bin/permtest \

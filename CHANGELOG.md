@@ -15,6 +15,9 @@
 - Limiti: TLS curl, `tar -I` (richiede /bin/sh POSIX, guest
   nativa), mtime reali (TushiFS senza timestamp), git
   NOT TESTED. Matrice: docs/LINUX_APPLICATION_MATRIX.md.
+- Integrazione union: disk.img 16->32 MiB (tools ~2 MiB +
+  musl-tls M17 riempivano il default: 37 blocchi liberi,
+  M4/M5 self-test falliti, M6 saltato; ora 4101/8126 liberi).
 - Baseline union con main M16+audit G+M17: host 1037 PASS,
   boot 182/0/0 (181+1 check tools).
 

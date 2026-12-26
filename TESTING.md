@@ -34,12 +34,14 @@ un test non eseguito si dichiara NOT TESTED.
    `-smp 4` SMP-OK cpus=4 (contatori/IPI/job), fallback `\NOAPIC`
    PIC+PIT, GOP 1024x768 e 1920x1080 via `\video.cfg`
    (screendump dimensioni+pixel, click dock scalato).
-   Baseline: **BOOT-TESTS PASS=181 FAIL=0 SKIP=0** (171 main
-   M16+audit G, +10 check M17 peer socket-netdev porta host
-   effimera: DNS getaddrinfo/TCP/UDP musl-net exit 53, TLS 1.3
-   Mbed TLS musl-tls exit 54 + wrong-host rifiutato,
-   resolv.conf da lease DHCP; Internet reale/slirp egress
-   NOT TESTED)
+   Baseline: **BOOT-TESTS PASS=182 FAIL=0 SKIP=0** (181 main
+   M16+audit G+M17, +1 check SWARM2 track D tools: GNU
+   make/tar/gzip + curl HTTP-only statici musl,
+   /etc/tools-test.sh exit 54, COMPAT-TOOLS-OK; M17 peer
+   socket-netdev porta host effimera: DNS getaddrinfo/TCP/UDP
+   musl-net exit 53, TLS 1.3 Mbed TLS musl-tls exit 54 +
+   wrong-host rifiutato, resolv.conf da lease DHCP; Internet
+   reale/slirp egress NOT TESTED)
    (165 su main con fuzz hardening + Lua/SQLite + BusyBox +
    IPC epoll/unix/inet, +1 check M14 musl-userspace exit 46,
    +2 check track C glibc: app ld-linux exit 51-53 con uname
@@ -315,6 +317,8 @@ trigger push/pull_request/workflow_dispatch, log come artifact
 
 1. **host** (timeout 20m): apt clang/lld/gcc/make/python3/mtools/
    musl-tools + curl/openssl/bzip2 (M17 Mbed TLS) +
+   xz-utils/binutils (track D: fetch+build sorgenti pinnate
+   make/tar/gzip/curl, readelf static proof) +
    libc6/sed/grep/libpcre2-8-0/libacl1/libselinux1
    (file host track C glibc copiati a build time, `make
    glibc-verify` prerequisito immagine: assenza/divergenza =
@@ -330,7 +334,7 @@ trigger push/pull_request/workflow_dispatch, log come artifact
    failure), `make test-boot` — QEMU UEFI M1-M10 inclusi compat
    Linux/Windows, installer e update A/B/rollback/recovery, che
    stanno dentro la suite boot — con assert
-   `BOOT-TESTS PASS>=181 FAIL=0 SKIP=0` (peer M17 su porta
+   `BOOT-TESTS PASS>=182 FAIL=0 SKIP=0` (peer M17 su porta
    host effimera). Artifact: log, seriali,
    screendump PPM, WAV.
 3. **release** (timeout 20m): apt come host (inclusi pacchetti
