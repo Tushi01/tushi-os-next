@@ -135,6 +135,18 @@ static int listing_has(const listing_t *l, const char *name, int is_dir)
 static tushifs_t fs;
 static tushifs_t fs2;
 
+/* Fake realtime clock for the timestamp section. */
+static tushifs_time_t fake_now;
+static void fake_clock(void *ctx, tushifs_time_t *out)
+{
+    (void)ctx;
+    *out = fake_now;
+}
+static int time_eq(tushifs_time_t t, int64_t sec, uint32_t nsec)
+{
+    return t.sec == sec && t.nsec == nsec;
+}
+
 int main(void)
 {
     ramdisk_t ram;
@@ -815,6 +827,206 @@ int main(void)
               tushifs_stat(&fs11b, "/real", &st11) == 0 &&
               st11.type == TUSHIFS_TYPE_FILE);
         free(r11.data);
+    }
+
+    {
+        /* Timestamps: real a/m/c in the old reserved inode tail.
+         * No clock = old image behaviour (epoch, no stamps);
+         * with a clock every mutation stamps like Linux. */
+        ramdisk_t r12;
+        blockdev_t d12 = make_dev(&r12, 4u * 1024u * 1024u);
+        tushifs_t fs12, fs12b;
+        tushifs_stat_t st12;
+        uint64_t n12 = 0;
+        char buf12[16] = {0};
+        int setup = tushifs_format(&d12) == 0 &&
+                    tushifs_mount(&fs12, &d12) == 0 &&
+                    tushifs_create(&fs12, "/old", 0) == 0 &&
+                    tushifs_write(&fs12, "/old", 0, "x", 1,
+                                  &n12) == 0;
+        CHECK("ts setup no-clock", setup);
+        CHECK("ts old image epoch without clock",
+              tushifs_stat(&fs12, "/old", &st12) == 0 &&
+              time_eq(st12.atime, 0, 0) &&
+              time_eq(st12.mtime, 0, 0) &&
+              time_eq(st12.ctime, 0, 0));
+        fake_now.sec = 1700000000;
+        fake_now.nsec = 123456789;
+        tushifs_set_clock(&fs12, fake_clock, NULL);
+        CHECK("ts create stamps a/m/c and parent",
+              tushifs_create(&fs12, "/dir", 1) == 0 &&
+              tushifs_stat(&fs12, "/dir", &st12) == 0 &&
+              time_eq(st12.atime, 1700000000, 123456789) &&
+              time_eq(st12.mtime, 1700000000, 123456789) &&
+              time_eq(st12.ctime, 1700000000, 123456789) &&
+              tushifs_stat(&fs12, "/", &st12) == 0 &&
+              time_eq(st12.mtime, 1700000000, 123456789));
+        fake_now.sec = 1700000100;
+        fake_now.nsec = 0;
+        CHECK("ts write stamps m/c not a, parent m/c",
+              tushifs_create(&fs12, "/dir/f", 0) == 0 &&
+              tushifs_write(&fs12, "/dir/f", 0, "data", 4,
+                            &n12) == 0 &&
+              tushifs_stat(&fs12, "/dir/f", &st12) == 0 &&
+              time_eq(st12.mtime, 1700000100, 0) &&
+              time_eq(st12.ctime, 1700000100, 0) &&
+              time_eq(st12.atime, 1700000100, 0) &&
+              tushifs_stat(&fs12, "/dir", &st12) == 0 &&
+              time_eq(st12.mtime, 1700000100, 0));
+        /* Explicit set: atime kept (NULL), mtime exact, ctime now. */
+        fake_now.sec = 1700000200;
+        {
+            tushifs_time_t mt = {1000000000, 42};
+            CHECK("ts set_times explicit + omit + ctime now",
+                  tushifs_set_times(&fs12, "/dir/f", NULL, &mt) == 0 &&
+                  tushifs_stat(&fs12, "/dir/f", &st12) == 0 &&
+                  time_eq(st12.mtime, 1000000000, 42) &&
+                  time_eq(st12.atime, 1700000100, 0) &&
+                  time_eq(st12.ctime, 1700000200, 0));
+            tushifs_time_t bad = {1000000000, 1000000000u};
+            CHECK("ts set_times bad nsec INVAL unchanged",
+                  tushifs_set_times(&fs12, "/dir/f", &bad, NULL) ==
+                      TUSHIFS_ERR_INVAL &&
+                  tushifs_stat(&fs12, "/dir/f", &st12) == 0 &&
+                  time_eq(st12.atime, 1700000100, 0));
+            tushifs_time_t at = {900000000, 7};
+            CHECK("ts set_times atime only",
+                  tushifs_set_times(&fs12, "/dir/f", &at, NULL) == 0 &&
+                  tushifs_stat(&fs12, "/dir/f", &st12) == 0 &&
+                  time_eq(st12.atime, 900000000, 7) &&
+                  time_eq(st12.mtime, 1000000000, 42));
+        }
+        /* relatime: atime (2001) > mtime (2001-09... atime
+         * 900000000 < mtime 1000000000) so a read bumps atime
+         * to now; a second read an hour later does not. */
+        fake_now.sec = 1700000300;
+        CHECK("ts relatime read bumps stale atime",
+              tushifs_read(&fs12, "/dir/f", 0, buf12, 4, &n12) == 0 &&
+              tushifs_stat(&fs12, "/dir/f", &st12) == 0 &&
+              time_eq(st12.atime, 1700000300, 0) &&
+              time_eq(st12.mtime, 1000000000, 42));
+        fake_now.sec = 1700003900;
+        CHECK("ts relatime fresh atime not rewritten",
+              tushifs_read(&fs12, "/dir/f", 0, buf12, 4, &n12) == 0 &&
+              tushifs_stat(&fs12, "/dir/f", &st12) == 0 &&
+              time_eq(st12.atime, 1700000300, 0));
+        fake_now.sec = 1700000300 + 90000; /* >24 h later */
+        CHECK("ts relatime 24h atime bumps again",
+              tushifs_read(&fs12, "/dir/f", 0, buf12, 4, &n12) == 0 &&
+              tushifs_stat(&fs12, "/dir/f", &st12) == 0 &&
+              time_eq(st12.atime, 1700090300, 0));
+        /* Equality edge (PR #19 round 3): Linux relatime bumps
+         * while atime <= ctime, equality included. An explicit
+         * set stamps ctime=now; a read in the same tick bumps
+         * atime to that same now, so atime == ctime and the
+         * next read bumps again. Only a strictly greater
+         * atime is fresh. Pinned here with the fake clock so
+         * the guest app never has to depend on tick phase:
+         * musl-timestamps sleeps before its first relatime
+         * read to establish atime > ctime deterministically. */
+        fake_now.sec = 1700200000;
+        fake_now.nsec = 0;
+        {
+            tushifs_time_t at = {900000000, 7};
+            CHECK("ts relatime same-tick bump atime==ctime",
+                  tushifs_set_times(&fs12, "/dir/f", &at, NULL) == 0 &&
+                  tushifs_read(&fs12, "/dir/f", 0, buf12, 4,
+                               &n12) == 0 &&
+                  tushifs_stat(&fs12, "/dir/f", &st12) == 0 &&
+                  time_eq(st12.atime, 1700200000, 0) &&
+                  time_eq(st12.ctime, 1700200000, 0));
+        }
+        fake_now.sec = 1700203600; /* +1 h, atime == ctime */
+        CHECK("ts relatime atime==ctime bumps again",
+              tushifs_read(&fs12, "/dir/f", 0, buf12, 4, &n12) == 0 &&
+              tushifs_stat(&fs12, "/dir/f", &st12) == 0 &&
+              time_eq(st12.atime, 1700203600, 0));
+        fake_now.sec = 1700207200; /* +1 h more, atime > ctime */
+        CHECK("ts relatime atime>ctime fresh not rewritten",
+              tushifs_read(&fs12, "/dir/f", 0, buf12, 4, &n12) == 0 &&
+              tushifs_stat(&fs12, "/dir/f", &st12) == 0 &&
+              time_eq(st12.atime, 1700203600, 0));
+        /* chmod/chown: ctime only. */
+        fake_now.sec = 1700100000;
+        CHECK("ts chmod stamps ctime only",
+              tushifs_chmod(&fs12, "/dir/f", 0600) == 0 &&
+              tushifs_stat(&fs12, "/dir/f", &st12) == 0 &&
+              time_eq(st12.ctime, 1700100000, 0) &&
+              time_eq(st12.mtime, 1000000000, 42));
+        fake_now.sec = 1700100100;
+        CHECK("ts chown stamps ctime only",
+              tushifs_chown(&fs12, "/dir/f", 1000, 1000) == 0 &&
+              tushifs_stat(&fs12, "/dir/f", &st12) == 0 &&
+              time_eq(st12.ctime, 1700100100, 0) &&
+              st12.owner_uid == 1000);
+        /* Zero-length write: no stamp. Truncate same size: stamp. */
+        fake_now.sec = 1700100200;
+        CHECK("ts zero write no stamp",
+              tushifs_write(&fs12, "/dir/f", 0, "x", 0, &n12) == 0 &&
+              tushifs_stat(&fs12, "/dir/f", &st12) == 0 &&
+              time_eq(st12.mtime, 1000000000, 42));
+        CHECK("ts truncate same size stamps m/c",
+              tushifs_truncate(&fs12, "/dir/f", 4) == 0 &&
+              tushifs_stat(&fs12, "/dir/f", &st12) == 0 &&
+              time_eq(st12.mtime, 1700100200, 0) &&
+              time_eq(st12.ctime, 1700100200, 0));
+        /* Rename: ctime of moved, m/c of both parents, mtime kept. */
+        fake_now.sec = 1700100300;
+        CHECK("ts rename setup second dir",
+              tushifs_create(&fs12, "/dir2", 1) == 0);
+        fake_now.sec = 1700100400;
+        CHECK("ts rename stamps ctime + parents",
+              tushifs_rename(&fs12, "/dir/f", "/dir2/g") == 0 &&
+              tushifs_stat(&fs12, "/dir2/g", &st12) == 0 &&
+              time_eq(st12.ctime, 1700100400, 0) &&
+              time_eq(st12.mtime, 1700100200, 0) &&
+              tushifs_stat(&fs12, "/dir", &st12) == 0 &&
+              time_eq(st12.mtime, 1700100400, 0) &&
+              tushifs_stat(&fs12, "/dir2", &st12) == 0 &&
+              time_eq(st12.mtime, 1700100400, 0));
+        fake_now.sec = 1700100500;
+        CHECK("ts unlink stamps parent",
+              tushifs_unlink(&fs12, "/dir2/g") == 0 &&
+              tushifs_stat(&fs12, "/dir2", &st12) == 0 &&
+              time_eq(st12.mtime, 1700100500, 0) &&
+              time_eq(st12.ctime, 1700100500, 0));
+        /* Symlink times are its own. */
+        fake_now.sec = 1700100600;
+        {
+            tushifs_time_t lt = {800000000, 5};
+            CHECK("ts symlink own times",
+                  tushifs_symlink(&fs12, "/link", "/old", 0, 0) == 0 &&
+                  tushifs_set_times(&fs12, "/link", NULL, &lt) == 0 &&
+                  tushifs_stat(&fs12, "/link", &st12) == 0 &&
+                  time_eq(st12.mtime, 800000000, 5) &&
+                  tushifs_stat(&fs12, "/old", &st12) == 0 &&
+                  time_eq(st12.mtime, 0, 0));
+        }
+        /* Persistence across remount (clock reset by mount). */
+        CHECK("ts remount persists times",
+              tushifs_mount(&fs12b, &d12) == 0 &&
+              tushifs_stat(&fs12b, "/link", &st12) == 0 &&
+              time_eq(st12.mtime, 800000000, 5) &&
+              time_eq(st12.ctime, 1700100600, 0) &&
+              tushifs_stat(&fs12b, "/dir", &st12) == 0 &&
+              time_eq(st12.mtime, 1700100400, 0));
+        /* Corrupt nsec with a VALID checksum: mount refused.
+         * Inode table for 4 MiB: bitmap 1 block, inodes start
+         * at block 2; /old is inode 2 (first created), its
+         * atime_nsec is at block2 + 2*128 + 84. */
+        {
+            uint8_t *inode = r12.data + 2u * 4096u + 2u * 128u;
+            uint32_t bad_nsec = 1000000000u;
+            uint32_t cksum;
+            memcpy(inode + 84, &bad_nsec, 4);
+            memset(inode + 68, 0, 4); /* checksum field zeroed */
+            cksum = tushifs_crc32(inode, 128);
+            memcpy(inode + 68, &cksum, 4);
+            CHECK("ts corrupt nsec valid cksum mount refused",
+                  tushifs_mount(&fs12b, &d12) ==
+                      TUSHIFS_ERR_CORRUPT);
+        }
+        free(r12.data);
     }
 
     printf("SUMMARY pass=%d fail=%d\n", passed, failed);

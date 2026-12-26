@@ -27,6 +27,7 @@
 #include "devfs.h"
 #include "serial.h"
 #include "pit.h"
+#include "display.h" /* sys_time_kernel: RTC for realtime anchor */
 #include "hal.h"
 #include "compat.h" /* signal_deliverable + tty_read_gate (M16) */
 
@@ -113,6 +114,52 @@ static open_file_t g_open[OPEN_MAX];
 
 static int map_err(int rc);
 
+/* ---- anchored realtime (shared by CLOCK_REALTIME and the
+ * TushiFS timestamp stamps, so a file written "now" never
+ * compares older than a target built a tick earlier) ----
+ * The old reading, RTC whole seconds plus (pit % 100) as the
+ * fraction, could step backwards by up to a second whenever
+ * the PIT second wrapped before the RTC second ticked: GNU
+ * make would then miss a rebuild. Anchoring the RTC reading
+ * to the PIT tick at first use makes realtime monotonic
+ * non-decreasing at the honest 10 ms PIT grain. Declared:
+ * no re-anchor, so it may drift from the RTC over long
+ * uptime (no clock_settime exists to adjust either). */
+static int64_t g_rt_base_sec;
+static uint64_t g_rt_base_ticks;
+static int g_rt_anchored;
+
+void vfs_realtime_now(int64_t *sec, uint32_t *nsec)
+{
+    uint64_t ticks = pit_ticks();
+    if (!g_rt_anchored) {
+        tushi_time_t tm;
+        sys_time_kernel(&tm);
+        /* days-from-civil (Howard Hinnant's algorithm) */
+        int64_t y = (int64_t)tm.year - (tm.month <= 2);
+        uint64_t era = (uint64_t)(y >= 0 ? y : y - 399) / 400;
+        uint64_t yoe = (uint64_t)y - era * 400;
+        uint64_t mp = ((uint64_t)tm.month + 9) % 12;
+        uint64_t doy = (153 * mp + 2) / 5 + tm.day - 1;
+        uint64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        int64_t days = (int64_t)(era * 146097 + doe) - 719468;
+        g_rt_base_sec = days * 86400 + (int64_t)tm.hour * 3600 +
+                        (int64_t)tm.minute * 60 + tm.second;
+        g_rt_base_ticks = ticks;
+        g_rt_anchored = 1;
+    }
+    uint64_t elapsed = ticks - g_rt_base_ticks; /* 100 Hz PIT */
+    *sec = g_rt_base_sec + (int64_t)(elapsed / 100);
+    *nsec = (uint32_t)(elapsed % 100) * 10000000u;
+}
+
+/* TushiFS clock callback: same anchored realtime. */
+static void vfs_fs_clock(void *ctx, tushifs_time_t *out)
+{
+    (void)ctx;
+    vfs_realtime_now(&out->sec, &out->nsec);
+}
+
 /* Permission bits via cred.h: root bypasses; owner/group/other
  * bits against the inode owner uid/gid (M11). */
 static cred_t task_cred(task_t *t)
@@ -146,6 +193,17 @@ static int is_proc_path(const char *path)
            path[4] == 'c' && (path[5] == '/' || !path[5]);
 }
 
+/* Virtual entries have no stored times: report the current
+ * realtime for all three, like procfs/devtmpfs roughly do. */
+static void stat_times_now(tushi_stat_t *out)
+{
+    int64_t sec;
+    uint32_t nsec;
+    vfs_realtime_now(&sec, &nsec);
+    out->atime_sec = out->mtime_sec = out->ctime_sec = sec;
+    out->atime_nsec = out->mtime_nsec = out->ctime_nsec = nsec;
+}
+
 /* lstat semantics: final symlink NOT followed (/proc/self is
  * a link here). gen_out (regular files only) may be NULL. */
 static int stat_locked(task_t *t, const char *path,
@@ -155,12 +213,14 @@ static int stat_locked(task_t *t, const char *path,
         *gen_out = 0;
     if (is_virtual(path)) {
         memset(out, 0, sizeof(*out));
+        stat_times_now(out);
         if (is_proc_path(path)) {
             procfs_ref_t ref;
             int rc = procfs_parse(t, path, &ref);
             if (rc != 0)
                 return rc;
-            procfs_stat(t, &ref, out);
+            procfs_stat(t, &ref, out); /* memsets out first */
+            stat_times_now(out);
             return 0;
         }
         /* /dev */
@@ -201,6 +261,12 @@ static int stat_locked(task_t *t, const char *path,
     out->owner_uid = st.owner_uid;
     out->owner_gid = st.owner_gid;
     out->type = st.type;
+    out->atime_sec = st.atime.sec;
+    out->atime_nsec = st.atime.nsec;
+    out->mtime_sec = st.mtime.sec;
+    out->mtime_nsec = st.mtime.nsec;
+    out->ctime_sec = st.ctime.sec;
+    out->ctime_nsec = st.ctime.nsec;
     if (gen_out)
         *gen_out = st.generation;
     return 0;
@@ -746,6 +812,11 @@ int vfs_init(void)
         return saw_corrupt ? 2 : 1; /* 1 = no root disk (M4 skip) */
     klog(LOG_INFO, "vfs", "TushiFS mounted: %u blocks, %u free",
          tushifs_total_blocks(&g_fs), tushifs_free_blocks(&g_fs));
+    /* Real timestamps from the anchored realtime. A read-only
+     * root gets no clock: stamps (relatime atime included)
+     * must never write to it. */
+    if (!g_read_only)
+        tushifs_set_clock(&g_fs, vfs_fs_clock, NULL);
     seed_fhs();
     return 0;
 }
@@ -1634,6 +1705,12 @@ int vfs_fstat_idx(int idx, tushi_stat_t *out)
     out->owner_uid = st.owner_uid;
     out->owner_gid = st.owner_gid;
     out->type = st.type;
+    out->atime_sec = st.atime.sec;
+    out->atime_nsec = st.atime.nsec;
+    out->mtime_sec = st.mtime.sec;
+    out->mtime_nsec = st.mtime.nsec;
+    out->ctime_sec = st.ctime.sec;
+    out->ctime_nsec = st.ctime.nsec;
     return 0;
 }
 
@@ -2364,6 +2441,106 @@ int64_t vfs_chown_path(task_t *t, const char *path, int uid, int gid,
                                         : (uint32_t)gid);
         rc = trc == 0 ? 0 : map_err(trc);
     }
+    mutex_unlock(&g_fs_mutex);
+    return rc;
+}
+
+/* Shared utimens permission + apply step. Caller holds
+ * g_fs_mutex and has stat'ed the target (st) at resolved path. */
+static int utimens_apply_locked(task_t *t, const char *resolved,
+                                const tushi_stat_t *st,
+                                int atime_mode,
+                                const tushifs_time_t *atime,
+                                int mtime_mode,
+                                const tushifs_time_t *mtime)
+{
+    if (atime_mode == VFS_TIME_KEEP && mtime_mode == VFS_TIME_KEEP)
+        return 0; /* UTIME_OMIT both: existence checked, no-op */
+    int owner = t->uid == 0 || (uint32_t)t->uid == st->owner_uid;
+    if (atime_mode == VFS_TIME_SET || mtime_mode == VFS_TIME_SET) {
+        if (!owner)
+            return -TUSHI_EPERM; /* explicit times: owner only */
+    } else if (!owner && !perm_ok_stat(t, st, 2)) {
+        return -TUSHI_EACCES; /* set-to-now: write perm or owner */
+    }
+    tushifs_time_t now, a, m;
+    const tushifs_time_t *ap = NULL, *mp = NULL;
+    if (atime_mode == VFS_TIME_NOW || mtime_mode == VFS_TIME_NOW)
+        vfs_realtime_now(&now.sec, &now.nsec);
+    if (atime_mode == VFS_TIME_SET) {
+        a = *atime;
+        ap = &a;
+    } else if (atime_mode == VFS_TIME_NOW) {
+        a = now;
+        ap = &a;
+    }
+    if (mtime_mode == VFS_TIME_SET) {
+        m = *mtime;
+        mp = &m;
+    } else if (mtime_mode == VFS_TIME_NOW) {
+        m = now;
+        mp = &m;
+    }
+    int trc = tushifs_set_times(&g_fs, resolved, ap, mp);
+    return trc == 0 ? 0 : map_err(trc);
+}
+
+int64_t vfs_utimens_path(task_t *t, const char *path, int follow,
+                         int atime_mode,
+                         const tushifs_time_t *atime,
+                         int mtime_mode,
+                         const tushifs_time_t *mtime)
+{
+    if (g_read_only && !is_virtual(path))
+        return -TUSHI_EROFS;
+    mutex_lock(&g_fs_mutex);
+    char resolved[PATH_MAX];
+    int rc = resolve_links(t, path, follow, resolved);
+    tushi_stat_t st;
+    if (rc == 0)
+        rc = ancestors_ok(t, resolved);
+    if (rc == 0)
+        rc = stat_locked(t, resolved, &st, NULL);
+    if (rc == 0 && is_virtual(resolved))
+        rc = -TUSHI_EROFS; /* virtual namespace is read-only */
+    if (rc == 0 && g_read_only)
+        rc = -TUSHI_EROFS;
+    if (rc == 0)
+        rc = utimens_apply_locked(t, resolved, &st, atime_mode,
+                                  atime, mtime_mode, mtime);
+    mutex_unlock(&g_fs_mutex);
+    return rc;
+}
+
+int64_t vfs_utimens_idx(task_t *t, int idx,
+                        int atime_mode,
+                        const tushifs_time_t *atime,
+                        int mtime_mode,
+                        const tushifs_time_t *mtime)
+{
+    mutex_lock(&g_fs_mutex);
+    open_file_t *of = fd_lookup_idx(idx);
+    if (!of) {
+        mutex_unlock(&g_fs_mutex);
+        return -TUSHI_EBADF;
+    }
+    if (of->kind != OF_REG) {
+        mutex_unlock(&g_fs_mutex);
+        return -TUSHI_EROFS; /* /proc//dev fd: read-only */
+    }
+    if (g_read_only) {
+        mutex_unlock(&g_fs_mutex);
+        return -TUSHI_EROFS;
+    }
+    if (!fd_identity_ok(of)) {
+        mutex_unlock(&g_fs_mutex);
+        return -TUSHI_EBADF;
+    }
+    tushi_stat_t st;
+    int rc = stat_locked(t, of->path, &st, NULL);
+    if (rc == 0)
+        rc = utimens_apply_locked(t, of->path, &st, atime_mode,
+                                  atime, mtime_mode, mtime);
     mutex_unlock(&g_fs_mutex);
     return rc;
 }

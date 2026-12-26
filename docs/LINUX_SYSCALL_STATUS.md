@@ -1,7 +1,7 @@
 # Linux syscall status (x86-64)
 
 Audit M12 su main M11 `1479350`, aggiornato M13-M20 +
-WAYLAND2 libwayland vero integrato su main 24cfd08 (SWARM2 track C CPython su glibc2 track E su 30692cc track D su main M17 0a5afd8, M16+audit G+M17+tools+glibc2+CPython, 2026-12-26, host 1061/boot 187): app di prova `linux-m12` (exit 13),
+SWARM3 track A timestamp FS integrato (rebase union) su 442e894 WAYLAND2 libwayland vero su main 24cfd08 (SWARM2 track C CPython su glibc2 track E su 30692cc track D su main M17 0a5afd8, M16+audit G+M17+tools+glibc2+CPython+wayland2, 2026-12-26, host 1081/boot 188): app di prova `linux-m12` (exit 13),
 `musl-userspace` (exit 46, FHS/dev/proc/symlink) +
 `linux-posix`/`linux-hello`/`linux-dynamic` + app musl nominate
 (statiche exit 31-37, dinamiche 41-45, vedi
@@ -20,7 +20,7 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 | 1 | write | IMPLEMENTATA+TESTATA | chunked; EPIPE+SIGPIPE | EBADF EFAULT EPIPE | linux-posix |
 | 2 | open | IMPLEMENTATA+TESTATA | flag accmode CREAT TRUNC APPEND EXCL(lstat: dangling EEXIST) DIRECTORY NONBLOCK CLOEXEC NOFOLLOW(ELOOP su link, M14); symlink seguiti, dangling+CREAT crea target; /dev /proc virtuali; mode+umask; O_PATH/O_SEARCH implementato track D (FD_FLAG_PATH, I/O EBADF, read-perm semplificazione dichiarata); O_TMPFILE ENOSYS | ENOENT EACCES EEXIST ENOTDIR EISDIR ELOOP EROFS | musl-userspace/linux-m12 |
 | 3 | close | IMPLEMENTATA+TESTATA |  | EBADF | linux-posix |
-| 4 | stat | IMPLEMENTATA+TESTATA | struct stat x86-64 144B | ENOENT EFAULT | linux-hello |
+| 4 | stat | IMPLEMENTATA+TESTATA | struct stat x86-64 144B, atime/mtime/ctime veri (epoch su immagini pre-timestamp) | ENOENT EFAULT | linux-hello/musl-timestamps |
 | 5 | fstat | IMPLEMENTATA+TESTATA | file/FIFO/console | EBADF EFAULT | linux-posix |
 | 6 | lstat | IMPLEMENTATA+TESTATA | link finale non seguito (M14), S_IFLNK+size target | ENOENT | musl-userspace/linux-m12 |
 | 7 | poll | IMPLEMENTATA+TESTATA | POLLIN/OUT/HUP/ERR/NVAL | EFAULT EINTR EINVAL | linux-posix |
@@ -116,7 +116,7 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 | 221 | fadvise64 | IMPLEMENTATA+TESTATA | advisory: nessun page-cache model da suggerire (dichiarato), fd+advice 0..5 validati | EBADF EINVAL | cat-sys/cp-sys |
 | 217 | getdents64 | IMPLEMENTATA+TESTATA | max 64 entry/dir dichiarato; d_type DIR/REG/LNK/CHR, /proc e /dev listabili | EBADF ENOTDIR EINVAL | musl-userspace/linux-posix |
 | 218 | set_tid_address | IMPLEMENTATA+TESTATA | ritorna tid, clear on exit |  | linux-m12 |
-| 228 | clock_gettime | IMPLEMENTATA+TESTATA | REALTIME RTC, REALTIME_COARSE RTC 1 s, MONOTONIC/RAW/COARSE/BOOTTIME tick (niente suspend), PROCESS/THREAD CPU-time | EINVAL EFAULT | musl-time-signal/musl-review |
+| 228 | clock_gettime | IMPLEMENTATA+TESTATA | REALTIME ancorato RTC+PIT (monotono non-decrescente, grana 10 ms, stesso clock degli stamp FS; puo' derivare da RTC su uptime lungo, niente clock_settime), REALTIME_COARSE troncato a 1 s, MONOTONIC/RAW/COARSE/BOOTTIME tick (niente suspend), PROCESS/THREAD CPU-time | EINVAL EFAULT | musl-time-signal/musl-review/musl-timestamps |
 | 230 | clock_nanosleep | IMPLEMENTATA+TESTATA | relativo + TIMER_ABSTIME (realtime/mono/raw/coarse/boottime), overflow saturato, EINTR | EINVAL EFAULT EINTR | musl-time-signal/musl-review |
 | 231 | exit_group | IMPLEMENTATA+TESTATA | tutti i thread |  | linux-posix |
 | 234 | tgkill | IMPLEMENTATA+TESTATA | verifica tgid | ESRCH EPERM | musl raise/pthread |
@@ -137,7 +137,7 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 | 316 | renameat2 | IMPLEMENTATA+TESTATA | flags 0 (flags != 0 EINVAL dichiarato); rename sul link, replace symlink, sticky EPERM src/dst | ENOENT EISDIR ENOTDIR ENOTEMPTY EINVAL EPERM | musl-userspace/linux-m12 |
 | 318 | getrandom | IMPLEMENTATA+TESTATA | NON crittografico dichiarato | EINVAL EFAULT | linux-hello |
 | 326 | copy_file_range | IMPLEMENTATA+TESTATA | copia vera solo file regolari TushiFS (/dev//proc EINVAL, audit G) pread/pwrite su fd pinnati; offset NULL usa/avanza, espliciti aggiornati in place; flags!=0 EINVAL; overlap stesso inode EINVAL; append+offset esplicito EBADF; cap 1 MiB/chiamata dichiarato (short count); offset >1 GiB EFBIG, overlap overflow-free | EINVAL EBADF EISDIR EFAULT EFBIG | glibc-fileio |
-| 332 | statx | IMPLEMENTATA+TESTATA | mask basic senza timestamp, AT_EMPTY_PATH, NOFOLLOW vero, stx_rdev per char dev | ENOENT EINVAL | musl-userspace/linux-m12 |
+| 332 | statx | IMPLEMENTATA+TESTATA | mask basic completa incl. atime/mtime/ctime veri (btime non memorizzato, fuori mask), AT_EMPTY_PATH, NOFOLLOW vero, SYNC_AS_STAT/FORCE_SYNC/DONT_SYNC accettati, stx_rdev per char dev | ENOENT EINVAL | musl-userspace/linux-m12/musl-timestamps |
 | 81 | fchdir | IMPLEMENTATA+TESTATA | da fd directory | EBADF ENOTDIR EACCES | linux-m12 |
 | 82 | rename | IMPLEMENTATA+TESTATA | come renameat; fd aperto sulla destinazione sostituita: EBADF (identity), fd sorgente segue il nuovo nome | ENOENT EISDIR ENOTDIR | linux-m12 |
 | 86/88/265/266 | link/symlink/linkat/symlinkat | MISTA | symlink/symlinkat veri (M14); link/linkat EPERM onesto (niente hardlink) | EPERM EEXIST | musl-userspace/linux-m12 |
@@ -146,14 +146,15 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 | 98 | getrusage | IMPLEMENTATA+TESTATA | cpu time reale SELF/THREAD, CHILDREN accumulato a exit figli, resto zero dichiarato; who invalido EINVAL | EINVAL EFAULT | linux-m12 |
 | 100 | times | IMPLEMENTATA NON TESTATA | tick reali | EFAULT | - |
 | 116 | setgroups | IMPLEMENTATA NON TESTATA | gruppi supplementari non modellati: ENOSYS se size>0 | EPERM ENOSYS | - |
-| 280/348 | utimensat/futimens | NON IMPLEMENTATA ENOSYS | TushiFS senza timestamp | ENOSYS | - |
+| 280 | utimensat | IMPLEMENTATA+TESTATA | timestamp TushiFS veri (tail reserved inode, immagini vecchie epoch->veri alla prima mutazione); UTIME_NOW/OMIT, AT_SYMLINK_NOFOLLOW sul link, AT_EMPTY_PATH, forma futimens path NULL; permessi Linux: espliciti owner/root EPERM, now write-o-owner EACCES, entrambi OMIT no-op; virtuale/RO EROFS; ctime mai settabile | EINVAL ENOENT EPERM EACCES EROFS EBADF EFAULT | musl-timestamps/BusyBox touch/GNU tar |
+| 261/235/132 | futimesat/utimes/utime | IMPLEMENTATA+TESTATA | timeval/utimbuf veri sullo stesso percorso utimensat; futimens libc = utimensat(fd,NULL) (nessuna syscall futimens esiste; 348 non e' futimens, resta ENOSYS) | EINVAL ENOENT EPERM EACCES | musl-timestamps |
 | 439 | faccessat2 | IMPLEMENTATA+TESTATA | come faccessat | EACCES ENOENT EINVAL | linux-m12 |
 | 36/38 | getitimer/setitimer | IMPLEMENTATA+TESTATA | solo ITIMER_REAL; VIRTUAL/PROF EINVAL dichiarato | EINVAL EFAULT | musl-time-signal |
 | 37 | alarm | IMPLEMENTATA+TESTATA | ITIMER_REAL per-processo, ritorna precedente ceil, disarmato execve/fork | - | musl-review |
 | 96 | gettimeofday | IMPLEMENTATA+TESTATA | realtime RTC+tick, tz UTC dichiarato | EFAULT | musl-time-signal |
 | 97/160 | getrlimit/setrlimit | IMPLEMENTATA+TESTATA | come prlimit64 | EINVAL EPERM EFAULT | musl-syscall |
 | 203/204 | sched_set/getaffinity | IMPLEMENTATA+TESTATA | solo CPU 0 (SMP parziale dichiarato); mask != CPU0 esatta o size<8 EINVAL, get azzera fino a 128 byte | EINVAL ESRCH EFAULT | musl-syscall/musl-review |
-| 229 | clock_getres | IMPLEMENTATA+TESTATA | tick/CPU 10 ms, realtime 1 s onesti | EINVAL EFAULT | musl-time-signal/musl-review |
+| 229 | clock_getres | IMPLEMENTATA+TESTATA | tick/CPU/realtime ancorato 10 ms, REALTIME_COARSE 1 s onesti | EINVAL EFAULT | musl-time-signal/musl-review |
 | 274 | get_robust_list | IMPLEMENTATA+TESTATA | head/len reali anche altro task stesso uid; uid diverso EPERM, inesistente ESRCH; azzerata a execve | ESRCH EPERM EFAULT | musl-syscall/musl-review |
 | 309 | getcpu | IMPLEMENTATA+TESTATA | CPU 0 node 0 dichiarato; tcache non-NULL EINVAL | EFAULT EINVAL | musl-syscall/musl-review |
 | 324 | membarrier | IMPLEMENTATA+TESTATA | QUERY ritorna 0 (nessun comando expedited supportato, onesto); resto EINVAL | EINVAL | musl-syscall |

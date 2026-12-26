@@ -276,6 +276,11 @@ int m6_selftest(int level)
                                     "root", 4, &wrote);
                 (void)tushifs_chmod(fs, "/tmp/rootfile", 0644);
             }
+            /* musl-timestamps: root-owned world-writable file
+             * (utimensat now = write perm, explicit = EPERM). */
+            if (tushifs_stat(fs, "/tmp/rootwrite", &rst) != 0 &&
+                tushifs_create(fs, "/tmp/rootwrite", 0) == 0)
+                (void)tushifs_chmod(fs, "/tmp/rootwrite", 0666);
             vfs_unlock();
         }
     }
@@ -288,6 +293,19 @@ int m6_selftest(int level)
         return level;
     }
     serial_puts("COMPAT-MUSL-USERSPACE-OK\n");
+    task_sleep(2);
+
+    /* Real TushiFS timestamps: utimensat/futimens/utimes,
+     * UTIME_NOW/OMIT, permission rules, stat/statx times,
+     * relatime, exit 55. */
+    if (spawn_wait("/bin/musl-timestamps", "musl-timestamps", 0,
+                   &code) != 0 || code != 55) {
+        klog(LOG_ERROR, "m6", "musl-timestamps failed code=%d",
+             (int64_t)code);
+        serial_puts("M6-SELFTEST-FAIL\n");
+        return level;
+    }
+    serial_puts("COMPAT-MUSL-TIMESTAMPS-OK\n");
     task_sleep(2);
 
     /* M16 processi: job control/groups/session/tty/shm app,

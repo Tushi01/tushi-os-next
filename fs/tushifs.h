@@ -55,7 +55,14 @@
  *   72  uint32_t owner_uid     (M5; was reserved, old images = root)
  *   76  uint32_t generation    bumped on unlink (fd identity)
  *   80  uint32_t owner_gid     (M11; was reserved, old images = 0)
- *   84  uint8_t  reserved[44]  zero
+ *   84  uint32_t atime_nsec    (timestamps: was reserved, so old
+ *   88  int64_t  atime_sec      images read as epoch 1970-01-01 and
+ *   96  uint32_t mtime_nsec     gain real times on first mutation;
+ *  100  uint32_t reserved_ts0   no format version bump, no migration
+ *  104  int64_t  mtime_sec      step. nsec must be < 1e9 or the
+ *  112  uint32_t ctime_nsec     inode is CORRUPT, checksum or not)
+ *  116  uint32_t reserved_ts1
+ *  120  int64_t  ctime_sec
  * Max file size is therefore (12 + 1024) * 4096 = 4,243,456 bytes.
  * There is no double-indirect block in v1.
  *
@@ -105,8 +112,19 @@
  *     after it. Mount recounts the bitmap and trusts the recount over
  *     the stored count.
  * Limits: no journaling, no fsync granularity below whole-operation
- * flush, no hard links, no timestamps, owner uid/gid + perms
+ * flush, no hard links, no birth time, owner uid/gid + perms
  * stored (enforced by the VFS layer, not here), one indirect level, names <= 48 bytes.
+ * Timestamps: atime/mtime/ctime are real when the caller installs
+ * a clock with tushifs_set_clock (the kernel does, from its
+ * anchored realtime; mkimage does, from the host). Without a
+ * clock, stamps are no-ops and times stay as stored (epoch on a
+ * fresh/old image) -- explicit tushifs_set_times still works.
+ * Create stamps a/m/c and the parent dir m/c; write/truncate
+ * stamp m/c; chmod/chown/rename stamp c (rename also both
+ * parents' m/c); unlink stamps the parent m/c; read/list stamp
+ * atime relatime-style (only when atime <= mtime, atime <= ctime
+ * or atime is over 24 h old), best-effort. ctime can never be
+ * set directly, only moved to now by a metadata change.
  * Rename has no journal either: its crash windows are declared
  * at tushifs_rename below (leaked inode / both names, never a
  * lost source or a destination unlinked before its replacement
@@ -149,6 +167,13 @@
 #define TUSHIFS_ERR_IO          (-10)
 #define TUSHIFS_ERR_NAMETOOLONG (-11)
 
+/* One timestamp: seconds since the Unix epoch (may be negative)
+ * plus nanoseconds 0..999999999. */
+typedef struct tushifs_time {
+    int64_t sec;
+    uint32_t nsec;
+} tushifs_time_t;
+
 /* Mounted filesystem state. Caller allocates (static storage in the
  * kernel); tushifs_mount initializes it. Do not copy after mounting. */
 typedef struct tushifs {
@@ -164,6 +189,12 @@ typedef struct tushifs {
     uint32_t root_inode;
     uint32_t free_blocks;
     int mounted;
+    /* Realtime clock for timestamp stamps, installed after mount
+     * with tushifs_set_clock (mount zeroes it). NULL = no stamps.
+     * Called under the caller's serialization, must not call back
+     * into this API. */
+    void (*now_fn)(void *ctx, tushifs_time_t *out);
+    void *now_ctx;
     /* Scratch, owned by the module while a call is in flight:
      * buf = data/directory block, aux = bitmap/inode-table/superblock
      * block, indirect = indirect block. */
@@ -187,6 +218,9 @@ typedef struct tushifs_stat {
     uint32_t owner_uid;  /* M5/M6 review: real owner bits */
     uint32_t owner_gid;  /* M11 */
     uint32_t generation; /* bumped on unlink: fd identity */
+    tushifs_time_t atime; /* epoch on pre-timestamp images */
+    tushifs_time_t mtime;
+    tushifs_time_t ctime;
 } tushifs_stat_t;
 
 /* CRC32 (IEEE 802.3, reflected, poly 0xEDB88320), exposed for tests. */
@@ -207,6 +241,21 @@ int tushifs_format(blockdev_t *dev);
 int tushifs_mount(tushifs_t *fs, blockdev_t *dev);
 
 int tushifs_stat(tushifs_t *fs, const char *path, tushifs_stat_t *out);
+
+/* Install (or clear, fn == NULL) the realtime clock used for
+ * timestamp stamps. Call after mount; mount resets it to NULL,
+ * which is also how a read-only mount avoids atime writes. */
+void tushifs_set_clock(tushifs_t *fs,
+                       void (*fn)(void *ctx, tushifs_time_t *out),
+                       void *ctx);
+
+/* Set atime and/or mtime explicitly (NULL keeps the stored
+ * value); ctime moves to now when a clock is installed. The
+ * caller enforces permissions (owner/write rules live in the
+ * VFS). nsec >= 1e9 is TUSHIFS_ERR_INVAL, nothing changes. */
+int tushifs_set_times(tushifs_t *fs, const char *path,
+                      const tushifs_time_t *atime,
+                      const tushifs_time_t *mtime);
 
 /* Set permission bits (low 12 bits: rwx + setuid/setgid/sticky
  * stored since M14; the VFS enforces sticky, setuid/setgid are

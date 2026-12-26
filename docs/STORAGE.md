@@ -47,8 +47,15 @@ l'ultima operazione e leakare blocchi; il fsck-lite al mount
 rifiuta i casi inconsistenti rilevabili. Permessi enforced
 (owner/group/other, owner_uid+owner_gid nell'inode) con sessione
 uid/gid 1000 e root solo servizi dichiarati (ADR-010, audit F1
-chiuso). Niente
-link, timestamp. Rename (M12): replace in-place del dirent
+chiuso). Niente hard
+link. Timestamp atime/mtime/ctime veri nel tail reserved
+dell'inode (sec+nsec, niente bump versione: immagini vecchie
+leggono epoch e guadagnano tempi veri alla prima mutazione;
+nsec >= 1e9 con checksum valido = corruzione rifiutata al
+mount). Stamp da clock ancorato RTC+PIT del kernel (mkimage:
+ora host; installer: RTC ancorato); mount read-only senza
+clock, niente scritture atime. relatime su read/list.
+Rename (M12): replace in-place del dirent
 destinazione (mai unlink prima, NOSPC non perde dst),
 non-replace con pre-check spazio; niente journaling, finestre
 crash dichiarate in fs/tushifs.h (entrambi i nomi / inode

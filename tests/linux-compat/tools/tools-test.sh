@@ -99,16 +99,35 @@ case "$out" in
 esac
 eq make-runs-still "built" "$($BB cat runs.log)"
 
-# Pretend hello.c changed (-W): only its object + app rebuild.
-# TushiFS stores no timestamps (stat mtime is fixed, utimensat
-# ENOSYS), so a real mtime-driven rebuild cannot be observed
-# in-guest; -W on both hello.c and hello.o is the honest
-# what-if equivalent (real-mtime rebuild = NOT TESTED here).
-out=$(/bin/make -W hello.c -W hello.o) || \
-    fail "make-rebuild out=[$out]"
+# Real mtime-driven rebuild: touch hello.c (BusyBox touch ->
+# utimensat on real TushiFS timestamps) after a sleep past
+# the 10 ms clock grain; only hello.o + app.txt rebuild,
+# main.o is left alone, and a further run is up to date.
+# Phase-safe unlike the tar assert below: GNU make compares
+# st_mtim nanoseconds (kernel stat reports the 10 ms grain
+# in tv_nsec), and the 50 ms sleep is 5 grains, so the
+# touched source is strictly newer on every run.
+$BB sleep 0.05 || fail make-touch-sleep
+$BB touch hello.c || fail make-touch
+out=$(/bin/make) || fail "make-rebuild out=[$out]"
+case "$out" in
+    *hello.o*) echo "TOOLS-MAKE-MTIME-OK" ;;
+    *) fail "make-rebuild-no-hello-o out=[$out]" ;;
+esac
+case "$out" in
+    *"> main.o"*) fail "make-rebuild-main-rebuilt out=[$out]" ;;
+esac
 eq make-runs-2 "built
 built" "$($BB cat runs.log)"
 echo "TOOLS-MAKE-REBUILD-OK"
+out=$(/bin/make) || fail make-third-exit
+case "$out" in
+    *"up to date"*|*"Nothing to be done"*)
+        echo "TOOLS-MAKE-UPTODATE2-OK" ;;
+    *) fail "make-third out=[$out]" ;;
+esac
+eq make-runs-still-2 "built
+built" "$($BB cat runs.log)"
 
 # Parallel build from clean objects (jobserver).
 $BB rm -f hello.o main.o app.txt || fail make-clean
@@ -130,6 +149,18 @@ $BB printf 'alpha\nbeta\ngamma\n' > tree/a.txt || fail tree-a
 $BB printf 'A\001B\002\377Z\n' > tree/sub/b.bin || fail tree-b
 $BB printf 'deep\n' > tree/sub/c.txt || fail tree-c
 
+# Stamp tree/a.txt with a fixed old mtime before archiving:
+# ustar stores mtime in whole seconds and BusyBox test
+# -ot/-nt compares st_mtime seconds only (coreutils/test.c
+# FILOT/FILNT), so "write, sleep 0.05, archive" only passed
+# when a wall-clock second boundary happened to fall between
+# the write and arc.tar closing -- on a fast host it usually
+# does not (PR #19 CI + local repro: TOOLS-FAIL
+# tar-mtime-restore, M6 abort, desktop still launched).
+# A fixed stamp makes the restore assert deterministic and
+# stronger: the extracted file must carry exactly this old
+# time, not merely "older than the archive by phase luck".
+$BB touch -t 200001010000.00 tree/a.txt || fail tar-touch-old
 /bin/tar --sort=name -cf arc.tar tree || fail tar-create
 out=$(/bin/tar -tf arc.tar) || fail tar-list-exit
 eq tar-list "tree/
@@ -167,10 +198,17 @@ echo "TOOLS-GZIP-CORRUPT-OK"
 /bin/tar -cf - tree | /bin/gzip -n > arc.tgz || fail tar-gzip-create
 /bin/gzip -t arc.tgz || fail tar-gzip-verify
 $BB mkdir out || fail mkdir-out
-# -m: do not restore mtimes (utimensat is honest ENOSYS,
-# TushiFS stores no timestamps; without -m tar extracts fine
-# but exits failure on the utime errors).
-/bin/gzip -dc arc.tgz | /bin/tar -mxf - -C out || fail tar-extract
+# No -m: GNU tar restores archived mtimes through utimensat
+# on real TushiFS timestamps and must exit 0; the extracted
+# a.txt then carries its archived (older) mtime, not now.
+/bin/gzip -dc arc.tgz | /bin/tar -xf - -C out || fail tar-extract
+$BB test out/tree/a.txt -ot arc.tar || fail tar-mtime-restore
+# Restored stamp equals the archived one (second grain, the
+# ustar/BusyBox-test resolution): neither older nor newer
+# than the still-present original tree/a.txt.
+$BB test ! out/tree/a.txt -ot tree/a.txt || fail tar-mtime-too-old
+$BB test ! out/tree/a.txt -nt tree/a.txt || fail tar-mtime-too-new
+echo "TOOLS-TAR-MTIME-OK"
 (cd out && /bin/tar -df ../arc.tar) || fail tar-diff
 eq tar-extract-a "alpha
 beta

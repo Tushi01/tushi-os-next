@@ -909,6 +909,19 @@ static int64_t linux_open_at(task_t *t, int64_t dirfd,
     return linux_err(fd);
 }
 
+static void linux_realtime_ts(uint64_t ts[2]); /* below */
+
+/* Console/pipe/socket fstat: no stored times, report now. */
+static void linux_stat_times_now(tushi_stat_t *st)
+{
+    uint64_t ts[2];
+    linux_realtime_ts(ts);
+    st->atime_sec = st->mtime_sec = st->ctime_sec =
+        (int64_t)ts[0];
+    st->atime_nsec = st->mtime_nsec = st->ctime_nsec =
+        (uint32_t)ts[1];
+}
+
 /* struct stat (x86-64 Linux, 144 bytes) filled from tushi_stat. */
 static int64_t linux_stat_fill(const tushi_stat_t *st, uint64_t mode,
                                uint64_t user_buf)
@@ -929,6 +942,12 @@ static int64_t linux_stat_fill(const tushi_stat_t *st, uint64_t mode,
     memcpy(buf + 48, &st->size, 8);            /* st_size */
     memcpy(buf + 56, &blksize, 8);             /* st_blksize */
     memcpy(buf + 64, &blocks, 8);              /* st_blocks */
+    memcpy(buf + 72, &st->atime_sec, 8);       /* st_atime */
+    memcpy(buf + 80, &(uint64_t){st->atime_nsec}, 8);
+    memcpy(buf + 88, &st->mtime_sec, 8);       /* st_mtime */
+    memcpy(buf + 96, &(uint64_t){st->mtime_nsec}, 8);
+    memcpy(buf + 104, &st->ctime_sec, 8);      /* st_ctime */
+    memcpy(buf + 112, &(uint64_t){st->ctime_nsec}, 8);
     if (copy_to_user(user_buf, buf, sizeof(buf)) != 0)
         return -L_EFAULT;
     return 0;
@@ -965,6 +984,7 @@ static int64_t linux_stat_common(uint64_t user_path, uint64_t user_buf,
             st.inode = fd + 1;
             st.owner_uid = (uint32_t)t->uid;
             st.owner_gid = (uint32_t)t->gid;
+            linux_stat_times_now(&st);
             return linux_stat_fill(&st, 0020000u | 0620, user_buf);
         }
         if (FD_IS_PIPE(v)) {
@@ -974,6 +994,7 @@ static int64_t linux_stat_common(uint64_t user_path, uint64_t user_buf,
             st.inode = 1000 + (uint64_t)FD_PIPE_IDX(v);
             st.owner_uid = (uint32_t)t->uid;
             st.owner_gid = (uint32_t)t->gid;
+            linux_stat_times_now(&st);
             return linux_stat_fill(&st, 0010000u | 0600, user_buf);
         }
         if (FD_IS_IPC(v)) {
@@ -983,6 +1004,7 @@ static int64_t linux_stat_common(uint64_t user_path, uint64_t user_buf,
             st.inode = 2000 + (uint64_t)FD_IPC_IDX(v);
             st.owner_uid = (uint32_t)t->uid;
             st.owner_gid = (uint32_t)t->gid;
+            linux_stat_times_now(&st);
             return linux_stat_fill(
                 &st, (is_sock ? 0140000u : 0010000u) | 0600,
                 user_buf);
@@ -2081,14 +2103,15 @@ static int64_t linux_prctl(task_t *t, uint64_t option, uint64_t a2)
     }
 }
 
-/* struct statx (256 bytes): basic stats mask, no timestamps in
- * TushiFS (zero, mask excludes them: honest). */
+/* struct statx (256 bytes): basic stats mask including real
+ * atime/mtime/ctime; no birth time is stored, so STATX_BTIME
+ * stays out of the mask and the field zero (honest). */
 static int64_t linux_statx_fill(const tushi_stat_t *st, uint64_t mode,
                                 uint64_t user_buf)
 {
     uint8_t buf[256];
     memset(buf, 0, sizeof(buf));
-    uint32_t mask = 0x000007ffu & ~0x000000e0u; /* basic minus times */
+    uint32_t mask = 0x000007ffu; /* STATX_BASIC_STATS */
     uint32_t blksize = 4096;
     uint32_t nlink = 1;
     uint32_t uid = st->owner_uid, gid = st->owner_gid;
@@ -2110,6 +2133,14 @@ static int64_t linux_statx_fill(const tushi_stat_t *st, uint64_t mode,
     memcpy(buf + 32, &ino, 8);
     memcpy(buf + 40, &size, 8);
     memcpy(buf + 48, &blocks, 8);
+    /* struct statx_timestamp { i64 sec; u32 nsec; i32 pad } */
+    memcpy(buf + 64, &st->atime_sec, 8);  /* stx_atime */
+    memcpy(buf + 72, &st->atime_nsec, 4);
+    /* stx_btime at 80: not stored, zero, mask excludes it */
+    memcpy(buf + 96, &st->ctime_sec, 8);  /* stx_ctime */
+    memcpy(buf + 104, &st->ctime_nsec, 4);
+    memcpy(buf + 112, &st->mtime_sec, 8); /* stx_mtime */
+    memcpy(buf + 120, &st->mtime_nsec, 4);
     memcpy(buf + 136, &dev_major, 4);
     memcpy(buf + 140, &dev_minor, 4);
     uint32_t rdev_major = st->rdev >> 8;
@@ -2121,23 +2152,123 @@ static int64_t linux_statx_fill(const tushi_stat_t *st, uint64_t mode,
     return 0;
 }
 
-/* CLOCK_REALTIME from the RTC (seconds) + tick fraction.
- * Shared by clock_gettime/gettimeofday/clock_nanosleep. */
+/* CLOCK_REALTIME from the VFS anchored realtime (RTC at first
+ * read + PIT elapsed, monotonic, 10 ms grain): the same clock
+ * that stamps TushiFS timestamps, so clock_gettime and file
+ * mtimes are coherent. Shared by clock_gettime/gettimeofday/
+ * clock_nanosleep/timerfd. */
 static void linux_realtime_ts(uint64_t ts[2])
 {
-    tushi_time_t tm;
-    sys_time_kernel(&tm);
-    /* days-from-civil (Howard Hinnant's algorithm) */
-    int64_t y = tm.year - (tm.month <= 2);
-    uint64_t era = (uint64_t)(y >= 0 ? y : y - 399) / 400;
-    uint64_t yoe = (uint64_t)y - era * 400;
-    uint64_t mp = (tm.month + 9) % 12;
-    uint64_t doy = (153 * mp + 2) / 5 + tm.day - 1;
-    uint64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    int64_t days = (int64_t)(era * 146097 + doe) - 719468;
-    ts[0] = (uint64_t)(days * 86400 + tm.hour * 3600 +
-                       tm.minute * 60 + tm.second);
-    ts[1] = (pit_ticks() % 100) * 10000000ULL;
+    int64_t sec;
+    uint32_t nsec;
+    vfs_realtime_now(&sec, &nsec);
+    ts[0] = (uint64_t)sec;
+    ts[1] = nsec;
+}
+
+/* ---- utimensat/futimens/utimes/utime (real TushiFS times) ----
+ * futimens has no syscall of its own: libc calls
+ * utimensat(fd, NULL, times, 0). (348 was mislabelled futimens
+ * in the docs; it is not a futimens number and stays ENOSYS.) */
+#define L_UTIME_OMIT 1073741822LL
+#define L_UTIME_NOW 1073741823LL
+
+/* Parse struct timespec times[2] (or NULL = both now) into
+ * VFS_TIME_* modes. Returns 0 or -L_EINVAL/-L_EFAULT. */
+static int linux_utimens_parse(uint64_t user_times,
+                               int *am, tushifs_time_t *a,
+                               int *mm, tushifs_time_t *m)
+{
+    if (!user_times) {
+        *am = *mm = VFS_TIME_NOW;
+        return 0;
+    }
+    int64_t ts[4];
+    if (copy_from_user(ts, user_times, sizeof(ts)) != 0)
+        return -L_EFAULT;
+    int *modes[2] = {am, mm};
+    tushifs_time_t *vals[2] = {a, m};
+    for (int i = 0; i < 2; i++) {
+        int64_t nsec = ts[i * 2 + 1];
+        if (nsec == L_UTIME_OMIT) {
+            *modes[i] = VFS_TIME_KEEP;
+        } else if (nsec == L_UTIME_NOW) {
+            *modes[i] = VFS_TIME_NOW;
+        } else if (nsec >= 0 && nsec < 1000000000LL) {
+            *modes[i] = VFS_TIME_SET;
+            vals[i]->sec = ts[i * 2];
+            vals[i]->nsec = (uint32_t)nsec;
+        } else {
+            return -L_EINVAL;
+        }
+    }
+    return 0;
+}
+
+/* Parse struct timeval times[2] (utimes/futimesat). */
+static int linux_utimes_parse(uint64_t user_times,
+                              int *am, tushifs_time_t *a,
+                              int *mm, tushifs_time_t *m)
+{
+    if (!user_times) {
+        *am = *mm = VFS_TIME_NOW;
+        return 0;
+    }
+    int64_t tv[4];
+    if (copy_from_user(tv, user_times, sizeof(tv)) != 0)
+        return -L_EFAULT;
+    if (tv[1] < 0 || tv[1] >= 1000000LL ||
+        tv[3] < 0 || tv[3] >= 1000000LL)
+        return -L_EINVAL;
+    *am = *mm = VFS_TIME_SET;
+    a->sec = tv[0];
+    a->nsec = (uint32_t)tv[1] * 1000u;
+    m->sec = tv[2];
+    m->nsec = (uint32_t)tv[3] * 1000u;
+    return 0;
+}
+
+static int64_t linux_utimens_fd(task_t *t, int64_t fdarg,
+                                int am, const tushifs_time_t *a,
+                                int mm, const tushifs_time_t *m)
+{
+    int fd = linux_fd_arg(t, (uint64_t)fdarg);
+    if (fd < 0)
+        return fd;
+    int v = fd_pin(t, fd, NULL);
+    if (v == FD_CLOSED)
+        return -L_EBADF;
+    if (v < 0) { /* console/pipe/socket: no inode times */
+        fd_unpin(v);
+        return -L_EINVAL;
+    }
+    int64_t rc = vfs_utimens_idx(t, v, am, a, mm, m);
+    fd_unpin(v);
+    return linux_err(rc);
+}
+
+static int64_t linux_utimens_common(task_t *t, int64_t dirfd,
+                                    uint64_t user_path,
+                                    int follow, int empty_path,
+                                    int am, const tushifs_time_t *a,
+                                    int mm, const tushifs_time_t *m)
+{
+    if (!user_path) { /* futimens form: fd is the target */
+        if (dirfd == -100)
+            return -L_EINVAL;
+        return linux_utimens_fd(t, dirfd, am, a, mm, m);
+    }
+    char path[128];
+    int rc = linux_resolve(t, dirfd, user_path, path);
+    if (rc == -2) { /* empty path */
+        if (empty_path && dirfd >= 0)
+            return linux_utimens_fd(t, dirfd, am, a, mm, m);
+        return -L_ENOENT;
+    }
+    if (rc != 0)
+        return rc;
+    return linux_err(vfs_utimens_path(t, path, follow,
+                                      am, a, mm, m));
 }
 
 /* ---- track D: IPC/socket syscall helpers ---- */
@@ -3893,9 +4024,10 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         return t->id;
     case 228: { /* clock_gettime */
         uint64_t ts[2];
-        if (a1 == 0 || a1 == 5) { /* REALTIME[_COARSE] from RTC;
-                                     coarse is the same 1 s RTC
-                                     reading, declared */
+        if (a1 == 0 || a1 == 5) { /* REALTIME[_COARSE]: anchored
+                                     RTC+PIT, monotonic, 10 ms
+                                     grain; coarse truncates to
+                                     whole seconds, declared */
             linux_realtime_ts(ts);
             if (a1 == 5)
                 ts[1] = 0;
@@ -3931,10 +4063,11 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         if (a1 > 7)
             return -L_EINVAL;
         if (a2) {
-            /* REALTIME[_COARSE] is the 1 s RTC; the tick clocks
-             * and CPU-time accounting are 10 ms. */
-            uint64_t ts[2] = {a1 == 0 || a1 == 5 ? 1ULL : 0,
-                              a1 == 0 || a1 == 5 ? 0 : 10000000ULL};
+            /* Anchored realtime and the tick/CPU clocks are
+             * all 10 ms PIT grain; REALTIME_COARSE truncates
+             * to whole seconds in clock_gettime. */
+            uint64_t ts[2] = {a1 == 5 ? 1ULL : 0,
+                              a1 == 5 ? 0 : 10000000ULL};
             if (copy_to_user(a2, ts, 16) != 0)
                 return -L_EFAULT;
         }
@@ -4083,7 +4216,11 @@ static int64_t linux_dispatch(syscall_frame_t *f)
             t, path, need, !(flags & 0x100)));
     }
     case 332: { /* statx */
-        if (a3 & ~(uint64_t)(0x100 | 0x1000 | 0x800 /* AT_STATX_SYNC_AS_STAT */))
+        if (a3 & ~(uint64_t)(0x100 | 0x1000 |
+                             0x800 /* AT_STATX_SYNC_AS_STAT */ |
+                             0x2000 /* AT_STATX_FORCE_SYNC: stamps
+                                       are always on disk */ |
+                             0x4000 /* AT_STATX_DONT_SYNC */))
             return -L_EINVAL;
         tushi_stat_t st;
         char path[128];
@@ -4687,9 +4824,56 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         return linux_prctl(t, a1, a2);
     case 247: /* waitid */
         return linux_waitid(t, a1, a2, a3, a4);
-    case 280: /* utimensat: TushiFS stores no timestamps */
-    case 348: /* futimens */
-        return -L_ENOSYS;
+    case 280: { /* utimensat (also futimens: path NULL) */
+        if (a4 & ~(uint64_t)(0x100 /* AT_SYMLINK_NOFOLLOW */ |
+                             0x1000 /* AT_EMPTY_PATH */))
+            return -L_EINVAL;
+        int am, mm;
+        tushifs_time_t at, mt;
+        int rc = linux_utimens_parse(a3, &am, &at, &mm, &mt);
+        if (rc != 0)
+            return rc;
+        return linux_utimens_common(t, (int64_t)a1, a2,
+                                    !(a4 & 0x100),
+                                    (a4 & 0x1000) != 0,
+                                    am, &at, mm, &mt);
+    }
+    case 261: { /* futimesat (path NULL = fd, glibc futimens) */
+        int am, mm;
+        tushifs_time_t at, mt;
+        int rc = linux_utimes_parse(a3, &am, &at, &mm, &mt);
+        if (rc != 0)
+            return rc;
+        return linux_utimens_common(t, (int64_t)a1, a2, 1, 0,
+                                    am, &at, mm, &mt);
+    }
+    case 235: { /* utimes */
+        int am, mm;
+        tushifs_time_t at, mt;
+        int rc = linux_utimes_parse(a2, &am, &at, &mm, &mt);
+        if (rc != 0)
+            return rc;
+        return linux_utimens_common(t, -100, a1, 1, 0,
+                                    am, &at, mm, &mt);
+    }
+    case 132: { /* utime: struct utimbuf { actime, modtime } */
+        int am, mm;
+        tushifs_time_t at, mt;
+        if (!a2) {
+            am = mm = VFS_TIME_NOW;
+        } else {
+            int64_t ub[2];
+            if (copy_from_user(ub, a2, sizeof(ub)) != 0)
+                return -L_EFAULT;
+            am = mm = VFS_TIME_SET;
+            at.sec = ub[0];
+            at.nsec = 0;
+            mt.sec = ub[1];
+            mt.nsec = 0;
+        }
+        return linux_utimens_common(t, -100, a1, 1, 0,
+                                    am, &at, mm, &mt);
+    }
     case 318: /* getrandom: flags validated; the generator is
                  non-cryptographic (declared), GRND_RANDOM is
                  accepted with the same source */
