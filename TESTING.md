@@ -61,7 +61,9 @@ un test non eseguito si dichiara NOT TESTED.
    il gate atteso a macchina scarica/CI; con Wayland il gate
    finale era 170/0/0 (168+2 check Wayland); con M16
    processi su main il gate era 171/0/0 (170+1); con M17
-   networking/TLS il gate corrente e' 181/0/0 (171+10).
+   networking/TLS il gate era 181/0/0 (171+10); con SWARM2
+   track D (tool GNU make/tar/gzip + curl, +1 check) il gate
+   corrente e' 182/0/0 a macchina scarica/CI.
    Senza QEMU/OVMF la suite esce 1: uno skip non e' un pass.
    Performance compositor misurata in QEMU/TCG (frame full-screen,
    `GFX-OK frame_ticks_x10`, decimi di tick da 10 ms): 1280x800

@@ -1,5 +1,23 @@
 # Changelog — Tushi OS NEXT
 
+## SWARM2 track D: tool upstream reali musl (integrato su main M17, 2026-12-26)
+- GNU make 4.4.1 + GNU tar 1.35 + GNU gzip 1.13 + curl 8.11.1
+  (HTTP-only, senza TLS) non modificati, statici musl, sorgenti
+  ufficiali pinnate + SHA-256 (`tests/linux-compat/tools/`,
+  niente blob nel repo, licenze in docs/THIRD-PARTY.md).
+- Prova M6 `/etc/tools-test.sh` exit 54, `COMPAT-TOOLS-OK`:
+  make builda un Makefile vero con ricette ash BusyBox
+  (up-to-date, rebuild what-if -W, -j2, fail propagation),
+  tar+gzip roundtrip byte-exact (`--diff`), curl GET loopback
+  HTTP 200 da harness one-shot + https rifiutato.
+- Kernel: O_PATH/O_SEARCH implementato (guidato da `tar -C`,
+  prima ENOSYS); dup preserva NONBLOCK/PATH.
+- Limiti: TLS curl, `tar -I` (richiede /bin/sh POSIX, guest
+  nativa), mtime reali (TushiFS senza timestamp), git
+  NOT TESTED. Matrice: docs/LINUX_APPLICATION_MATRIX.md.
+- Baseline union con main M16+audit G+M17: host 1037 PASS,
+  boot 182/0/0 (181+1 check tools).
+
 ## M17 networking/TLS (integrato su main a3e7440, 2026-12-26)
 - TCP/UDP esterni persistenti AF_INET sopra virtio-net
   (connect blocking/nonblock EINPROGRESS, refused/RST/

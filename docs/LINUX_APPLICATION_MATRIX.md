@@ -152,6 +152,53 @@ check 62-81 (dgram perm, bind dangling symlink, file socket
 sostituito, connect via symlink), musl-wayland SCM queue leak +
 memfd nome NULL, musl-userspace /proc/self tgid da thread non-leader.
 
+## Tool upstream reali (SWARM2 track D, statici musl)
+
+GNU make/tar/gzip + curl non modificati, sorgenti ufficiali
+pinnate + SHA-256 verificato a ogni build da
+`tests/linux-compat/tools/build-tools.sh` in `build/tools-cache/`
+(niente sorgenti/binari committati; download bloccato = build
+fallisce rumorosamente, `TOOLS_TARBALL_DIR=` per cache offline
+con checksum sempre imposto). Toolchain musl-gcc
+`-O2 -static -s`, NLS/guile/loadable-module disattivati per
+make. Licenze/provenienza: THIRD-PARTY.md. Prova: self-test
+M6, `busybox sh /etc/tools-test.sh` (uid/gid 1000) su file veri
+in `/home/tooltest`, output ed exit assertiti in-script, exit
+**54**, marker `COMPAT-TOOLS-OK`, cleanup completo.
+
+| App | Versione/licenza | Prova | Exit script |
+|---|---|---|---|
+| make (`/bin/make`, 315024 B) | GNU Make 4.4.1, GPL-3.0-or-later | `--version` esatta; Makefile vero (variabili, `$(wildcard)`/`$(sort)`, pattern rule `%.o: %.c`, automatic vars `$@`/`$<`, `.PHONY`) con ricette eseguite da BusyBox ash (`SHELL=/bin/busybox`, `.SHELLFLAGS=sh -c`): build completa, output esatto, secondo run up-to-date senza rieseguire ricette, rebuild selettivo what-if con `-W hello.c -W hello.o` (TushiFS senza timestamp: rebuild da mtime reale NOT TESTED in-guest), build parallelo `-j2` (jobserver), ricetta fallita propagata come exit != 0 | 54 |
+| tar (`/bin/tar`, 771664 B) | GNU tar 1.35, GPL-3.0-or-later | `--version`; crea archivio di albero con file binario (`--sort=name`), listing esatto, estrae in dir fresca (`-C out -m`: niente restore mtime, utimensat ENOSYS), `--diff` byte-exact contro l'archivio originale, contenuti/dimensioni assertiti | 54 |
+| gzip (`/bin/gzip`, 142256 B) | GNU gzip 1.13, GPL-3.0-or-later | `--version`; `gzip -n -c` + `-t` + `-dc` roundtrip byte-exact (dimensione identica), pipe `gzip -dc \| tar -tf -`, archivio compresso via pipe `tar -cf - \| gzip` (verificato `gzip -t`), estrazione via pipe `gzip -dc \| tar -xf -`, input corrotto rifiutato da `-t` | 54 |
+| curl (`/bin/curl`, 700272 B) | curl 8.11.1, licenza curl (MIT/X-derivate), **HTTP-only senza TLS** (`--without-ssl`, niente zlib/brotli/zstd/psl/idn2/nghttp2, IPv6 off) | `--version` (Protocols: http); GET `http://127.0.0.1:18080/tools-proof` dal server one-shot nostro `/bin/tools-httpd` (harness musl statico, `tools_httpd.c`): HTTP 200, body esatto, server exit 0; `https://` rifiutato (protocollo non supportato) | 54 |
+
+Fix syscall guidato: `O_PATH`/`O_SEARCH` era ENOSYS e
+`tar -C` falliva (`Cannot open: Function not implemented`);
+ora fd O_PATH veri (`FD_FLAG_PATH`: fchdir/openat/fstat ok,
+read/write/seek/getdents EBADF, F_GETFL lo riporta, dup lo
+preserva; semplificazione dichiarata: l'open sottostante
+applica ancora i permessi di lettura). Anche dup ora
+preserva NONBLOCK/PATH (status flag condivisi).
+
+Limiti dichiarati: curl **TLS/HTTPS NOT TESTED** (nessuna
+libreria TLS linkata, per scelta: prima HTTP locale); DNS
+esterno, HTTP esterno/slirp, redirect/auth/cookie/proxy curl
+NOT TESTED; make senza guile/loadable module (dlopen statico),
+jobserver provato solo `-j2` su 2 oggetti; tar senza
+ACL/xattr/sparse/remote (rsh), timestamp TushiFS non
+preservati in modo provato (`utimensat` ENOSYS noto); gzip
+solo formato gzip (niente unzip/zcat alias); `tar -I
+/bin/gzip` NON funziona in-guest: GNU tar esegue il programma
+di compressione via `/bin/sh -c` hardcoded (src/system.c) e
+`/bin/sh` guest e' la shell nativa Tushi, non POSIX, quindi
+-I produce un archivio non compresso (verificato: figlio
+execve sh nativa exit 0, `gzip -t` rifiuta). La prova usa
+pipe esplicite tar|gzip; -I resta NOT TESTED finche' /bin/sh
+non sara' POSIX (BusyBox ash). git: NOT TESTED,
+non tentato in questo track (priorita' make+tar/gzip+curl
+chiusi bene).
+
 ## App glibc dinamiche (track C, gcc host, ld-linux reale)
 
 | App | Tipo/librerie | Prova | Exit |
