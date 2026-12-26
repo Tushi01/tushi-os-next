@@ -32,7 +32,7 @@ KERN_SRCS := kernel/main.c kernel/log.c kernel/sched.c \
              kernel/process.c kernel/syscall.c kernel/compat.c kernel/ipc_sock.c kernel/display.c kernel/m3_test.c \
              kernel/m4_test.c kernel/m5_test.c kernel/m6_test.c \
              kernel/m9_test.c kernel/net.c kernel/acpi.c kernel/sha256.c \
-             kernel/smp.c kernel/hwinfo.c \
+             kernel/smp.c kernel/hwinfo.c kernel/random.c \
              exec/elf64.c exec/pe32.c \
              drivers/serial.c drivers/ps2.c drivers/pci.c drivers/virtio_blk.c \
              drivers/ahci.c drivers/nvme.c drivers/uhci.c drivers/ac97.c \
@@ -1237,6 +1237,11 @@ test-host: | $(BUILD)
 	    tests/host/test_wayland.c compositor/wayland_server.c \
 	    -o $(BUILD)/host-tests-wayland
 	./$(BUILD)/host-tests-wayland
+	$(HOST_CC) -std=c11 $(WARN) -fsanitize=address,undefined \
+	    -Ikernel \
+	    tests/host/test_random.c kernel/sha256.c \
+	    -o $(BUILD)/host-tests-random
+	./$(BUILD)/host-tests-random
 
 test-boot: $(ESP) $(FAULT_ELFS) $(BUILD)/disk.img $(BUILD)/disk-m5.img $(BUILD)/tushi-gpt.img
 	$(PYTHON) tests/boot_test.py

@@ -30,6 +30,7 @@
 #include "display.h" /* sys_time_kernel: RTC for realtime anchor */
 #include "hal.h"
 #include "compat.h" /* signal_deliverable + tty_read_gate (M16) */
+#include "random.h"
 
 #define OPEN_MAX 32
 #define PATH_MAX 128
@@ -1141,28 +1142,12 @@ static int fd_identity_ok(open_file_t *of)
 }
 
 
-/* Non-cryptographic xorshift for /dev/random + /dev/urandom
- * (same declared class as getrandom, SECURITY.md). Seeded
- * from TSC + tick + pid on first use. Caller holds g_fs_mutex. */
-static uint64_t g_dev_random_state;
+/* /dev/random + /dev/urandom: same DRBG as getrandom
+ * (kernel/random.c, source class declared in SECURITY.md).
+ * Caller holds g_fs_mutex; random_fill has its own cli guard. */
 static void dev_random_fill(uint8_t *buf, uint64_t len)
 {
-    if (!g_dev_random_state) {
-        uint32_t lo, hi;
-        __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
-        g_dev_random_state = ((uint64_t)hi << 32 | lo) ^
-                             pit_ticks() * 0x9e3779b97f4a7c15ULL ^
-                             (uint64_t)task_current()->id *
-                                 0x2545f4914f6cdd1dULL;
-        if (!g_dev_random_state)
-            g_dev_random_state = 0x123456789abcdefULL;
-    }
-    for (uint64_t i = 0; i < len; i++) {
-        g_dev_random_state ^= g_dev_random_state << 13;
-        g_dev_random_state ^= g_dev_random_state >> 7;
-        g_dev_random_state ^= g_dev_random_state << 17;
-        buf[i] = (uint8_t)(g_dev_random_state >> 32);
-    }
+    random_fill(buf, len);
 }
 
 /* /dev/tty read: the serial console, same ring and line

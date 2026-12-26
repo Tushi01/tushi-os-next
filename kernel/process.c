@@ -18,6 +18,7 @@
 #include "pe32.h"
 #include "tushi/syscall.h"
 #include "compat.h"
+#include "random.h"
 
 #define PAGE 4096ULL
 #define USER_STACK_TOP 0x00007FFFFFFFE000ULL
@@ -334,17 +335,10 @@ static uint64_t build_user_stack(process_t *p, int argc,
         while (g_env[envc])
             envc++;
     }
-    /* AT_RANDOM bytes. */
+    /* AT_RANDOM bytes: DRBG output (stack canary / hash
+     * seed material; strength = declared source class). */
     off -= 16;
-    uint64_t rng = pit_ticks() * 0x9e3779b97f4a7c15ULL ^
-                   (uint64_t)(uint32_t)p->task->id * 0xbf58476d1ce4e5b9ULL ^
-                   0x2545f4914f6cdd1dULL;
-    for (int i = 0; i < 16; i++) {
-        rng ^= rng << 13;
-        rng ^= rng >> 7;
-        rng ^= rng << 17;
-        buf[off + i] = (uint8_t)rng;
-    }
+    random_fill(buf + off, 16);
     uint64_t random_va = top - (sizeof(buf) - off);
     for (int i = envc - 1; i >= 0; i--) {
         uint64_t n = kstrlen(envp[i]) + 1;

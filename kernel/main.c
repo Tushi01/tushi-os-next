@@ -42,6 +42,7 @@
 #include "acpi.h"
 #include "apic.h"
 #include "smp.h"
+#include "random.h"
 #include "hwinfo.h"
 
 #ifndef FAULT_MODE
@@ -821,6 +822,9 @@ void kernel_main_high(void)
 
     pic_remap();
     pit_init(100);
+    /* Entropy before any process exists: AT_RANDOM, ASLR and
+     * getrandom all draw from this DRBG (track E). */
+    random_init();
     hal_sti();
     __asm__ volatile("int3"); /* resumable #BP self-test */
     serial_puts("IDT-OK\n");
