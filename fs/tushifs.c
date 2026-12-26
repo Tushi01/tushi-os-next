@@ -132,10 +132,23 @@ typedef struct {
     uint32_t owner_uid;  /* was reserved: old images read as root */
     uint32_t generation; /* was reserved: bumped on unlink */
     uint32_t owner_gid;  /* M11, was reserved: old images read as 0 */
-    uint8_t reserved[44];
+    /* Timestamps in the old reserved tail: pre-timestamp images
+     * have zeros here and read as epoch, no migration needed. */
+    uint32_t atime_nsec;
+    int64_t atime_sec;
+    uint32_t mtime_nsec;
+    uint32_t reserved_ts0;
+    int64_t mtime_sec;
+    uint32_t ctime_nsec;
+    uint32_t reserved_ts1;
+    int64_t ctime_sec;
 } inode_t;
 _Static_assert(sizeof(inode_t) == 128, "inode_t size");
 _Static_assert(offsetof(inode_t, checksum) == 68, "inode_t checksum offset");
+_Static_assert(offsetof(inode_t, atime_nsec) == 84, "atime_nsec offset");
+_Static_assert(offsetof(inode_t, atime_sec) == 88, "atime_sec offset");
+_Static_assert(offsetof(inode_t, mtime_sec) == 104, "mtime_sec offset");
+_Static_assert(offsetof(inode_t, ctime_sec) == 120, "ctime_sec offset");
 
 typedef struct {
     uint32_t inode;
@@ -274,6 +287,12 @@ static int inode_read(tushifs_t *fs, uint32_t ino, inode_t *out)
         return TUSHIFS_ERR_CORRUPT;
     if (out->type > INODE_LINK)
         return TUSHIFS_ERR_CORRUPT;
+    /* A crafted inode with a valid checksum but impossible
+     * nanoseconds is corruption, never a time to report. */
+    if (out->atime_nsec >= 1000000000u ||
+        out->mtime_nsec >= 1000000000u ||
+        out->ctime_nsec >= 1000000000u)
+        return TUSHIFS_ERR_CORRUPT;
     if (out->size > TUSHIFS_MAX_FILE)
         return TUSHIFS_ERR_CORRUPT;
     if (out->type == INODE_DIR && (out->size % sizeof(dirent_t)) != 0)
@@ -302,6 +321,99 @@ static int inode_write(tushifs_t *fs, uint32_t ino, const inode_t *in)
     mem_copy(fs->aux + (ino % INODES_PER_BLOCK) * sizeof(inode_t), &tmp,
              sizeof(inode_t));
     return blk_write(fs, blk, fs->aux);
+}
+
+/* ---- timestamps ----
+ * All stamps are no-ops without an installed clock (host tools
+ * that never set one, read-only mounts): stored times then stay
+ * exactly as they were, epoch on old images. */
+
+static int fs_now(tushifs_t *fs, tushifs_time_t *out)
+{
+    if (!fs->now_fn)
+        return 0;
+    fs->now_fn(fs->now_ctx, out);
+    if (out->nsec >= 1000000000u)
+        out->nsec = 999999999u; /* a broken clock must not corrupt */
+    return 1;
+}
+
+static void inode_set_atime(inode_t *in, const tushifs_time_t *t)
+{
+    in->atime_sec = t->sec;
+    in->atime_nsec = t->nsec;
+}
+static void inode_set_mtime(inode_t *in, const tushifs_time_t *t)
+{
+    in->mtime_sec = t->sec;
+    in->mtime_nsec = t->nsec;
+}
+static void inode_set_ctime(inode_t *in, const tushifs_time_t *t)
+{
+    in->ctime_sec = t->sec;
+    in->ctime_nsec = t->nsec;
+}
+
+/* Stamp mtime+ctime (content change) / ctime only (metadata
+ * change) on an inode copy the caller is about to write. */
+static void stamp_mtime_ctime(tushifs_t *fs, inode_t *in)
+{
+    tushifs_time_t now;
+    if (fs_now(fs, &now)) {
+        inode_set_mtime(in, &now);
+        inode_set_ctime(in, &now);
+    }
+}
+static void stamp_ctime(tushifs_t *fs, inode_t *in)
+{
+    tushifs_time_t now;
+    if (fs_now(fs, &now))
+        inode_set_ctime(in, &now);
+}
+
+/* Stamp a parent directory's mtime+ctime and persist it. The
+ * parent copy must be current (size included): dir_add updates
+ * it in place, dir_remove/dir_replace_entry never change size. */
+static int stamp_parent(tushifs_t *fs, uint32_t parent_ino,
+                        inode_t *parent)
+{
+    tushifs_time_t now;
+    if (!fs_now(fs, &now))
+        return 0;
+    inode_set_mtime(parent, &now);
+    inode_set_ctime(parent, &now);
+    return inode_write(fs, parent_ino, parent);
+}
+
+static int time_cmp(int64_t a_sec, uint32_t a_nsec,
+                    int64_t b_sec, uint32_t b_nsec)
+{
+    if (a_sec != b_sec)
+        return a_sec < b_sec ? -1 : 1;
+    if (a_nsec != b_nsec)
+        return a_nsec < b_nsec ? -1 : 1;
+    return 0;
+}
+
+/* relatime atime update after a read/list, best-effort: a
+ * failed atime write never fails the read that already
+ * succeeded. Updates only when atime <= mtime, atime <= ctime
+ * or atime is over 24 h old, like Linux's default mount. */
+static void stamp_atime_relatime(tushifs_t *fs, uint32_t ino,
+                                 inode_t *in)
+{
+    tushifs_time_t now;
+    if (!fs_now(fs, &now))
+        return;
+    if (time_cmp(in->atime_sec, in->atime_nsec,
+                 in->mtime_sec, in->mtime_nsec) > 0 &&
+        time_cmp(in->atime_sec, in->atime_nsec,
+                 in->ctime_sec, in->ctime_nsec) > 0 &&
+        in->atime_sec > now.sec - 86400)
+        return; /* atime already fresh */
+    inode_set_atime(in, &now);
+    if (inode_write(fs, ino, in) == 0)
+        (void)finish_mutation(fs);
 }
 
 static int inode_alloc(tushifs_t *fs, uint32_t *ino_out)
@@ -1232,7 +1344,49 @@ int tushifs_stat(tushifs_t *fs, const char *path, tushifs_stat_t *out)
     out->owner_uid = in.owner_uid;
     out->owner_gid = in.owner_gid;
     out->generation = in.generation;
+    out->atime.sec = in.atime_sec;
+    out->atime.nsec = in.atime_nsec;
+    out->mtime.sec = in.mtime_sec;
+    out->mtime.nsec = in.mtime_nsec;
+    out->ctime.sec = in.ctime_sec;
+    out->ctime.nsec = in.ctime_nsec;
     return 0;
+}
+
+void tushifs_set_clock(tushifs_t *fs,
+                       void (*fn)(void *ctx, tushifs_time_t *out),
+                       void *ctx)
+{
+    if (!fs)
+        return;
+    fs->now_fn = fn;
+    fs->now_ctx = ctx;
+}
+
+int tushifs_set_times(tushifs_t *fs, const char *path,
+                      const tushifs_time_t *atime,
+                      const tushifs_time_t *mtime)
+{
+    uint32_t ino;
+    inode_t in;
+    int rc = check_mounted(fs);
+    if (rc)
+        return rc;
+    if ((atime && atime->nsec >= 1000000000u) ||
+        (mtime && mtime->nsec >= 1000000000u))
+        return TUSHIFS_ERR_INVAL;
+    rc = resolve(fs, path, &ino, &in);
+    if (rc)
+        return rc;
+    if (atime)
+        inode_set_atime(&in, atime);
+    if (mtime)
+        inode_set_mtime(&in, mtime);
+    stamp_ctime(fs, &in); /* ctime is never settable directly */
+    rc = inode_write(fs, ino, &in);
+    if (rc)
+        return rc;
+    return finish_mutation(fs);
 }
 
 int tushifs_chmod(tushifs_t *fs, const char *path, uint16_t perms)
@@ -1246,6 +1400,7 @@ int tushifs_chmod(tushifs_t *fs, const char *path, uint16_t perms)
     if (rc)
         return rc;
     in.perms = (uint16_t)(perms & 07777u); /* M14: sticky etc */
+    stamp_ctime(fs, &in);
     rc = inode_write(fs, ino, &in); /* rewrites checksum */
     if (rc)
         return rc;
@@ -1265,6 +1420,7 @@ int tushifs_chown(tushifs_t *fs, const char *path, uint32_t owner_uid,
         return rc;
     in.owner_uid = owner_uid;
     in.owner_gid = owner_gid;
+    stamp_ctime(fs, &in);
     rc = inode_write(fs, ino, &in);
     if (rc)
         return rc;
@@ -1306,6 +1462,14 @@ static int create_type(tushifs_t *fs, const char *path, uint8_t type,
                   : type == INODE_LINK ? 0777 : 0644;
     child.owner_uid = owner_uid;
     child.owner_gid = owner_gid;
+    {
+        tushifs_time_t now;
+        if (fs_now(fs, &now)) {
+            inode_set_atime(&child, &now);
+            inode_set_mtime(&child, &now);
+            inode_set_ctime(&child, &now);
+        }
+    }
     /* Inode on disk before the dirent that names it. */
     rc = inode_write(fs, child_ino, &child);
     if (rc)
@@ -1318,6 +1482,9 @@ static int create_type(tushifs_t *fs, const char *path, uint8_t type,
         (void)inode_write(fs, child_ino, &zero); /* roll back */
         return rc;
     }
+    rc = stamp_parent(fs, parent_ino, &parent);
+    if (rc)
+        return rc;
     return finish_mutation(fs);
 }
 
@@ -1483,6 +1650,9 @@ int tushifs_unlink(tushifs_t *fs, const char *path)
     rc = free_inode(fs, target_ino, &target);
     if (rc)
         return rc;
+    rc = stamp_parent(fs, parent_ino, &parent);
+    if (rc)
+        return rc;
     return finish_mutation(fs);
 }
 
@@ -1528,6 +1698,8 @@ int tushifs_read(tushifs_t *fs, const char *path, uint64_t off,
     }
     if (out_read)
         *out_read = done;
+    if (done > 0)
+        stamp_atime_relatime(fs, ino, &in);
     return rc;
 }
 
@@ -1595,6 +1767,8 @@ int tushifs_write(tushifs_t *fs, const char *path, uint64_t off,
     /* Data first, then the inode that exposes it — also on partial
      * writes, so written bytes are never lost behind a stale size. */
     if (dirty) {
+        if (done > 0)
+            stamp_mtime_ctime(fs, &in);
         rc = inode_write(fs, ino, &in);
         if (rc && !result)
             result = rc;
@@ -1623,10 +1797,18 @@ int tushifs_truncate(tushifs_t *fs, const char *path, uint64_t size)
         return rc;
     if (in.type == INODE_DIR)
         return TUSHIFS_ERR_ISDIR;
-    if (size == in.size)
-        return 0;
+    if (size == in.size) {
+        /* Like Linux, truncate to the same size still moves
+         * mtime/ctime (O_TRUNC on an empty file is observable). */
+        stamp_mtime_ctime(fs, &in);
+        rc = inode_write(fs, ino, &in);
+        if (rc)
+            return rc;
+        return finish_mutation(fs);
+    }
     if (size > in.size) {
         in.size = size; /* holes read as zeros */
+        stamp_mtime_ctime(fs, &in);
         rc = inode_write(fs, ino, &in);
         if (rc)
             return rc;
@@ -1672,6 +1854,7 @@ int tushifs_truncate(tushifs_t *fs, const char *path, uint64_t size)
         in.direct[i] = 0;
     if (new_blocks <= TUSHIFS_DIRECT)
         in.indirect = 0;
+    stamp_mtime_ctime(fs, &in);
     rc = inode_write(fs, ino, &in);
     if (rc)
         return rc;
@@ -1757,6 +1940,7 @@ int tushifs_list2(tushifs_t *fs, const char *path,
         if (rc)
             return rc;
     }
+    stamp_atime_relatime(fs, ino, &dir);
     return 0;
 }
 
@@ -1907,6 +2091,9 @@ int tushifs_rename(tushifs_t *fs, const char *old_path,
                                old_ino, old_inode.type);
         if (rc)
             return rc; /* destination untouched */
+        rc = stamp_parent(fs, parent_ino, &parent);
+        if (rc)
+            return rc; /* both names exist; declared window */
         {
             uint32_t old_parent_ino;
             inode_t old_parent;
@@ -1921,10 +2108,17 @@ int tushifs_rename(tushifs_t *fs, const char *old_path,
                             old_name_len);
             if (rc)
                 return rc; /* both names exist; declared window */
+            rc = stamp_parent(fs, old_parent_ino, &old_parent);
+            if (rc)
+                return rc; /* destination inode leaked; declared */
         }
         rc = free_inode(fs, dst_ino, &dst);
         if (rc)
             return rc; /* destination inode leaked; declared */
+        stamp_ctime(fs, &old_inode); /* moved inode: ctime only */
+        rc = inode_write(fs, old_ino, &old_inode);
+        if (rc)
+            return rc;
         return finish_mutation(fs);
     }
     if (rc != TUSHIFS_ERR_NOENT)
@@ -1939,6 +2133,9 @@ int tushifs_rename(tushifs_t *fs, const char *old_path,
                  old_inode.type);
     if (rc)
         return rc;
+    rc = stamp_parent(fs, parent_ino, &parent);
+    if (rc)
+        return rc; /* both names exist; declared crash window */
     {
         uint32_t old_parent_ino;
         inode_t old_parent;
@@ -1951,6 +2148,13 @@ int tushifs_rename(tushifs_t *fs, const char *old_path,
         rc = dir_remove(fs, &old_parent, old_name, old_name_len);
         if (rc)
             return rc;
+        rc = stamp_parent(fs, old_parent_ino, &old_parent);
+        if (rc)
+            return rc;
     }
+    stamp_ctime(fs, &old_inode); /* moved inode: ctime only */
+    rc = inode_write(fs, old_ino, &old_inode);
+    if (rc)
+        return rc;
     return finish_mutation(fs);
 }
