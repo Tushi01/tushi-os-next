@@ -115,7 +115,7 @@ jobs:
           print(f"boot: PASS={passed} FAIL={failed} SKIP={skipped}")
           if failed != 0 or skipped != 0:
               sys.exit("boot FAIL/SKIP > 0 (SKIP non e' un PASS)")
-          if passed < 162:
+          if passed < 164:
               sys.exit(f"boot PASS {passed} < baseline 164: "
                        "copertura persa o suite parziale")
           EOF
