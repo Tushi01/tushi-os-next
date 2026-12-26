@@ -1,6 +1,7 @@
 /* Deterministic host fuzzing of the untrusted-input parsers
- * (swarm track G, hardening): ELF64, PE32+, TushiFS metadata and
- * lexical path resolution.  Fixed PRNG seed, fixed iteration
+ * (swarm track G, hardening): ELF64, PE32+, TushiFS metadata,
+ * lexical path resolution, sockaddr, /proc+/dev syntax and the
+ * Wayland wire protocol (audit swarm2 G).  Fixed PRNG seed, fixed iteration
  * counts, structured mutations of valid seed images (byte flips,
  * interesting-value field writes, truncations) -- the same run
  * produces the same inputs on every host and in CI, so a crash
@@ -24,6 +25,10 @@
 #include "pe32.h"
 #include "tushifs.h"
 #include "path_resolve.h"
+#include "ipc_addr.h"
+#include "procfs_parse.h"
+#include "devfs.h"
+#include "wayland.h"
 
 static int passed, failed;
 #define CHECK(name, cond) do { \
@@ -768,6 +773,336 @@ static void fuzz_path(long iters)
     CHECK("fuzz-page-overlap-vs-bruteforce", !bad);
 }
 
+/* ================= sockaddr (IPC/socket, audit swarm2 G) ===== */
+static void fuzz_sockaddr(long iters)
+{
+    static const char *unix_seeds[] = {
+        "/run/user/1000/wayland-0", "/home/ipctest/sock", "/tmp/x",
+    };
+    long accepted = 0;
+    int bad = 0;
+    for (long it = 0; it < iters && !bad; it++) {
+        uint8_t buf[160];
+        memset(buf, 0, sizeof(buf));
+        uint32_t len;
+        switch (it % 3) {
+        case 0: { /* unix pathname */
+            const char *p = unix_seeds[rnd_below(3)];
+            buf[0] = 1;
+            size_t n = strlen(p);
+            memcpy(buf + 2, p, n + 1);
+            len = (uint32_t)(2 + n + 1);
+            break;
+        }
+        case 1: /* unix abstract */
+            buf[0] = 1;
+            memcpy(buf + 3, "tushi-abstract", 15);
+            len = 2 + 1 + 14;
+            break;
+        default: /* inet 127.0.0.1:8080 */
+            buf[0] = 2;
+            buf[2] = 8080 >> 8; buf[3] = 8080 & 0xff;
+            buf[4] = 127; buf[7] = 1;
+            len = 16;
+            break;
+        }
+        mutate_from(buf, sizeof(buf), 24, 0);
+        if (rnd_below(4) == 0)
+            len = (uint32_t)rnd_below(145); /* hostile addrlen */
+        ipc_sockaddr_t a;
+        int64_t rc = ipc_parse_addr(buf, len, &a);
+        if (rc == 0) {
+            accepted++;
+            if ((a.family != 1 && a.family != 2) ||
+                !memchr(a.path, '\0', sizeof(a.path)) ||
+                (a.family == 1 && a.path[0] == '\0'))
+                bad = 1;
+            /* format -> parse round-trip must be stable */
+            uint8_t out[2 + IPC_PATH_KEY_MAX];
+            uint32_t olen = ipc_format_addr(&a, out, sizeof(out));
+            ipc_sockaddr_t b;
+            if (olen > sizeof(out) ||
+                ipc_parse_addr(out, olen, &b) != 0 ||
+                b.family != a.family || b.abstract != a.abstract ||
+                strcmp(b.path, a.path) != 0 ||
+                (a.family == 2 &&
+                 (b.ip != a.ip || b.port != a.port)))
+                bad = 1;
+            /* truncated format cap must not overrun */
+            uint8_t small[8];
+            memset(small, 0xaa, sizeof(small));
+            (void)ipc_format_addr(&a, small,
+                                  (uint32_t)rnd_below(9));
+        } else if (rc != -22 && rc != -36 && rc != -97) {
+            printf("FAIL sockaddr-errcode iter=%ld rc=%lld\n",
+                   it, (long long)rc);
+            bad = 1;
+        }
+        if (bad)
+            printf("FAIL sockaddr-invariant iter=%ld len=%u\n",
+                   it, len);
+    }
+    printf("FUZZ sockaddr mutations=%ld accepted=%ld\n",
+           iters, accepted);
+    CHECK("fuzz-sockaddr-invariants", !bad);
+    CHECK("fuzz-sockaddr-reaches-ok", accepted > 0);
+}
+
+/* ================= /proc + /dev syntax (audit swarm2 G) ===== */
+static void fuzz_proc_dev(long iters)
+{
+    static const char *seeds[] = {
+        "/proc", "/proc/self", "/proc/self/cmdline",
+        "/proc/1/stat", "/proc/1000/status", "/proc/meminfo",
+        "/proc/cpuinfo", "/proc/uptime", "/proc/version",
+        "/proc/mounts", "/proc/99999999999999999/stat",
+        "/proc/self/exe", "/proc//stat", "/proc/0/stat",
+    };
+    static const char *devs[] = {
+        "null", "zero", "full", "random", "urandom", "tty",
+        "nul", "nullx", "", "tty0",
+    };
+    long accepted = 0;
+    int bad = 0;
+    for (long it = 0; it < iters && !bad; it++) {
+        char path[128];
+        const char *seed = seeds[rnd_below(sizeof(seeds) /
+                                           sizeof(seeds[0]))];
+        size_t n = strlen(seed);
+        memcpy(path, seed, n + 1);
+        /* mutate suffix half the time (keep /proc prefix so the
+         * parser's precondition holds), whole string otherwise
+         * but then re-force the prefix the VFS guarantees */
+        mutate_from((uint8_t *)path, n, n, (it & 1) ? 5 : 0);
+        memcpy(path, "/proc", 5);
+        path[n] = '\0';
+        for (size_t i = 0; i < n; i++)
+            if (path[i] == '\0')
+                path[i] = 'x';
+        procfs_syntax_t ref;
+        int self_pid = (int)rnd_below(2000);
+        int rc = procfs_parse_syntax(path, self_pid, &ref);
+        if (rc == 0) {
+            accepted++;
+            if (ref.kind < 0 || ref.kind > PROCFS_K_GLOBAL)
+                bad = 1;
+            if (ref.kind == PROCFS_K_GLOBAL &&
+                (ref.file < PROCFS_F_MEMINFO ||
+                 ref.file > PROCFS_F_MOUNTS))
+                bad = 1;
+            if (ref.kind == PROCFS_K_PIDFILE &&
+                (ref.file < 0 || ref.file > PROCFS_F_STATUS ||
+                 ref.pid <= 0))
+                bad = 1;
+            if (ref.kind == PROCFS_K_PIDDIR && ref.pid <= 0)
+                bad = 1;
+        } else if (rc != -5 && rc != -10) {
+            printf("FAIL proc-errcode iter=%ld rc=%d path=%s\n",
+                   it, rc, path);
+            bad = 1;
+        }
+        /* devfs lookup on a mutated name */
+        char name[32];
+        const char *d = devs[rnd_below(sizeof(devs) /
+                                       sizeof(devs[0]))];
+        size_t dn = strlen(d);
+        memcpy(name, d, dn + 1);
+        if (dn)
+            mutate_from((uint8_t *)name, dn, dn, 0);
+        int dlen = (int)rnd_below(12);
+        int id = devfs_lookup(name, dlen);
+        if (id >= DEV_COUNT)
+            bad = 1;
+        if (id >= 0 &&
+            (dlen != (int)strlen(devfs_table[id].name) ||
+             memcmp(name, devfs_table[id].name, (size_t)dlen) != 0))
+            bad = 1;
+        if (bad)
+            printf("FAIL proc-dev-invariant iter=%ld path=%s\n",
+                   it, path);
+    }
+    printf("FUZZ proc-dev mutations=%ld accepted=%ld\n",
+           iters, accepted);
+    CHECK("fuzz-proc-dev-invariants", !bad);
+    CHECK("fuzz-proc-dev-reaches-ok", accepted > 0);
+}
+
+/* ================= Wayland wire (audit swarm2 G) ============ */
+static uint8_t wl_out[65536];
+static uint32_t wl_out_len;
+static int wl_bad_action;
+static void wl_fuzz_send(void *user, const uint8_t *data,
+                         uint32_t len)
+{
+    (void)user;
+    if (wl_out_len + len > sizeof(wl_out)) {
+        wl_bad_action = 1;
+        return;
+    }
+    memcpy(wl_out + wl_out_len, data, len);
+    wl_out_len += len;
+}
+static int wl_fuzz_action(void *user, const wl_action_t *act)
+{
+    (void)user;
+    if (!memchr(act->title, '\0', sizeof(act->title)))
+        wl_bad_action = 1;
+    for (int i = 0; act->title[i]; i++)
+        if ((uint8_t)act->title[i] < 0x20 ||
+            (uint8_t)act->title[i] == 0x7f)
+            wl_bad_action = 1; /* sanitised titles only */
+    if (act->type == WL_ACT_MAP || act->type == WL_ACT_PRESENT) {
+        if (act->w <= 0 || act->h <= 0 || act->stride < act->w ||
+            act->format > 1)
+            wl_bad_action = 1;
+        /* geometry arithmetic the desktop relies on must not
+         * overflow 64-bit */
+        __uint128_t need = (__uint128_t)act->offset +
+            (__uint128_t)(uint32_t)act->stride * 4 *
+                (uint32_t)(act->h - 1) +
+            (__uint128_t)(uint32_t)act->w * 4;
+        if (need > ( (__uint128_t)1 << 62))
+            wl_bad_action = 1;
+    }
+    return 0;
+}
+typedef struct { uint8_t buf[2048]; uint32_t len; } wl_seed_t;
+static void ws_begin(wl_seed_t *m, uint32_t id, uint16_t op)
+{
+    uint32_t hdr2 = op;
+    memcpy(m->buf + m->len, &id, 4);
+    memcpy(m->buf + m->len + 4, &hdr2, 4);
+    m->len += 8;
+    m->buf[m->len - 8 + 4] = (uint8_t)op; /* opcode slot marker */
+}
+static void ws_u32(wl_seed_t *m, uint32_t v)
+{
+    memcpy(m->buf + m->len, &v, 4);
+    m->len += 4;
+}
+static void ws_string(wl_seed_t *m, const char *s)
+{
+    uint32_t n = (uint32_t)strlen(s) + 1;
+    ws_u32(m, n);
+    uint32_t padded = (n + 3) & ~3u;
+    memset(m->buf + m->len, 0, padded);
+    memcpy(m->buf + m->len, s, n);
+    m->len += padded;
+}
+/* Fix up message sizes: seed is built message by message with
+ * ws_end() patching the size field of the last message. */
+static uint32_t ws_msg_start;
+static void ws_start(wl_seed_t *m, uint32_t id, uint16_t op)
+{
+    ws_msg_start = m->len;
+    ws_begin(m, id, op);
+}
+static void ws_end(wl_seed_t *m)
+{
+    uint32_t size = m->len - ws_msg_start;
+    uint16_t op;
+    memcpy(&op, m->buf + ws_msg_start + 4, 2);
+    uint32_t hdr2 = (size << 16) | op;
+    memcpy(m->buf + ws_msg_start + 4, &hdr2, 4);
+}
+static uint32_t wl_seed_build(uint8_t *out)
+{
+    wl_seed_t m;
+    m.len = 0;
+    ws_start(&m, 1, 1); ws_u32(&m, 2); ws_end(&m); /* registry */
+    struct { uint32_t name; const char *iface; uint32_t ver, id; }
+    binds[] = {
+        {1, "wl_compositor", 4, 3}, {2, "wl_shm", 1, 4},
+        {3, "xdg_wm_base", 2, 5}, {4, "wl_seat", 2, 6},
+    };
+    for (int i = 0; i < 4; i++) {
+        ws_start(&m, 2, 0);
+        ws_u32(&m, binds[i].name);
+        ws_string(&m, binds[i].iface);
+        ws_u32(&m, binds[i].ver);
+        ws_u32(&m, binds[i].id);
+        ws_end(&m);
+    }
+    ws_start(&m, 3, 0); ws_u32(&m, 8); ws_end(&m);   /* surface */
+    ws_start(&m, 5, 1); ws_u32(&m, 9); ws_u32(&m, 8); ws_end(&m);
+    ws_start(&m, 9, 1); ws_u32(&m, 10); ws_end(&m);  /* toplevel */
+    ws_start(&m, 10, 2); ws_string(&m, "FuzzTitle\nX"); ws_end(&m);
+    ws_start(&m, 9, 4); ws_u32(&m, 1); ws_end(&m);   /* ack (maybe) */
+    ws_start(&m, 4, 0); ws_u32(&m, 11);
+    ws_u32(&m, 480 * 320 * 4); ws_end(&m);           /* pool */
+    ws_start(&m, 11, 0);
+    ws_u32(&m, 12); ws_u32(&m, 0); ws_u32(&m, 480);
+    ws_u32(&m, 320); ws_u32(&m, 480 * 4); ws_u32(&m, 1);
+    ws_end(&m);                                      /* buffer */
+    ws_start(&m, 8, 1); ws_u32(&m, 12); ws_u32(&m, 0);
+    ws_u32(&m, 0); ws_end(&m);                       /* attach */
+    ws_start(&m, 8, 3); ws_u32(&m, 13); ws_end(&m);  /* frame */
+    ws_start(&m, 8, 6); ws_end(&m);                  /* commit */
+    ws_start(&m, 1, 0); ws_u32(&m, 14); ws_end(&m);  /* sync */
+    memcpy(out, m.buf, m.len);
+    return m.len;
+}
+static void fuzz_wayland(long iters)
+{
+    static uint8_t seed[2048];
+    uint32_t seed_len = wl_seed_build(seed);
+    long alive = 0;
+    int bad = 0;
+    for (long it = 0; it < iters && !bad; it++) {
+        static wl_server_t srv;
+        wl_host_t host = {NULL, wl_fuzz_send, wl_fuzz_action};
+        wl_server_init(&srv, &host);
+        wl_out_len = 0;
+        wl_bad_action = 0;
+        uint8_t buf[2048];
+        memcpy(buf, seed, seed_len);
+        uint32_t len = seed_len;
+        if (rnd_below(8) == 0)
+            len = (uint32_t)rnd_below(seed_len + 1);
+        if (len)
+            mutate_from(buf, len, len < 256 ? len : 256, 0);
+        if (rnd_below(2))
+            wl_server_feed_fd(&srv, 42);
+        /* feed in random chunks (fragmentation) */
+        uint32_t off = 0;
+        while (off < len) {
+            uint32_t chunk = 1 + (uint32_t)rnd_below(64);
+            if (chunk > len - off)
+                chunk = len - off;
+            wl_server_feed(&srv, buf + off, chunk);
+            off += chunk;
+        }
+        wl_server_presented(&srv, 1000);
+        wl_server_ping(&srv);
+        wl_server_configure(&srv, 320, 240);
+        if (!wl_server_dead(&srv))
+            alive++;
+        if (wl_bad_action)
+            bad = 1;
+        /* server output must be well-formed wire messages */
+        uint32_t o = 0;
+        while (o + 8 <= wl_out_len) {
+            uint32_t hdr2;
+            memcpy(&hdr2, wl_out + o + 4, 4);
+            uint32_t size = hdr2 >> 16;
+            if (size < 8 || (size & 3) || o + size > wl_out_len) {
+                bad = 1;
+                break;
+            }
+            o += size;
+        }
+        if (o != wl_out_len)
+            bad = 1;
+        if (bad)
+            printf("FAIL wayland-invariant iter=%ld len=%u\n",
+                   it, len);
+    }
+    printf("FUZZ wayland-wire mutations=%ld alive=%ld\n",
+           iters, alive);
+    CHECK("fuzz-wayland-wire-invariants", !bad);
+    CHECK("fuzz-wayland-wire-reaches-ok", alive > 0);
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1) {
@@ -778,11 +1113,15 @@ int main(int argc, char **argv)
             g_scale = 1000;
     }
     /* Declared counts at scale 1 (CI): 200k ELF + 200k PE +
-     * 20k TushiFS mounts + 200k path = 620k mutated inputs. */
+     * 20k TushiFS mounts + 200k path + 100k sockaddr +
+     * 100k proc/dev + 100k wayland-wire = 920k mutated inputs. */
     fuzz_elf(200000L * g_scale);
     fuzz_pe(200000L * g_scale);
     fuzz_tushifs(20000L * g_scale);
     fuzz_path(200000L * g_scale);
+    fuzz_sockaddr(100000L * g_scale);
+    fuzz_proc_dev(100000L * g_scale);
+    fuzz_wayland(100000L * g_scale);
     printf("FUZZ-HOST PASS=%d FAIL=%d\n", passed, failed);
     return failed ? 1 : 0;
 }

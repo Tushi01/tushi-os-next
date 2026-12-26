@@ -660,7 +660,8 @@ static void handle_message(wl_server_t *s, uint32_t id, uint16_t opcode,
             int32_t h = rd_i32(&r);
             int32_t stride = rd_i32(&r);
             uint32_t format = rd_u32(&r);
-            if (!r.ok || w <= 0 || h <= 0 || stride < w * 4 ||
+            if (!r.ok || w <= 0 || h <= 0 ||
+                (int64_t)stride < (int64_t)w * 4 ||
                 offset < 0 || format > 1 ||
                 (int64_t)offset + (int64_t)stride * (h - 1) +
                         (int64_t)w * 4 >

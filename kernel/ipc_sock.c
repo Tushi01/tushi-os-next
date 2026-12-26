@@ -7,6 +7,7 @@
  * the last fd ref goes away. */
 #include <stddef.h>
 #include "ipc_sock.h"
+#include "ipc_addr.h"
 #include "compat.h"
 #include "kernel.h"
 #include "hal.h"
@@ -44,7 +45,7 @@
 #define DGRAM_SLOTS 4
 #define ACCEPT_MAX 16
 #define EPOLL_ENTRIES 32
-#define PATH_KEY_MAX 108 /* sockaddr_un sun_path */
+#define PATH_KEY_MAX IPC_PATH_KEY_MAX
 
 enum ipc_kind {
     KIND_NONE = 0,
@@ -746,134 +747,13 @@ static int64_t signalfd_read(task_t *t, ipc_obj_t *o, int fd_flags,
 
 /* ---------------- socket address helpers ---------------- */
 
-static int key_eq(const char *a, const char *b)
-{
-    int i = 0;
-    while (a[i] && a[i] == b[i])
-        i++;
-    return a[i] == b[i];
-}
-
-static void key_copy(char *dst, const char *src)
-{
-    int i = 0;
-    for (; i < PATH_KEY_MAX - 1 && src[i]; i++)
-        dst[i] = src[i];
-    dst[i] = '\0';
-}
-
-typedef struct {
-    int family;
-    char path[PATH_KEY_MAX]; /* unix key (abstract: name, no NUL) */
-    int abstract;
-    uint32_t ip;   /* inet host order */
-    uint16_t port; /* inet host order */
-} sockaddr_parsed_t;
-
-/* Parse a kernel copy of struct sockaddr. Unix paths arrive
- * absolutised (or abstract) from syscall.c. */
-static int64_t parse_addr(const uint8_t *addr, uint32_t addrlen,
-                          sockaddr_parsed_t *out)
-{
-    memset(out, 0, sizeof(*out));
-    if (!addr || addrlen < 2)
-        return -LX_EINVAL;
-    out->family = addr[0] | (addr[1] << 8);
-    if (out->family == AF_UNIX_) {
-        if (addrlen < 3)
-            return -LX_EINVAL; /* unnamed: not bindable/connectable */
-        uint32_t n = addrlen - 2;
-        /* sizeof(struct sockaddr_un) is a legal addrlen: the
-         * path is NUL-terminated inside sun_path[108], padding
-         * after the NUL is ignored like Linux. */
-        if (n > PATH_KEY_MAX)
-            return -LX_ENAMETOOLONG;
-        if (addr[2] == 0) {
-            out->abstract = 1;
-            /* abstract name: bytes after the leading NUL, may
-             * contain anything except we store it NUL-terminated;
-             * embedded NULs truncate the key (declared). */
-            uint32_t i = 0;
-            for (; i + 1 < n && i < PATH_KEY_MAX - 1 &&
-                   addr[3 + i]; i++)
-                out->path[i] = (char)addr[3 + i];
-            out->path[i] = '\0';
-            if (i == 0)
-                return -LX_EINVAL;
-            if (i == PATH_KEY_MAX - 1 && i + 1 < n &&
-                addr[3 + i])
-                return -LX_ENAMETOOLONG;
-        } else {
-            uint32_t i = 0;
-            for (; i < n && i < PATH_KEY_MAX - 1 &&
-                   addr[2 + i]; i++)
-                out->path[i] = (char)addr[2 + i];
-            out->path[i] = '\0';
-            if (i == 0)
-                return -LX_EINVAL;
-            if (i == PATH_KEY_MAX - 1 && i < n && addr[2 + i])
-                return -LX_ENAMETOOLONG;
-        }
-        return 0;
-    }
-    if (out->family == AF_INET_) {
-        if (addrlen < 16)
-            return -LX_EINVAL;
-        out->port = (uint16_t)((addr[2] << 8) | addr[3]);
-        out->ip = ((uint32_t)addr[4] << 24) | ((uint32_t)addr[5] << 16) |
-                  ((uint32_t)addr[6] << 8) | addr[7];
-        return 0;
-    }
-    return -LX_EAFNOSUPPORT;
-}
-
-static uint32_t format_addr(const sockaddr_parsed_t *a, uint8_t *out,
-                            uint32_t cap)
-{
-    uint8_t buf[2 + PATH_KEY_MAX];
-    uint32_t len;
-    memset(buf, 0, sizeof(buf));
-    buf[0] = (uint8_t)a->family;
-    buf[1] = (uint8_t)(a->family >> 8);
-    if (a->family == AF_UNIX_) {
-        uint32_t i = 0;
-        if (a->abstract) {
-            buf[2] = 0;
-            while (a->path[i] && i < PATH_KEY_MAX - 2) {
-                buf[3 + i] = (uint8_t)a->path[i];
-                i++;
-            }
-            len = 3 + i;
-        } else {
-            while (a->path[i] && i < PATH_KEY_MAX - 1) {
-                buf[2 + i] = (uint8_t)a->path[i];
-                i++;
-            }
-            len = 2 + i + (a->path[0] ? 1 : 0);
-        }
-    } else {
-        buf[2] = (uint8_t)(a->port >> 8);
-        buf[3] = (uint8_t)a->port;
-        buf[4] = (uint8_t)(a->ip >> 24);
-        buf[5] = (uint8_t)(a->ip >> 16);
-        buf[6] = (uint8_t)(a->ip >> 8);
-        buf[7] = (uint8_t)a->ip;
-        len = 16;
-    }
-    if (out && cap) {
-        uint32_t n = len < cap ? len : cap;
-        memcpy(out, buf, n);
-    }
-    return len;
-}
-
-static void obj_local_addr(ipc_obj_t *o, sockaddr_parsed_t *a)
+static void obj_local_addr(ipc_obj_t *o, ipc_sockaddr_t *a)
 {
     memset(a, 0, sizeof(*a));
     a->family = o->domain;
     if (o->domain == AF_UNIX_) {
         if (o->bound) {
-            key_copy(a->path, o->bind_key);
+            ipc_key_copy(a->path, o->bind_key);
             a->abstract = o->bind_abstract;
         }
     } else {
@@ -882,17 +762,17 @@ static void obj_local_addr(ipc_obj_t *o, sockaddr_parsed_t *a)
     }
 }
 
-static void obj_peer_addr(ipc_obj_t *o, sockaddr_parsed_t *a)
+static void obj_peer_addr(ipc_obj_t *o, ipc_sockaddr_t *a)
 {
     memset(a, 0, sizeof(*a));
     a->family = o->domain;
     ipc_obj_t *p = peer_of(o);
     if (o->domain == AF_UNIX_) {
         if (p && p->bound) {
-            key_copy(a->path, p->bind_key);
+            ipc_key_copy(a->path, p->bind_key);
             a->abstract = p->bind_abstract;
         } else if (o->peer_key[0]) {
-            key_copy(a->path, o->peer_key);
+            ipc_key_copy(a->path, o->peer_key);
             a->abstract = o->peer_port != 0; /* flag reuse, unix */
         }
     } else {
@@ -925,7 +805,7 @@ static ipc_obj_t *find_unix_bound(const char *key, int abstract,
         if (o->used && o->kind == KIND_SOCKET &&
             o->domain == AF_UNIX_ && o->bound &&
             o->bind_abstract == abstract &&
-            key_eq(o->bind_key, key) &&
+            ipc_key_eq(o->bind_key, key) &&
             (type == 0 || o->type == type))
             return o;
     }
@@ -993,7 +873,7 @@ static int64_t tushi_to_lx(int64_t rc)
  * so the object cannot be torn down/reused while in use.
  * canon_out (PATH_KEY_MAX+20) receives the canonical path.
  * Caller holds g_bind_mutex. */
-static int64_t unix_lookup(task_t *t, const sockaddr_parsed_t *a,
+static int64_t unix_lookup(task_t *t, const ipc_sockaddr_t *a,
                            ipc_obj_t **out, char *canon_out)
 {
     *out = NULL;
@@ -1001,7 +881,7 @@ static int64_t unix_lookup(task_t *t, const sockaddr_parsed_t *a,
         ipc_obj_t *target = find_unix_bound(a->path, 1, 0);
         if (!target)
             return -LX_ECONNREFUSED;
-        key_copy(canon_out, a->path);
+        ipc_key_copy(canon_out, a->path);
         ipc_ref(FD_IPC_ENCODE(obj_index(target)));
         *out = target;
         return 0;
@@ -1024,7 +904,7 @@ static int64_t unix_lookup(task_t *t, const sockaddr_parsed_t *a,
         return -LX_ECONNREFUSED; /* replaced since bind */
     if (!vfs_perm_ok(t, &st, 2))
         return -LX_EACCES;
-    key_copy(canon_out, canon);
+    ipc_key_copy(canon_out, canon);
     ipc_ref(FD_IPC_ENCODE(obj_index(target)));
     *out = target;
     return 0;
@@ -1132,8 +1012,8 @@ int64_t ipc_bind(task_t *t, int encoded, const uint8_t *addr,
         return -LX_EBADF;
     if (o->bound || o->connected)
         return -LX_EINVAL;
-    sockaddr_parsed_t a;
-    int64_t rc = parse_addr(addr, addrlen, &a);
+    ipc_sockaddr_t a;
+    int64_t rc = ipc_parse_addr(addr, addrlen, &a);
     if (rc != 0)
         return rc;
     if (a.family != o->domain)
@@ -1145,7 +1025,7 @@ int64_t ipc_bind(task_t *t, int encoded, const uint8_t *addr,
                 mutex_unlock(&g_bind_mutex);
                 return -LX_EADDRINUSE;
             }
-            key_copy(o->bind_key, a.path);
+            ipc_key_copy(o->bind_key, a.path);
             o->bind_abstract = 1;
             o->bound = 1;
             mutex_unlock(&g_bind_mutex);
@@ -1195,7 +1075,7 @@ int64_t ipc_bind(task_t *t, int encoded, const uint8_t *addr,
         }
         o->bind_inode = st.inode;
         o->bind_gen = gen;
-        key_copy(o->bind_key, canon);
+        ipc_key_copy(o->bind_key, canon);
         o->bind_abstract = 0;
         o->bound = 1;
         mutex_unlock(&g_bind_mutex);
@@ -1280,7 +1160,7 @@ static int64_t connect_stream(task_t *t, ipc_obj_t *o, int fd_flags,
         return -LX_ENOMEM;
     /* Server side inherits the listener's bound address. */
     server->bound = 1;
-    key_copy(server->bind_key, listener->bind_key);
+    ipc_key_copy(server->bind_key, listener->bind_key);
     server->bind_abstract = listener->bind_abstract;
     server->bind_inode = listener->bind_inode;
     server->bind_gen = listener->bind_gen;
@@ -1333,8 +1213,8 @@ int64_t ipc_connect(task_t *t, int encoded, int fd_flags,
         return -LX_EBADF;
     if (o->listening)
         return -LX_EINVAL;
-    sockaddr_parsed_t a;
-    int64_t rc = parse_addr(addr, addrlen, &a);
+    ipc_sockaddr_t a;
+    int64_t rc = ipc_parse_addr(addr, addrlen, &a);
     if (rc != 0)
         return rc;
     if (a.family != o->domain)
@@ -1356,7 +1236,7 @@ int64_t ipc_connect(task_t *t, int encoded, int fd_flags,
             return -LX_EPROTOTYPE;
         }
         if (o->type == SOCK_DGRAM_) {
-            key_copy(o->peer_key, canon);
+            ipc_key_copy(o->peer_key, canon);
             o->peer_port = a.abstract ? 1 : 0; /* flag reuse */
             o->connected = 1;
             ipc_unref(FD_IPC_ENCODE(obj_index(target)));
@@ -1456,9 +1336,9 @@ int64_t ipc_accept(task_t *t, int encoded, int fd_flags,
                 return fd;
             }
             if (addr_out && addrlen_out) {
-                sockaddr_parsed_t a;
+                ipc_sockaddr_t a;
                 obj_peer_addr(child, &a);
-                *addrlen_out = format_addr(&a, addr_out, addr_cap);
+                *addrlen_out = ipc_format_addr(&a, addr_out, addr_cap);
             }
             return fd;
         }
@@ -1661,7 +1541,7 @@ static int dgram_enqueue(task_t *t, ipc_obj_t *o, ipc_obj_t *target,
             d->ip = o->domain == AF_INET_ && !o->bind_ip
                         ? 0x7f000001u /* autobound: loopback src */
                         : o->bind_ip;
-            key_copy(d->path, o->bound ? o->bind_key : "");
+            ipc_key_copy(d->path, o->bound ? o->bind_key : "");
             memcpy(d->data, data, len);
             target->dgram_len++;
             target->data_gen++;
@@ -1698,10 +1578,10 @@ static int dgram_send(task_t *t, ipc_obj_t *o, int nonblock,
         return -LX_EFAULT;
     }
     int rc;
-    sockaddr_parsed_t a;
+    ipc_sockaddr_t a;
     int have_addr = addr != NULL;
     if (have_addr) {
-        rc = (int)parse_addr(addr, addrlen, &a);
+        rc = (int)ipc_parse_addr(addr, addrlen, &a);
         if (rc != 0) {
             mutex_unlock(&data_mutex);
             return rc;
@@ -1755,7 +1635,7 @@ static int dgram_send(task_t *t, ipc_obj_t *o, int nonblock,
         /* Connected peer filter: a dgram socket connected to
          * someone else refuses other senders (declared). */
         if (target->connected && target->peer_key[0] &&
-            !(o->bound && key_eq(target->peer_key, o->bind_key) &&
+            !(o->bound && ipc_key_eq(target->peer_key, o->bind_key) &&
               (target->peer_port != 0) == o->bind_abstract)) {
             ipc_unref(FD_IPC_ENCODE(obj_index(target)));
             mutex_unlock(&data_mutex);
@@ -1869,12 +1749,12 @@ static int dgram_recv(task_t *t, ipc_obj_t *o, int nonblock,
             uint32_t n = full < len ? full : (uint32_t)len;
             uint8_t bounce[DGRAM_MAX];
             memcpy(bounce, d->data, n);
-            sockaddr_parsed_t a;
+            ipc_sockaddr_t a;
             memset(&a, 0, sizeof(a));
             a.family = d->family;
             a.port = d->port;
             a.ip = d->ip;
-            key_copy(a.path, d->path);
+            ipc_key_copy(a.path, d->path);
             if (a.family == AF_UNIX_) {
                 a.abstract = d->port != 0;
                 a.port = 0;
@@ -1890,7 +1770,7 @@ static int dgram_recv(task_t *t, ipc_obj_t *o, int nonblock,
             else if (n && copy_to_user(user_buf, bounce, n) != 0)
                 return -LX_EFAULT;
             if (addr_out && addrlen_out)
-                *addrlen_out = format_addr(&a, addr_out, addr_cap);
+                *addrlen_out = ipc_format_addr(&a, addr_out, addr_cap);
             return (msg_flags & MSG_TRUNC_) ? (int)full : (int)n;
         }
         if (fl & (1ULL << 9))
@@ -1971,9 +1851,9 @@ static int64_t ipc_recv_common(task_t *t, int encoded, int fd_flags,
         int rc = stream_recv(t, o, nonblock, user_buf, kbuf, len,
                              msg_flags);
         if (rc >= 0 && addr_out && addrlen_out) {
-            sockaddr_parsed_t a;
+            ipc_sockaddr_t a;
             obj_peer_addr(o, &a);
-            *addrlen_out = format_addr(&a, addr_out, addr_cap);
+            *addrlen_out = ipc_format_addr(&a, addr_out, addr_cap);
         }
         return rc;
     }
@@ -2056,9 +1936,9 @@ int64_t ipc_getsockname(task_t *t, int encoded, uint8_t *addr_out,
     ipc_obj_t *o = obj_of(encoded);
     if (!o || o->kind != KIND_SOCKET)
         return -LX_EBADF;
-    sockaddr_parsed_t a;
+    ipc_sockaddr_t a;
     obj_local_addr(o, &a);
-    *addrlen_out = format_addr(&a, addr_out, addr_cap);
+    *addrlen_out = ipc_format_addr(&a, addr_out, addr_cap);
     return 0;
 }
 
@@ -2071,9 +1951,9 @@ int64_t ipc_getpeername(task_t *t, int encoded, uint8_t *addr_out,
         return -LX_EBADF;
     if (!o->connected)
         return -LX_ENOTCONN;
-    sockaddr_parsed_t a;
+    ipc_sockaddr_t a;
     obj_peer_addr(o, &a);
-    *addrlen_out = format_addr(&a, addr_out, addr_cap);
+    *addrlen_out = ipc_format_addr(&a, addr_out, addr_cap);
     return 0;
 }
 
