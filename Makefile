@@ -633,6 +633,12 @@ GLIBC_MAWK  ?= /usr/bin/mawk
 GLIBC_ATTR  ?= /lib/x86_64-linux-gnu/libattr.so.1
 GLIBC_LIBM  ?= /lib/x86_64-linux-gnu/libm.so.6
 GLIBC_NSS_FILES ?= /lib/x86_64-linux-gnu/libnss_files.so.2
+# Real Ubuntu C.UTF-8 locale category files (glibc setlocale
+# reads /usr/lib/locale/C.utf8/LC_*; no locale archive).
+GLIBC_LOCALE_DIR ?= /usr/lib/locale/C.utf8
+GLIBC_LOCALE_FILES := LC_ADDRESS LC_COLLATE LC_CTYPE \
+    LC_IDENTIFICATION LC_MEASUREMENT LC_MONETARY LC_NAME \
+    LC_NUMERIC LC_PAPER LC_TELEPHONE LC_TIME
 GLIBC_SRC   := tests/linux-compat/glibc
 GLIBC_CFLAGS := -O2 -Wall -Wextra -Werror
 GLIBC_APPS  := glibc-hello glibc-fileio glibc-pthread \
@@ -643,7 +649,9 @@ GLIBC_HOST_DEPS := $(shell command -v $(GLIBC_CC) 2>/dev/null) \
                $(GLIBC_SELINUX) $(GLIBC_LS) $(GLIBC_CAT) \
                $(GLIBC_CP) $(GLIBC_MKDIR) $(GLIBC_RM) \
                $(GLIBC_HEAD) $(GLIBC_WC) $(GLIBC_MAWK) \
-               $(GLIBC_ATTR) $(GLIBC_LIBM) $(GLIBC_NSS_FILES))
+               $(GLIBC_ATTR) $(GLIBC_LIBM) $(GLIBC_NSS_FILES) \
+               $(addprefix $(GLIBC_LOCALE_DIR)/, \
+                           $(GLIBC_LOCALE_FILES)))
 
 .PHONY: glibc-toolchain-check
 glibc-toolchain-check:
@@ -730,6 +738,7 @@ $(eval $(call GLIBC_COPY_RULE,mawk-sys,$(GLIBC_MAWK)))
 $(eval $(call GLIBC_COPY_RULE,glibc/libattr.so.1,$(GLIBC_ATTR)))
 $(eval $(call GLIBC_COPY_RULE,glibc/libm.so.6,$(GLIBC_LIBM)))
 $(eval $(call GLIBC_COPY_RULE,glibc/libnss_files.so.2,$(GLIBC_NSS_FILES)))
+$(foreach f,$(GLIBC_LOCALE_FILES),$(eval $(call GLIBC_COPY_RULE,glibc/locale/C.utf8/$(f),$(GLIBC_LOCALE_DIR)/$(f))))
 GLIBC_SYS_BINS := sed-sys grep-sys ls-sys cat-sys cp-sys \
     mkdir-sys rm-sys head-sys wc-sys mawk-sys
 GLIBC_IMAGE_FILES := $(addprefix $(BUILD)/compat/,$(GLIBC_APPS)) \
@@ -742,7 +751,9 @@ GLIBC_IMAGE_FILES := $(addprefix $(BUILD)/compat/,$(GLIBC_APPS)) \
     $(BUILD)/compat/glibc/libattr.so.1 \
     $(BUILD)/compat/glibc/libm.so.6 \
     $(BUILD)/compat/glibc/libnss_files.so.2 \
-    $(BUILD)/compat/glibc/libglibctest.so
+    $(BUILD)/compat/glibc/libglibctest.so \
+    $(addprefix $(BUILD)/compat/glibc/locale/C.utf8/, \
+                $(GLIBC_LOCALE_FILES))
 .PHONY: glibc-verify
 glibc-verify: $(GLIBC_IMAGE_FILES) \
     $(GLIBC_SRC)/verify_glibc.py | glibc-toolchain-check
@@ -757,7 +768,8 @@ glibc-verify: $(GLIBC_IMAGE_FILES) \
 	    --sys-rm "$(GLIBC_RM)" --sys-head "$(GLIBC_HEAD)" \
 	    --sys-wc "$(GLIBC_WC)" --sys-mawk "$(GLIBC_MAWK)" \
 	    --sys-attr "$(GLIBC_ATTR)" --sys-libm "$(GLIBC_LIBM)" \
-	    --sys-nss-files "$(GLIBC_NSS_FILES)"
+	    --sys-nss-files "$(GLIBC_NSS_FILES)" \
+	    --sys-locale-dir "$(GLIBC_LOCALE_DIR)"
 
 $(BUILD)/compat/user32.obj: compat/windows/user32.c \
     compat/windows/user32.h compat/windows/win32.h | $(BUILD)
@@ -974,6 +986,17 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(BUILD)/compat/glibc/libm.so.6:/lib/x86_64-linux-gnu/libm.so.6 \
     $(BUILD)/compat/glibc/libnss_files.so.2:/lib/x86_64-linux-gnu/libnss_files.so.2 \
     $(BUILD)/compat/glibc/libglibctest.so:/lib/x86_64-linux-gnu/libglibctest.so \
+    $(BUILD)/compat/glibc/locale/C.utf8/LC_ADDRESS:/usr/lib/locale/C.utf8/LC_ADDRESS \
+    $(BUILD)/compat/glibc/locale/C.utf8/LC_COLLATE:/usr/lib/locale/C.utf8/LC_COLLATE \
+    $(BUILD)/compat/glibc/locale/C.utf8/LC_CTYPE:/usr/lib/locale/C.utf8/LC_CTYPE \
+    $(BUILD)/compat/glibc/locale/C.utf8/LC_IDENTIFICATION:/usr/lib/locale/C.utf8/LC_IDENTIFICATION \
+    $(BUILD)/compat/glibc/locale/C.utf8/LC_MEASUREMENT:/usr/lib/locale/C.utf8/LC_MEASUREMENT \
+    $(BUILD)/compat/glibc/locale/C.utf8/LC_MONETARY:/usr/lib/locale/C.utf8/LC_MONETARY \
+    $(BUILD)/compat/glibc/locale/C.utf8/LC_NAME:/usr/lib/locale/C.utf8/LC_NAME \
+    $(BUILD)/compat/glibc/locale/C.utf8/LC_NUMERIC:/usr/lib/locale/C.utf8/LC_NUMERIC \
+    $(BUILD)/compat/glibc/locale/C.utf8/LC_PAPER:/usr/lib/locale/C.utf8/LC_PAPER \
+    $(BUILD)/compat/glibc/locale/C.utf8/LC_TELEPHONE:/usr/lib/locale/C.utf8/LC_TELEPHONE \
+    $(BUILD)/compat/glibc/locale/C.utf8/LC_TIME:/usr/lib/locale/C.utf8/LC_TIME \
     $(BUILD)/apps/desktop:/bin/desktop \
     $(BUILD)/apps/welcome:/bin/welcome \
     $(BUILD)/apps/demo:/bin/demo \

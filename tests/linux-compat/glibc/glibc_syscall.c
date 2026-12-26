@@ -1,5 +1,5 @@
 /* glibc-syscall: statfs/fstatfs, sendfile, sigaltstack and
- * the built-in C.UTF-8 locale under real glibc. Exit 55.
+ * the C.UTF-8 locale under real glibc. Exit 55.
  * These were the declared ENOSYS gaps of track C (sed-sys
  * probed statfs, grep-sys sigaltstack, sendfile unexercised);
  * now they are real syscalls with exact assertions:
@@ -9,9 +9,10 @@
  *    and file->pipe, exact bytes, offsets asserted;
  *  - sigaltstack installs a real alternate stack and a
  *    SA_ONSTACK handler provably runs on it;
- *  - setlocale("C.UTF-8") succeeds from glibc's built-in
- *    locale (no locale archive in the image) and multibyte
- *    conversion round-trips. */
+ *  - setlocale("C.UTF-8") succeeds from the real Ubuntu
+ *    /usr/lib/locale/C.utf8 category files copied into the
+ *    image at build time, and multibyte conversion
+ *    round-trips. */
 #define _GNU_SOURCE
 #include "glibc_common.h"
 #include <string.h>
@@ -157,6 +158,8 @@ int main(void)
 
     /* --- C.UTF-8 built-in locale (no archive in image) --- */
     const char *loc = setlocale(LC_ALL, "C.UTF-8");
+    if (!loc)
+        printf("GLIBC-LOCALE-ERR errno=%d\n", errno);
     CHECK(loc != NULL, 55);
     const char *codeset = nl_langinfo(CODESET);
     CHECK(codeset != NULL && strcmp(codeset, "UTF-8") == 0, 56);
