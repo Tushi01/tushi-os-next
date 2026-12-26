@@ -253,8 +253,16 @@ int main(void)
     close(mfd0);
     int reg = open("/etc/motd", O_RDONLY);
     if (reg >= 0) {
+        /* M16: MAP_SHARED on a regular file is real now. A read-only
+         * shared mapping succeeds and sees file bytes; a writable
+         * shared mapping on an O_RDONLY fd is EACCES. */
         void *p = mmap(NULL, 4096, PROT_READ, MAP_SHARED, reg, 0);
-        CHECK(p == MAP_FAILED && errno == ENOSYS, 7);
+        CHECK(p != MAP_FAILED, 7);
+        CHECK(memcmp(p, "Benvenuto", 9) == 0, 7);
+        CHECK(munmap(p, 4096) == 0, 7);
+        void *w = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+                       MAP_SHARED, reg, 0);
+        CHECK(w == MAP_FAILED && errno == EACCES, 7);
         close(reg);
     }
 
