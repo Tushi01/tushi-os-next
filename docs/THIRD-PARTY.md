@@ -74,6 +74,33 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
   disclaims copyright to this source code"); no notice is
   required, this entry records provenance anyway.
 
+## BusyBox (userspace test binary, build-time fetch)
+
+- What: BusyBox 1.37.0, the real upstream multi-call binary
+  (ash + a small applet set, see
+  `tests/linux-compat/busybox/busybox.config.fragment`), built
+  static with musl-gcc and installed in the disk image as
+  `/bin/busybox` for the Linux-compatibility applet proof
+  (`/etc/busybox-test.sh`, M6 self-test, exit 48).
+- Provenance: official tarball
+  `https://busybox.net/downloads/busybox-1.37.0.tar.bz2`,
+  SHA-256
+  `3311dff32e746499f4df0d5df04d7eb396382d7e108bb9250e7b519b837043a4`
+  (matches the upstream `.sha256` file), pinned and verified on
+  every build by `tests/linux-compat/busybox/build-busybox.sh`.
+  `BUSYBOX_TARBALL=/path` supplies a pre-fetched tarball for
+  offline/CI caches; the checksum is still enforced.
+- Not committed: no BusyBox source or binary is in this
+  repository; fetch, extraction and build happen in
+  `build/busybox-cache/` at build time. Corresponding source is
+  the pinned upstream tarball above, rebuildable with the
+  committed config fragment and build script.
+- License: BusyBox is GPL-2.0-only. `make release` ships this
+  file next to the images; anyone redistributing a built disk
+  image containing `/bin/busybox` must comply with GPL-2.0 for
+  that binary (source offer = the pinned tarball + fragment +
+  build script above).
+
 Everything else in the tree (kernel, bootloader, ld-tushi,
 libtushilinux, drivers, apps) is original code under the
 repository LICENSE (GPL-3.0).
