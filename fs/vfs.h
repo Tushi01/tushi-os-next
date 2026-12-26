@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include "sched.h"
 #include "tushi/syscall.h" /* tushi_stat_t */
+#include "tushifs.h" /* tushifs_time_t */
 
 int64_t vfs_open(task_t *t, uint64_t user_path, uint64_t flags);
 /* Open-file operations by pinned index (review M13 H1): the
@@ -139,6 +140,34 @@ int vfs_cwd_set(task_t *t, const char *path);
 int vfs_cwd_base(task_t *t, char *out, int cap);
 int64_t vfs_chown_path(task_t *t, const char *path, int uid, int gid,
                        int follow);
+/* Anchored realtime: RTC seconds at first read plus PIT elapsed
+ * since, so CLOCK_REALTIME and filesystem stamps share one
+ * monotonic-non-decreasing clock (10 ms grain) and can never
+ * step backwards mid-boot the way raw RTC-sec + tick-fraction
+ * could. Declared: may drift from the RTC over long uptime;
+ * there is no clock_settime to re-anchor it. */
+void vfs_realtime_now(int64_t *sec, uint32_t *nsec);
+/* utimensat semantics per field: mode 0 = keep stored value
+ * (UTIME_OMIT), 1 = set to now (UTIME_NOW / times == NULL),
+ * 2 = set the explicit value. Permission rules are Linux's:
+ * any explicit field needs owner/root (EPERM), now-only needs
+ * write permission or owner (EACCES), both-keep needs neither
+ * and changes nothing (ctime included). Virtual paths and a
+ * read-only root are EROFS. follow=0 acts on a symlink itself. */
+#define VFS_TIME_KEEP 0
+#define VFS_TIME_NOW 1
+#define VFS_TIME_SET 2
+int64_t vfs_utimens_path(task_t *t, const char *path, int follow,
+                         int atime_mode,
+                         const tushifs_time_t *atime,
+                         int mtime_mode,
+                         const tushifs_time_t *mtime);
+/* futimens by pinned fd index (file or directory). */
+int64_t vfs_utimens_idx(task_t *t, int idx,
+                        int atime_mode,
+                        const tushifs_time_t *atime,
+                        int mtime_mode,
+                        const tushifs_time_t *mtime);
 struct tushifs;
 struct tushifs *vfs_root_fs(void);
 void vfs_lock(void);

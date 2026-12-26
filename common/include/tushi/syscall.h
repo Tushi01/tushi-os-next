@@ -185,6 +185,14 @@ typedef struct {
     uint32_t owner_gid;
     uint32_t type;  /* TUSHI_TYPE_* (M14) */
     uint32_t rdev;  /* makedev(major,minor) for char devs, else 0 */
+    /* Real timestamps (epoch on pre-timestamp TushiFS images;
+     * virtual /proc//dev report the current realtime). */
+    int64_t atime_sec;
+    uint32_t atime_nsec;
+    int64_t mtime_sec;
+    uint32_t mtime_nsec;
+    int64_t ctime_sec;
+    uint32_t ctime_nsec;
 } tushi_stat_t;
 
 /* ---- M7 display / input / shared memory ---- */

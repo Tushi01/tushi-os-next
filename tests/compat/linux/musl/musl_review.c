@@ -235,8 +235,9 @@ int main(int argc, char **argv)
           clock_gettime(CLOCK_BOOTTIME, &boot) == 0 &&
           boot.tv_sec >= mono.tv_sec, 56);
     CHECK(clock_gettime(CLOCK_MONOTONIC_COARSE, &ts) == 0, 57);
+    /* Anchored realtime: honest 10 ms PIT grain. */
     CHECK(clock_getres(CLOCK_REALTIME, &ts) == 0 &&
-          ts.tv_sec == 1 && ts.tv_nsec == 0, 58);
+          ts.tv_sec == 0 && ts.tv_nsec == 10000000, 58);
 
     /* ---- M2/LOW: itimer values, negative tv, alarm prev ---- */
     struct sigaction sa;
