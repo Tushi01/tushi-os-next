@@ -99,3 +99,15 @@ fuori scope M8.
   (client morto rilevato e finestra rimossa).
 - Orologio da RTC (UTC in QEMU), niente timezone.
 - Framebuffer 1280x800 da GOP; cambio risoluzione NOT TESTED.
+
+## Wayland subset (track F)
+
+Il desktop ospita anche un server Wayland minimale
+(`compositor/wayland_server.c`, design e limiti dichiarati in
+docs/WAYLAND.md): un client Linux musl si connette via AF_UNIX
+`wayland-0`, crea surface/xdg_toplevel e un buffer `wl_shm` da
+memfd passato con SCM_RIGHTS, e ottiene una finestra vera con le
+stesse decorazioni/focus/drag delle app native; input tastiera
+(evdev) e pointer gli vengono inoltrati come eventi Wayland.
+Provato da `/bin/musl-wayland` nel boot test (pattern screendump +
+input iniettato). Niente libwayland/browser: subset dichiarato.

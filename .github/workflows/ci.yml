@@ -7,8 +7,9 @@ name: CI
 # asseriti negli step (FAIL=0, SKIP=0, PASS >= baseline dichiarata);
 # se QEMU/OVMF mancano il boot test esce 1 da solo e lo step di
 # verifica dipendenze fallisce prima ancora.
-# Baseline conteggi (integrazione M14 su main, TESTING.md): host 996
-# PASS totali nelle 16 suite, boot BOOT-TESTS PASS=166 FAIL=0 SKIP=0.
+# Baseline conteggi (integrazione Wayland+M14 su main, TESTING.md):
+# host 1026 PASS totali nelle 17 suite (996 M14 + 30 Wayland),
+# boot BOOT-TESTS PASS=168 FAIL=0 SKIP=0 (166 M14 + 2 Wayland).
 # Alzare le baseline quando si aggiungono test, mai abbassarle in
 # silenzio: una baseline che scende e' una regressione di copertura.
 
@@ -40,14 +41,14 @@ jobs:
           mkdir -p ci-logs
           set -o pipefail
           make 2>&1 | tee ci-logs/build.log
-      - name: Host unit tests (ASan/UBSan, baseline 996 PASS, 0 FAIL)
+      - name: Host unit tests (ASan/UBSan, baseline 1026 PASS, 0 FAIL)
         run: |
           set -o pipefail
           make test-host 2>&1 | tee ci-logs/test-host.log
           python3 - <<'EOF'
           import re, sys
           log = open("ci-logs/test-host.log").read()
-          # Formati summary delle 16 suite host (vedi TESTING.md):
+          # Formati summary delle 17 suite host (vedi TESTING.md):
           # "X PASS / Y FAIL", "PASS=X FAIL=Y", "SUMMARY pass=X fail=Y",
           # "X PASS, Y FAIL". Somma i PASS, esigi FAIL totali = 0.
           pairs = []
@@ -57,15 +58,15 @@ jobs:
           pairs += re.findall(r"(\d+) PASS, (\d+) FAIL", log)
           passes = [int(a) for a, _ in pairs]
           fails = [int(b) for _, b in pairs]
-          if len(pairs) != 16:
-              sys.exit(f"summary host attese 16, trovate {len(pairs)}: "
+          if len(pairs) != 17:
+              sys.exit(f"summary host attese 17, trovate {len(pairs)}: "
                        "suite mancante o formato cambiato")
           print(f"host suites summary lines: PASS total={sum(passes)} "
                 f"FAIL total={sum(fails)}")
           if sum(fails) != 0:
               sys.exit("host test FAIL > 0")
-          if sum(passes) < 996:
-              sys.exit(f"host PASS {sum(passes)} < baseline 996: "
+          if sum(passes) < 1026:
+              sys.exit(f"host PASS {sum(passes)} < baseline 1026: "
                        "copertura persa o suite non eseguita")
           EOF
       - name: Upload logs
@@ -99,7 +100,7 @@ jobs:
           test -f /usr/share/OVMF/OVMF_CODE_4M.fd
           test -f /usr/share/OVMF/OVMF_VARS_4M.fd
           python3 -c "import PIL; print('PIL', PIL.__version__)"
-      - name: QEMU boot tests M1-M10 incl. compat/installer/update (baseline PASS=166 FAIL=0 SKIP=0)
+      - name: QEMU boot tests M1-M10 incl. compat/installer/update (baseline PASS=168 FAIL=0 SKIP=0)
         timeout-minutes: 50
         run: |
           mkdir -p ci-logs
@@ -115,8 +116,8 @@ jobs:
           print(f"boot: PASS={passed} FAIL={failed} SKIP={skipped}")
           if failed != 0 or skipped != 0:
               sys.exit("boot FAIL/SKIP > 0 (SKIP non e' un PASS)")
-          if passed < 166:
-              sys.exit(f"boot PASS {passed} < baseline 166: "
+          if passed < 168:
+              sys.exit(f"boot PASS {passed} < baseline 168: "
                        "copertura persa o suite parziale")
           EOF
       - name: Upload logs + seriali + screendump

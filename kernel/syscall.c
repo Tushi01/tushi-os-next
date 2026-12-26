@@ -99,6 +99,83 @@ static int64_t sys_read(uint64_t fd, uint64_t user_buf, uint64_t len)
     return fd_read(task_current(), (int)fd, user_buf, len);
 }
 
+/* ---- Wayland subset transport (SWARM track F, docs/WAYLAND.md) ----
+ * Reconciled with track D: the client socket is an ordinary
+ * AF_UNIX stream socket from the generic IPC stack (ipc_sock.c)
+ * connected to a real bind/listen socket file at
+ * WL_DISPLAY_PATH. The listener and the accepted server endpoint
+ * are kernel-owned (ipc_kernel_* in ipc_sock.h) because the
+ * display server is a native-personality app: a kernel bridge
+ * pumps stream bytes between the server endpoint and the
+ * desktop's native IPC mailbox as wl_frag_t fragments, and
+ * translates SCM_RIGHTS memfd passing into the native shm id
+ * carried by a fragment. memfd itself is over native shm; its fd
+ * slot encoding is its own range (FD_MEMFD_BASE, disjoint from
+ * console/pipe/IPC), so generic fd ops fail EBADF instead of
+ * corrupting another object; every supported memfd op is
+ * intercepted in the Linux dispatch.
+ * Fragment layout must match compositor/wayland.h. */
+#define WL_FRAG_MAGIC 0x574c4652u
+#define WL_FRAG_FLAG_CLOSE 1u
+typedef struct {
+    uint32_t magic;
+    uint32_t flags;
+    int32_t shm_id;
+    uint32_t len;
+    uint8_t data[40];
+} wl_frag_t;
+_Static_assert(sizeof(wl_frag_t) == TUSHI_IPC_DATA_MAX, "wl frag");
+#define WL_DISPLAY_PATH "/run/user/1000/wayland-0"
+#define WL_BRIDGE_MAX 4
+
+#define WL_MEMFD_MAX 8
+typedef struct {
+    int used;
+    int refs;
+    int owner_tgid;
+    void *owner_proc;
+    int64_t shm_id; /* 0 = not ftruncate-allocated yet */
+    uint64_t size;
+    uint64_t map_addr; /* client VA of the shm mapping, 0 = none */
+    uint64_t offset;   /* read/write position */
+} wl_memfd_t;
+static wl_memfd_t g_wl_memfds[WL_MEMFD_MAX];
+
+typedef struct {
+    int used;
+    int server_encoded; /* kernel-owned IPC socket endpoint */
+    int client_tgid;
+    void *client_proc;
+    int desktop_pid;
+    int32_t shm_q[4]; /* SCM_RIGHTS shm ids awaiting a fragment */
+    int shm_head, shm_count;
+    wl_frag_t stash; /* one fragment the mailbox would not take */
+    int stash_valid;
+    int close_sent;
+} wl_bridge_t;
+static wl_bridge_t g_wl_bridge[WL_BRIDGE_MAX];
+static int g_wl_listener; /* encoded listener, 0 = none */
+static int g_wl_listener_desktop;
+static mutex_t g_wl_mutex;
+
+#define FD_MEMFD_BASE (-20000)
+#define WL_MEMFD_ENCODE(i) (FD_MEMFD_BASE - (i))
+static int wl_memfd_index(int encoded)
+{
+    int idx = FD_MEMFD_BASE - encoded;
+    return idx >= 0 && idx < WL_MEMFD_MAX ? idx : -1;
+}
+/* Desktop -> client fragments arrive through the native IPC send
+ * path; route them into the bridged socket. Defined with the
+ * rest of the Wayland kernel code below. Returns 1 if handled
+ * (rc set), 0 to fall through to the mailbox. */
+static int wl_ipc_intercept(task_t *dst, const uint8_t *data,
+                            uint64_t len, int64_t *rc_out);
+/* Socket -> desktop mailbox pump; driven by client sends and by
+ * the desktop's mailbox recv so neither side can stall the
+ * other. Defined below. */
+static void wl_bridge_pump(void);
+
 static int64_t sys_ipc_send(uint64_t pid, uint64_t user_buf, uint64_t len)
 {
     if (len > TUSHI_IPC_DATA_MAX)
@@ -114,6 +191,11 @@ static int64_t sys_ipc_send(uint64_t pid, uint64_t user_buf, uint64_t len)
     msg.len = len;
     if (len && copy_from_user(msg.data, user_buf, len) != 0)
         return -TUSHI_EFAULT;
+    {
+        int64_t wrc;
+        if (wl_ipc_intercept(dst, msg.data, len, &wrc))
+            return wrc;
+    }
     for (;;) {
         uint64_t flags = hal_read_rflags();
         hal_cli();
@@ -155,6 +237,11 @@ static int64_t sys_ipc_trysend(uint64_t pid, uint64_t user_buf,
     msg.len = len;
     if (len && copy_from_user(msg.data, user_buf, len) != 0)
         return -TUSHI_EFAULT;
+    {
+        int64_t wrc;
+        if (wl_ipc_intercept(dst, msg.data, len, &wrc))
+            return wrc;
+    }
     uint64_t flags = hal_read_rflags();
     hal_cli();
     int64_t rc;
@@ -180,6 +267,8 @@ static int64_t sys_ipc_recv_tmo(uint64_t user_buf, uint64_t timeout,
         timeout = 100000;
     uint64_t deadline = pit_ticks() + timeout;
     task_t *self = task_current();
+    if (sys_fb_owner() == self->id)
+        wl_bridge_pump(); /* display server: drain client sockets */
     for (;;) {
         uint64_t flags = hal_read_rflags();
         hal_cli();
@@ -946,6 +1035,506 @@ static int64_t linux_wait4(task_t *t, int64_t pid, uint64_t user_status,
     }
 }
 
+/* ---- Wayland subset: memfd + display bridge over IPC sockets ---- */
+#define L_ENOTSOCK 88
+#define L_EADDRINUSE 98
+#define L_EOPNOTSUPP 95
+#define L_EAFNOSUPPORT 97
+#define L_EPROTONOSUPPORT 93
+#define L_EISCONN 106
+#define L_ENOTCONN 107
+#define L_ECONNREFUSED 111
+
+static int wl_owner_alive(int tgid)
+{
+    task_t *o = task_by_pid(tgid);
+    return o && o->is_user && o->state != TASK_ZOMBIE &&
+           o->state != TASK_REAPING;
+}
+/* Encoded fd value for slot fd, or FD_CLOSED. Caller does not hold
+ * fd_mutex. */
+static int wl_fd_encoded(task_t *t, int fd)
+{
+    if (fd < 0 || fd >= TASK_FD_MAX)
+        return FD_CLOSED;
+    fd_lock(t);
+    int v = t->fds[fd];
+    fd_unlock(t);
+    return v;
+}
+static wl_memfd_t *wl_memfd_of(task_t *t, int fd)
+{
+    int i = wl_memfd_index(wl_fd_encoded(t, fd));
+    if (i < 0)
+        return NULL;
+    wl_memfd_t *m = &g_wl_memfds[i];
+    if (!m->used || m->owner_tgid != t->tgid ||
+        m->owner_proc != t->proc)
+        return NULL;
+    return m;
+}
+static int wl_fd_is_wl(task_t *t, int fd)
+{
+    return wl_memfd_index(wl_fd_encoded(t, fd)) >= 0;
+}
+static int wl_task_has_wl_fd(task_t *t)
+{
+    fd_lock(t);
+    int found = 0;
+    for (int i = 0; i < TASK_FD_MAX; i++)
+        if (wl_memfd_index(t->fds[i]) >= 0)
+            found = 1;
+    fd_unlock(t);
+    return found;
+}
+/* Allocate an fd slot holding `encoded`. Returns fd or -errno. */
+static int wl_fd_install(task_t *t, int encoded, int flags)
+{
+    fd_lock(t);
+    int limit = process_fd_limit(t);
+    int slot = -1;
+    for (int i = 0; i < limit; i++)
+        if (t->fds[i] == FD_CLOSED) {
+            slot = i;
+            break;
+        }
+    if (slot >= 0) {
+        t->fds[slot] = encoded;
+        t->fd_flags[slot] = flags;
+    }
+    fd_unlock(t);
+    return slot >= 0 ? slot : -L_EMFILE;
+}
+
+static wl_bridge_t *wl_bridge_of_client(int client_encoded)
+{
+    int peer = ipc_peer_encoded(client_encoded);
+    if (!peer)
+        return NULL;
+    for (int i = 0; i < WL_BRIDGE_MAX; i++)
+        if (g_wl_bridge[i].used &&
+            g_wl_bridge[i].server_encoded == peer)
+            return &g_wl_bridge[i];
+    return NULL;
+}
+
+/* Push one fragment into the desktop mailbox, nonblocking.
+ * sender_pid is the client pid the desktop keys its wl_server_t
+ * on. 0 ok, -L_EAGAIN mailbox full, -L_EPIPE desktop gone. */
+static int wl_send_frag(int sender_pid, int desktop_pid,
+                        const wl_frag_t *frag)
+{
+    task_t *dst = task_by_pid(desktop_pid);
+    if (!dst || !dst->is_user || dst->state == TASK_ZOMBIE ||
+        dst->state == TASK_REAPING)
+        return -L_EPIPE;
+    tushi_ipc_msg_t msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.sender = sender_pid;
+    msg.len = sizeof(*frag);
+    memcpy(msg.data, frag, sizeof(*frag));
+    uint64_t flags = hal_read_rflags();
+    hal_cli();
+    int ok = dst->id == desktop_pid &&
+             ipc_ring_push(&dst->mailbox, &msg) == 0;
+    if (ok)
+        task_wake_one(&dst->ipc_recv_waiters);
+    if (flags & (1ULL << 9))
+        hal_sti();
+    return ok ? 0 : -L_EAGAIN;
+}
+
+static void wl_bridge_drop(wl_bridge_t *b, int notify_desktop)
+{
+    if (notify_desktop && !b->close_sent) {
+        wl_frag_t frag;
+        memset(&frag, 0, sizeof(frag));
+        frag.magic = WL_FRAG_MAGIC;
+        frag.flags = WL_FRAG_FLAG_CLOSE;
+        frag.shm_id = -1;
+        /* Best effort: if the mailbox is full the desktop also
+         * reaps dead clients by pid. */
+        wl_send_frag(b->client_tgid, b->desktop_pid, &frag);
+    }
+    ipc_kernel_close(b->server_encoded);
+    memset(b, 0, sizeof(*b));
+}
+
+/* Drain every bridge connection: socket stream -> desktop
+ * mailbox fragments. Caller holds g_wl_mutex. Data that does not
+ * fit the mailbox stays in the socket ring (one stashed fragment
+ * at most), so client send backpressure is the real socket
+ * backpressure. EOF/reset from the client becomes the CLOSE
+ * fragment and frees the connection. */
+static void wl_bridge_pump_locked(void)
+{
+    for (int i = 0; i < WL_BRIDGE_MAX; i++) {
+        wl_bridge_t *b = &g_wl_bridge[i];
+        if (!b->used)
+            continue;
+        if (!wl_owner_alive(b->desktop_pid)) {
+            wl_bridge_drop(b, 0);
+            continue;
+        }
+        for (;;) {
+            if (b->stash_valid) {
+                int rc = wl_send_frag(b->client_tgid,
+                                      b->desktop_pid, &b->stash);
+                if (rc == -L_EAGAIN)
+                    break;
+                b->stash_valid = 0;
+                if (rc != 0) {
+                    wl_bridge_drop(b, 0);
+                    break;
+                }
+                continue;
+            }
+            wl_frag_t frag;
+            memset(&frag, 0, sizeof(frag));
+            frag.magic = WL_FRAG_MAGIC;
+            frag.shm_id = -1;
+            int64_t n = ipc_kernel_recv(b->server_encoded,
+                                        frag.data,
+                                        sizeof(frag.data));
+            if (n == -L_EAGAIN)
+                break;
+            if (n <= 0) { /* EOF or reset: client gone */
+                wl_bridge_drop(b, 1);
+                break;
+            }
+            frag.len = (uint32_t)n;
+            if (b->shm_count > 0) {
+                frag.shm_id = b->shm_q[b->shm_head];
+                b->shm_head = (b->shm_head + 1) & 3;
+                b->shm_count--;
+            }
+            int rc = wl_send_frag(b->client_tgid, b->desktop_pid,
+                                  &frag);
+            if (rc == -L_EAGAIN) {
+                b->stash = frag;
+                b->stash_valid = 1;
+                break;
+            }
+            if (rc != 0) {
+                wl_bridge_drop(b, 0);
+                break;
+            }
+        }
+    }
+}
+static void wl_bridge_pump(void)
+{
+    if (!g_wl_listener)
+        return;
+    mutex_lock(&g_wl_mutex);
+    wl_bridge_pump_locked();
+    mutex_unlock(&g_wl_mutex);
+}
+
+/* Desktop -> client: see declaration near sys_ipc_send. Only the
+ * framebuffer owner may inject fragments, only into a bridged
+ * Wayland connection of the destination process. Bytes land in
+ * the real socket ring via the kernel endpoint. */
+static int wl_ipc_intercept(task_t *dst, const uint8_t *data,
+                            uint64_t len, int64_t *rc_out)
+{
+    if (len != sizeof(wl_frag_t))
+        return 0;
+    wl_frag_t frag;
+    memcpy(&frag, data, sizeof(frag));
+    if (frag.magic != WL_FRAG_MAGIC)
+        return 0;
+    task_t *t = task_current();
+    if (sys_fb_owner() != t->id)
+        return 0; /* not the display server: ordinary mailbox msg */
+    if (frag.len > sizeof(frag.data)) {
+        *rc_out = -TUSHI_EINVAL;
+        return 1;
+    }
+    mutex_lock(&g_wl_mutex);
+    wl_bridge_t *b = NULL;
+    for (int i = 0; i < WL_BRIDGE_MAX; i++)
+        if (g_wl_bridge[i].used &&
+            g_wl_bridge[i].client_tgid == dst->tgid &&
+            g_wl_bridge[i].client_proc == dst->proc)
+            b = &g_wl_bridge[i];
+    if (!b) {
+        mutex_unlock(&g_wl_mutex);
+        *rc_out = -TUSHI_ESRCH;
+        return 1;
+    }
+    int64_t n = frag.len
+                    ? ipc_kernel_send(b->server_encoded, frag.data,
+                                      frag.len)
+                    : 0;
+    if (n < 0 || (uint64_t)n < frag.len) {
+        mutex_unlock(&g_wl_mutex);
+        *rc_out = -TUSHI_EAGAIN; /* desktop retries, bounded */
+        return 1;
+    }
+    if (frag.flags & WL_FRAG_FLAG_CLOSE)
+        wl_bridge_drop(b, 0); /* EOF for the client recv */
+    mutex_unlock(&g_wl_mutex);
+    *rc_out = 0;
+    return 1;
+}
+
+/* Ensure the kernel listener on WL_DISPLAY_PATH exists for the
+ * current display server, creating /run/user/1000 and the socket
+ * file as the desktop task. Called before a client connect() to
+ * that path, so bind/listen/accept are the generic IPC ones.
+ * Returns 0 when a listener is ready, negative Linux errno
+ * (ECONNREFUSED when no desktop owns the framebuffer). */
+static int wl_bridge_ensure_listener(void)
+{
+    int64_t owner = sys_fb_owner();
+    if (owner <= 0 || !wl_owner_alive((int)owner))
+        return -L_ECONNREFUSED;
+    mutex_lock(&g_wl_mutex);
+    if (g_wl_listener && g_wl_listener_desktop == (int)owner) {
+        mutex_unlock(&g_wl_mutex);
+        return 0;
+    }
+    if (g_wl_listener) {
+        /* Desktop restarted: drop the stale listener + its
+         * connections, unlink the stale socket file, rebind. */
+        for (int i = 0; i < WL_BRIDGE_MAX; i++)
+            if (g_wl_bridge[i].used)
+                wl_bridge_drop(&g_wl_bridge[i], 0);
+        ipc_kernel_close(g_wl_listener);
+        g_wl_listener = 0;
+        task_t *desk = task_by_pid((int)owner);
+        if (desk)
+            vfs_unlink_path(desk, WL_DISPLAY_PATH, 0);
+    }
+    task_t *desk = task_by_pid((int)owner);
+    if (!desk) {
+        mutex_unlock(&g_wl_mutex);
+        return -L_ECONNREFUSED;
+    }
+    /* Runtime dirs are kernel-created (logind analogue): the
+     * desktop is uid 1000 and cannot mkdir in the root-owned /. */
+    vfs_mkdir_kernel("/run", 0755, 0, 0);
+    vfs_mkdir_kernel("/run/user", 0755, 0, 0);
+    vfs_mkdir_kernel("/run/user/1000", 0700, desk->uid,
+                     desk->gid);
+    /* Encoded endpoints are <= FD_IPC_BASE; errors are small
+     * negative errno values above it. */
+    int64_t enc = ipc_kernel_unix_listen(desk, WL_DISPLAY_PATH,
+                                         WL_BRIDGE_MAX);
+    if (enc == -L_EADDRINUSE) {
+        /* Stale socket file with no listener (previous desktop
+         * died before any connect recreated it): unlink+retry. */
+        vfs_unlink_path(desk, WL_DISPLAY_PATH, 0);
+        enc = ipc_kernel_unix_listen(desk, WL_DISPLAY_PATH,
+                                     WL_BRIDGE_MAX);
+    }
+    if (enc > FD_IPC_BASE) {
+        klog(LOG_WARN, "wayland",
+             "display listener bind failed rc=%d",
+             (uint64_t)(int64_t)enc);
+        mutex_unlock(&g_wl_mutex);
+        return (int)enc;
+    }
+    g_wl_listener = (int)enc;
+    g_wl_listener_desktop = (int)owner;
+    mutex_unlock(&g_wl_mutex);
+    return 0;
+}
+
+/* After a successful client connect() to WL_DISPLAY_PATH: accept
+ * the queued connection kernel-side and register the bridge.
+ * Returns 0, or negative errno (caller then fails the connect by
+ * shutting the client socket down: no half-open display conn). */
+static int wl_bridge_accept(task_t *client)
+{
+    mutex_lock(&g_wl_mutex);
+    int64_t server = g_wl_listener
+                         ? ipc_kernel_accept(g_wl_listener)
+                         : -L_ECONNREFUSED;
+    if (server > FD_IPC_BASE) { /* errno, not an encoded endpoint */
+        mutex_unlock(&g_wl_mutex);
+        return (int)server;
+    }
+    wl_bridge_t *b = NULL;
+    for (int i = 0; i < WL_BRIDGE_MAX; i++)
+        if (!g_wl_bridge[i].used)
+            b = &g_wl_bridge[i];
+    if (!b) {
+        ipc_kernel_close((int)server);
+        mutex_unlock(&g_wl_mutex);
+        return -L_ENOMEM;
+    }
+    memset(b, 0, sizeof(*b));
+    b->used = 1;
+    b->server_encoded = (int)server;
+    b->client_tgid = client->tgid;
+    b->client_proc = client->proc;
+    b->desktop_pid = g_wl_listener_desktop;
+    mutex_unlock(&g_wl_mutex);
+    return 0;
+}
+
+/* Queue an SCM_RIGHTS memfd (as native shm id) for the next
+ * fragment pumped on this connection. 0 ok, -L_EINVAL when the
+ * socket is not a bridged Wayland connection or the queue is
+ * full (desktop fd_queue depth). */
+static int wl_bridge_queue_shm(int client_encoded, int32_t shm_id)
+{
+    mutex_lock(&g_wl_mutex);
+    wl_bridge_t *b = wl_bridge_of_client(client_encoded);
+    int rc = 0;
+    if (!b || b->shm_count >= 4)
+        rc = -L_EINVAL;
+    else {
+        b->shm_q[(b->shm_head + b->shm_count) & 3] = shm_id;
+        b->shm_count++;
+    }
+    mutex_unlock(&g_wl_mutex);
+    return rc;
+}
+static void wl_bridge_unqueue_shm(int client_encoded,
+                                  int32_t shm_id)
+{
+    mutex_lock(&g_wl_mutex);
+    wl_bridge_t *b = wl_bridge_of_client(client_encoded);
+    if (b) {
+        for (int i = b->shm_count - 1; i >= 0; i--) {
+            int idx = (b->shm_head + i) & 3;
+            if (b->shm_q[idx] == shm_id) {
+                for (int j = i; j + 1 < b->shm_count; j++)
+                    b->shm_q[(b->shm_head + j) & 3] =
+                        b->shm_q[(b->shm_head + j + 1) & 3];
+                b->shm_count--;
+                break;
+            }
+        }
+    }
+    mutex_unlock(&g_wl_mutex);
+}
+static int wl_is_bridge_client(int client_encoded)
+{
+    mutex_lock(&g_wl_mutex);
+    int yes = wl_bridge_of_client(client_encoded) != NULL;
+    mutex_unlock(&g_wl_mutex);
+    return yes;
+}
+
+/* memfd_create(319): name ignored (anonymous), flags MFD_CLOEXEC
+ * and MFD_ALLOW_SEALING accepted; sealing itself is ENOSYS via
+ * fcntl default, declared. */
+static int64_t wl_memfd_create(task_t *t, uint64_t flags)
+{
+    if (flags & ~(uint64_t)(1 | 2))
+        return -L_EINVAL;
+    int slot = -1;
+    for (int i = 0; i < WL_MEMFD_MAX; i++) {
+        if (!g_wl_memfds[i].used ||
+            !wl_owner_alive(g_wl_memfds[i].owner_tgid)) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0)
+        return -L_ENOMEM;
+    wl_memfd_t *m = &g_wl_memfds[slot];
+    memset(m, 0, sizeof(*m));
+    m->used = 1;
+    m->refs = 1;
+    m->owner_tgid = t->tgid;
+    m->owner_proc = t->proc;
+    int fd = wl_fd_install(t, WL_MEMFD_ENCODE(slot),
+                           (flags & 1) ? FD_FLAG_CLOEXEC : 0);
+    if (fd < 0) {
+        m->used = 0;
+        return fd;
+    }
+    return fd;
+}
+/* Scratch user page for sys_shm_create/map_for info output. */
+static int64_t wl_shm_info_scratch(uint64_t *scratch_out)
+{
+    int64_t addr = process_mmap(4096, TUSHI_PROT_READ |
+                                          TUSHI_PROT_WRITE);
+    if (addr < 0)
+        return addr;
+    *scratch_out = (uint64_t)addr;
+    return 0;
+}
+static int64_t wl_memfd_ftruncate(task_t *t, wl_memfd_t *m,
+                                  uint64_t size)
+{
+    (void)t;
+    if (size == 0 || size > 8u * 1024 * 1024)
+        return -L_EINVAL; /* native shm object cap, declared */
+    if (m->shm_id != 0)
+        return size == m->size ? 0 : -L_EINVAL; /* no resize */
+    uint64_t scratch;
+    int64_t rc = wl_shm_info_scratch(&scratch);
+    if (rc < 0)
+        return linux_err(rc);
+    rc = sys_shm_create(size, scratch);
+    if (rc >= 0) {
+        tushi_shm_info_t info;
+        if (copy_from_user(&info, scratch, sizeof(info)) != 0)
+            rc = -TUSHI_EFAULT;
+        else {
+            m->shm_id = info.id;
+            m->size = size;
+            m->map_addr = info.addr; /* shm_create maps it */
+        }
+    }
+    process_munmap(scratch, 4096);
+    return rc < 0 ? linux_err(rc) : 0;
+}
+static int64_t wl_memfd_mmap(task_t *t, wl_memfd_t *m, uint64_t len,
+                             uint64_t offset)
+{
+    (void)t;
+    if (m->shm_id == 0)
+        return -L_EINVAL; /* ftruncate first, like wl_shm clients */
+    if (offset != 0 || len == 0 || len > m->size)
+        return -L_EINVAL;
+    if (m->map_addr)
+        return (int64_t)m->map_addr;
+    uint64_t scratch;
+    int64_t rc = wl_shm_info_scratch(&scratch);
+    if (rc < 0)
+        return linux_err(rc);
+    rc = sys_shm_map_for((uint64_t)m->shm_id, 0, scratch);
+    if (rc >= 0) {
+        tushi_shm_info_t info;
+        if (copy_from_user(&info, scratch, sizeof(info)) != 0)
+            rc = -TUSHI_EFAULT;
+        else
+            m->map_addr = info.addr;
+    }
+    process_munmap(scratch, 4096);
+    return rc < 0 ? linux_err(rc) : (int64_t)m->map_addr;
+}
+
+
+/* Close/dup hooks for memfd fds (called after the fd slot is
+ * removed / duplicated). Sockets need none: generic IPC
+ * refcounting, and the bridge sees EOF on the server endpoint. */
+static void wl_fd_closed(task_t *t, int encoded)
+{
+    int mi = wl_memfd_index(encoded);
+    if (mi >= 0) {
+        wl_memfd_t *m = &g_wl_memfds[mi];
+        if (m->used && m->owner_tgid == t->tgid &&
+            m->owner_proc == t->proc && --m->refs <= 0)
+            m->used = 0; /* shm object freed by process exit refs */
+    }
+}
+static void wl_fd_duped(task_t *t, int encoded)
+{
+    int mi = wl_memfd_index(encoded);
+    if (mi >= 0 && g_wl_memfds[mi].used &&
+        g_wl_memfds[mi].owner_tgid == t->tgid)
+        g_wl_memfds[mi].refs++;
+}
+
 static int64_t linux_poll(task_t *t, uint64_t user_fds, uint64_t nfds,
                           int64_t timeout_ms, uint64_t user_sigmask)
 {
@@ -971,7 +1560,13 @@ static int64_t linux_poll(task_t *t, uint64_t user_fds, uint64_t nfds,
                 rc = -L_EFAULT;
                 goto out;
             }
-            int rev = pfd.fd < 0 ? 0 : fd_poll(t, pfd.fd, pfd.events);
+            int rev;
+            if (pfd.fd >= 0 && wl_memfd_of(t, pfd.fd)) {
+                rev = 1 | 4; /* POLLIN|POLLOUT */
+            } else {
+                rev = pfd.fd < 0 ? 0
+                                 : fd_poll(t, pfd.fd, pfd.events);
+            }
             /* POLLERR/POLLHUP/POLLNVAL are always reported. */
             rev &= pfd.events | 8 | 16 | 32;
             pfd.revents = (int16_t)rev;
@@ -1498,6 +2093,22 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         int fd = linux_fd_arg(t, a1);
         if (fd < 0)
             return fd;
+        {
+            wl_memfd_t *m = wl_memfd_of(t, fd);
+            if (m) {
+                if (!m->map_addr || m->offset >= m->size)
+                    return 0;
+                uint64_t n = a3;
+                if (n > m->size - m->offset)
+                    n = m->size - m->offset;
+                if (copy_to_user(a2, (const void *)(uintptr_t)
+                                         (m->map_addr + m->offset),
+                                 n) != 0)
+                    return -L_EFAULT;
+                m->offset += n;
+                return (int64_t)n;
+            }
+        }
         return linux_err(sys_read((uint64_t)fd, a2,
                                   a3 > TUSHI_SYSCALL_MAX_TRANSFER
                                       ? TUSHI_SYSCALL_MAX_TRANSFER
@@ -1512,38 +2123,101 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         int v = fd_pin(t, fd, NULL);
         int is_ipc = FD_IS_IPC(v);
         fd_unpin(v);
-        if (is_ipc)
-            return linux_err(sys_write((uint64_t)fd, a2,
-                                       a3 > TUSHI_SYSCALL_MAX_TRANSFER
-                                           ? TUSHI_SYSCALL_MAX_TRANSFER
-                                           : a3));
+        if (is_ipc) {
+            int64_t rc = linux_err(sys_write(
+                (uint64_t)fd, a2,
+                a3 > TUSHI_SYSCALL_MAX_TRANSFER
+                    ? TUSHI_SYSCALL_MAX_TRANSFER
+                    : a3));
+            if (rc > 0)
+                wl_bridge_pump();
+            return rc;
+        }
+        wl_memfd_t *m = wl_memfd_of(t, fd);
+        if (m) {
+            if (!m->map_addr)
+                return -L_EINVAL;
+            if (m->offset >= m->size)
+                return -L_ENOSPC;
+            uint64_t n = a3;
+            if (n > m->size - m->offset)
+                n = m->size - m->offset;
+            if (copy_from_user((void *)(uintptr_t)
+                                   (m->map_addr + m->offset),
+                               a2, n) != 0)
+                return -L_EFAULT;
+            m->offset += n;
+            return (int64_t)n;
+        }
         return linux_write_all((uint64_t)fd, a2, a3);
     }
     case 2: /* open */
         return linux_open_at(t, -100, a1, a2, a3);
     case 3: { /* close */
         int fd = linux_fd_arg(t, a1);
-        return fd < 0 ? fd : linux_err(fd_close(t, fd));
+        if (fd < 0)
+            return fd;
+        int encoded = wl_fd_encoded(t, fd);
+        int64_t rc = linux_err(fd_close(t, fd));
+        if (rc == 0)
+            wl_fd_closed(t, encoded);
+        return rc;
     }
     case 4: /* stat */
         return linux_stat_common(a1, a2, 0, 0, 1);
-    case 5: /* fstat */
+    case 5: { /* fstat */
+        int fd = linux_fd_arg(t, a1);
+        if (fd >= 0 && wl_memfd_of(t, fd)) {
+            tushi_stat_t st;
+            memset(&st, 0, sizeof(st));
+            st.perms = 0600;
+            st.owner_uid = (uint32_t)t->uid;
+            st.owner_gid = (uint32_t)t->gid;
+            wl_memfd_t *m = wl_memfd_of(t, fd);
+            st.size = m->size;
+            st.inode = 2000 + (uint64_t)(m - g_wl_memfds);
+            return linux_stat_fill(&st, 0100000u | 0600, a2);
+        }
         return linux_stat_common(0, a2, 1, a1, 1);
+    }
     case 6: /* lstat: final symlink not followed (M14) */
         return linux_stat_common(a1, a2, 0, 0, 0);
     case 7: /* poll */
         return linux_poll(t, a1, a2, (int64_t)(int32_t)a3, 0);
     case 8: { /* lseek */
         int fd = linux_fd_arg(t, a1);
-        return fd < 0 ? fd
-                      : linux_err(fd_seek(t, fd, (int64_t)a2,
-                                          (int)a3));
+        if (fd < 0)
+            return fd;
+        wl_memfd_t *m = wl_memfd_of(t, fd);
+        if (m) {
+            int64_t base = a3 == 0 ? 0
+                           : a3 == 1 ? (int64_t)m->offset
+                           : a3 == 2 ? (int64_t)m->size
+                                     : -1;
+            if (base < 0 || base + (int64_t)a2 < 0)
+                return -L_EINVAL;
+            m->offset = (uint64_t)(base + (int64_t)a2);
+            return (int64_t)m->offset;
+        }
+        return linux_err(fd_seek(t, fd, (int64_t)a2, (int)a3));
     }
     case 9: { /* mmap (M13: MAP_FIXED/NOREPLACE for ld-musl) */
         uint64_t len = a2, prot = a3, flags = a4;
-        if (flags & 0x01) /* MAP_SHARED: no shared frame
-                             tracking yet, honest ENOSYS */
-            return -L_ENOSYS;
+        if (flags & 0x01) { /* MAP_SHARED: memfd only (Wayland
+                               wl_shm pool); file MAP_SHARED is
+                               still honest ENOSYS */
+            if (flags & 0x20)
+                return -L_ENOSYS; /* MAP_SHARED|ANON unsupported */
+            int mfd = linux_fd_arg(t, a5);
+            if (mfd < 0)
+                return -L_EBADF;
+            wl_memfd_t *m = wl_memfd_of(t, mfd);
+            if (!m)
+                return -L_ENOSYS;
+            if (prot & ~7ULL)
+                return -L_EINVAL;
+            return wl_memfd_mmap(t, m, len, a6);
+        }
         if (!(flags & 0x02)) /* MAP_PRIVATE required */
             return -L_EINVAL;
         if (flags & ~(uint64_t)(0x02 | 0x10 | 0x20 | 0x4000 |
@@ -1564,6 +2238,9 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         if (prot & 4)
             nprot |= TUSHI_PROT_EXEC;
         int fd = -1;
+        if (!(flags & 0x20) && linux_fd_arg(t, a5) >= 0 &&
+            wl_fd_is_wl(t, linux_fd_arg(t, a5)))
+            return -L_ENOSYS; /* MAP_PRIVATE on memfd */
         if (!(flags & 0x20)) { /* file-backed private copy;
                                    kind checked on the pinned
                                    object in process.c (H1) */
@@ -1600,8 +2277,20 @@ static int64_t linux_dispatch(syscall_frame_t *f)
             nprot |= TUSHI_PROT_EXEC;
         return linux_err(process_mprotect(a1, a2, nprot));
     }
-    case 11: /* munmap */
+    case 11: { /* munmap */
+        for (int i = 0; i < WL_MEMFD_MAX; i++) {
+            wl_memfd_t *m = &g_wl_memfds[i];
+            if (m->used && m->owner_tgid == t->tgid &&
+                m->owner_proc == t->proc && m->map_addr &&
+                a1 == m->map_addr) {
+                int64_t rc = sys_shm_unmap(a1);
+                if (rc >= 0)
+                    m->map_addr = 0;
+                return linux_err(rc);
+            }
+        }
         return linux_err(process_munmap(a1, a2));
+    }
     case 12: /* brk */
         return process_brk(a1);
     case 13: { /* rt_sigaction */
@@ -1809,6 +2498,8 @@ static int64_t linux_dispatch(syscall_frame_t *f)
             if ((uint64_t)r < iov[1])
                 break;
         }
+        if (total > 0)
+            wl_bridge_pump();
         return total;
     }
     case 21: { /* access */
@@ -1850,7 +2541,13 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         return 0;
     case 32: { /* dup */
         int fd = linux_fd_arg(t, a1);
-        return fd < 0 ? fd : linux_err(fd_dup(t, fd, -1, 0, 0));
+        if (fd < 0)
+            return fd;
+        int encoded = wl_fd_encoded(t, fd);
+        int64_t rc = linux_err(fd_dup(t, fd, -1, 0, 0));
+        if (rc >= 0)
+            wl_fd_duped(t, encoded);
+        return rc;
     }
     case 33: { /* dup2 */
         int fd = linux_fd_arg(t, a1);
@@ -1860,7 +2557,16 @@ static int64_t linux_dispatch(syscall_frame_t *f)
             return -L_EINVAL; /* hostile 64-bit newfd (M12 C1) */
         if (a2 >= (uint64_t)process_fd_limit(t))
             return -L_EBADF; /* RLIMIT_NOFILE (review M13 M1) */
-        return linux_err(fd_dup(t, fd, (int)a2, 0, 0));
+        {
+            int encoded = wl_fd_encoded(t, fd);
+            int target = wl_fd_encoded(t, (int)a2);
+            int64_t rc = linux_err(fd_dup(t, fd, (int)a2, 0, 0));
+            if (rc >= 0 && a1 != a2) {
+                wl_fd_closed(t, target);
+                wl_fd_duped(t, encoded);
+            }
+            return rc;
+        }
     }
     case 292: { /* dup3 */
         int fd = linux_fd_arg(t, a1);
@@ -1874,8 +2580,17 @@ static int64_t linux_dispatch(syscall_frame_t *f)
             return -L_EBADF; /* RLIMIT_NOFILE (review M13 M1) */
         if (a3 & ~(uint64_t)02000000)
             return -L_EINVAL;
-        return linux_err(fd_dup(t, fd, (int)a2, 0,
-                                (a3 & 02000000) != 0));
+        {
+            int encoded = wl_fd_encoded(t, fd);
+            int target = wl_fd_encoded(t, (int)a2);
+            int64_t rc = linux_err(fd_dup(t, fd, (int)a2, 0,
+                                           (a3 & 02000000) != 0));
+            if (rc >= 0) {
+                wl_fd_closed(t, target);
+                wl_fd_duped(t, encoded);
+            }
+            return rc;
+        }
     }
     case 34: /* pause */
         while (!signal_deliverable(t))
@@ -2118,6 +2833,8 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         if ((flags & 0x01200000ULL) &&
             !user_range_writable(a4, 4))
             return -L_EFAULT;
+        if (wl_task_has_wl_fd(t))
+            return -L_ENOSYS; /* memfd across fork, declared */
         {
             int pid = process_fork_stack(f, a2);
             if (pid < 0)
@@ -2145,6 +2862,8 @@ static int64_t linux_dispatch(syscall_frame_t *f)
     }
     case 57: /* fork */
     case 58: /* vfork: implemented as fork, parent not suspended */
+        if (wl_task_has_wl_fd(t))
+            return -L_ENOSYS; /* memfd across fork, declared */
         return linux_err(process_fork(f));
     case 59: /* execve (M12) */
         return linux_execve(t, a1, a2, a3);
@@ -2188,13 +2907,16 @@ static int64_t linux_dispatch(syscall_frame_t *f)
             return fd;
         switch (a2) {
         case 0: /* F_DUPFD */
+        case 1030: { /* F_DUPFD_CLOEXEC */
             if (a3 >= (uint64_t)process_fd_limit(t))
                 return -L_EINVAL; /* RLIMIT_NOFILE (M13 M1) */
-            return linux_err(fd_dup(t, fd, -1, (int)a3, 0));
-        case 1030: /* F_DUPFD_CLOEXEC */
-            if (a3 >= (uint64_t)process_fd_limit(t))
-                return -L_EINVAL;
-            return linux_err(fd_dup(t, fd, -1, (int)a3, 1));
+            int encoded = wl_fd_encoded(t, fd);
+            int64_t rc = linux_err(fd_dup(t, fd, -1, (int)a3,
+                                          a2 == 1030));
+            if (rc >= 0)
+                wl_fd_duped(t, encoded);
+            return rc;
+        }
         case 1:   /* F_GETFD */
         case 2:   /* F_SETFD */
         case 3:   /* F_GETFL */
@@ -2350,6 +3072,9 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         int fd = linux_fd_arg(t, a1);
         if (fd < 0)
             return fd; /* EBADF; EINVAL is for dir/read-only fd */
+        wl_memfd_t *mfd = wl_memfd_of(t, fd);
+        if (mfd)
+            return wl_memfd_ftruncate(t, mfd, a2);
         int idx = fd_pin(t, fd, NULL);
         if (idx == FD_CLOSED)
             return -L_EBADF;
@@ -3095,12 +3820,37 @@ static int64_t linux_dispatch(syscall_frame_t *f)
             return rc;
         uint8_t addr[128];
         int alen = linux_copy_sockaddr_in(t, a2, a3, addr);
+        /* Wayland display connect: make sure the kernel listener
+         * on WL_DISPLAY_PATH exists (real bind/listen as the
+         * desktop), then accept kernel-side after connect. */
+        int is_display = 0;
+        if (num == 42 && alen > 2 && addr[0] == 1 && addr[1] == 0) {
+            const char *want = WL_DISPLAY_PATH;
+            int i = 0;
+            while (want[i] && 2 + i < alen &&
+                   addr[2 + i] == (uint8_t)want[i])
+                i++;
+            is_display = !want[i] &&
+                         (2 + i >= alen || addr[2 + i] == 0);
+        }
+        if (is_display) {
+            int64_t lrc = wl_bridge_ensure_listener();
+            if (lrc != 0) {
+                fd_unpin(encoded);
+                return lrc;
+            }
+        }
         int64_t src = alen < 0 ? alen
                       : num == 49
                           ? ipc_bind(t, encoded, addr,
                                      (uint32_t)alen)
                           : ipc_connect(t, encoded, flags, addr,
                                         (uint32_t)alen);
+        if (src == 0 && is_display) {
+            src = wl_bridge_accept(t);
+            if (src != 0)
+                ipc_shutdown(t, encoded, 2);
+        }
         fd_unpin(encoded);
         return src;
     }
@@ -3170,6 +3920,8 @@ static int64_t linux_dispatch(syscall_frame_t *f)
                                (int)(int32_t)a4,
                                a5 ? addr : NULL, (uint32_t)alen);
         fd_unpin(encoded);
+        if (src > 0)
+            wl_bridge_pump();
         return src;
     }
     case 45: { /* recvfrom */
@@ -3213,14 +3965,51 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         memcpy(&control_ptr, mh + 32, 8);
         memcpy(&controllen, mh + 40, 4);
         memcpy(&msg_flags, mh + 48, 4);
-        (void)control_ptr;
         if (iovlen > 64 || (int64_t)iovlen < 0) {
             fd_unpin(encoded);
             return -L_EINVAL;
         }
+        int32_t scm_shm_id = -1;
         if (num == 46 && controllen > 0) {
-            fd_unpin(encoded);
-            return -L_EINVAL; /* SCM_RIGHTS not implemented */
+            /* SCM_RIGHTS: only one memfd, only on a bridged
+             * Wayland connection, translated to the native shm
+             * id the desktop maps (declared; generic fd passing
+             * is not implemented and stays EINVAL). */
+            uint64_t cmsg[3];
+            if (!control_ptr || controllen < 20 ||
+                copy_from_user(cmsg, control_ptr,
+                               sizeof(cmsg)) != 0) {
+                fd_unpin(encoded);
+                return -L_EINVAL;
+            }
+            int level = (int)(cmsg[1] & 0xffffffffu);
+            int type = (int)(cmsg[1] >> 32);
+            int32_t passed_fd;
+            if (level != 1 || type != 1 || cmsg[0] < 20 ||
+                cmsg[0] > controllen ||
+                copy_from_user(&passed_fd, control_ptr + 16,
+                               4) != 0) {
+                fd_unpin(encoded);
+                return -L_EINVAL;
+            }
+            wl_memfd_t *m = passed_fd >= 0
+                                ? wl_memfd_of(t, passed_fd)
+                                : NULL;
+            if (!m || m->shm_id == 0 ||
+                !wl_is_bridge_client(encoded)) {
+                fd_unpin(encoded);
+                return -L_EINVAL; /* only allocated memfds pass */
+            }
+            scm_shm_id = (int32_t)m->shm_id;
+            /* Queue before the bytes enter the stream: the
+             * desktop pump can then never process create_pool
+             * ahead of its fd (fd_queue is FIFO, so attaching
+             * to an earlier fragment is harmless). Removed
+             * again if the send itself fails. */
+            if (wl_bridge_queue_shm(encoded, scm_shm_id) != 0) {
+                fd_unpin(encoded);
+                return -L_EINVAL;
+            }
         }
         struct { uint64_t base, len; } iov[64];
         for (uint64_t i = 0; i < iovlen; i++)
@@ -3312,6 +4101,10 @@ static int64_t linux_dispatch(syscall_frame_t *f)
             }
             mutex_unlock(&msg_mutex);
             fd_unpin(encoded);
+            if (num == 46 && src < 0 && scm_shm_id >= 0)
+                wl_bridge_unqueue_shm(encoded, scm_shm_id);
+            if (num == 46 && src > 0)
+                wl_bridge_pump();
             return src;
         }
         if (num == 46) {
@@ -3366,6 +4159,11 @@ static int64_t linux_dispatch(syscall_frame_t *f)
             copy_to_user(a2 + 48, &mflags, 4); /* msg_flags */
         }
         fd_unpin(encoded);
+        if (num == 46 && total == 0 && scm_shm_id >= 0 &&
+            iov_total > 0)
+            wl_bridge_unqueue_shm(encoded, scm_shm_id);
+        if (num == 46 && total > 0)
+            wl_bridge_pump();
         return total;
     }
     case 51:   /* getsockname */
@@ -3662,6 +4460,8 @@ static int64_t linux_dispatch(syscall_frame_t *f)
             return -L_EFAULT;
         return src;
     }
+    case 319: /* memfd_create (Wayland wl_shm pool backing) */
+        return wl_memfd_create(t, a2);
     default: {
         /* ENOSYS discovery log (M13): which numbers real libc
          * code probes for, rate-limited so a probing loop

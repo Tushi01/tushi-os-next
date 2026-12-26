@@ -227,6 +227,12 @@ def run_qemu_shell(esp_img, disk_img, timeout=180):
                 (b"hwinfo\n", "HWREPORT-OK"),
                 (b"run /bin/crashclient\n", "WINDOW-DEAD CrashTest"),
                 (b"run /bin/win-gui.exe\n", "WINDOW-CLOSED Win32App"),
+                # Completion = desktop cleanup marker, not client
+                # DONE: sending `exit` at DONE races the async
+                # UNMAP/WINDOW-CLOSED prints against shell respawn
+                # output and can interleave/drop the marker bytes.
+                (b"run /bin/musl-wayland\n",
+                 "WINDOW-CLOSED WaylandTest"),
                 (b"exit\n", "SHELL-RESPAWN")]
     sent = 0
     prompts_seen = 0
@@ -236,6 +242,9 @@ def run_qemu_shell(esp_img, disk_img, timeout=180):
     f2_next = 0.0
     exit_resends = 0
     f2_sends = 0
+    wl_key_next = 0.0
+    wl_key_sends = 0
+    wl_shot_done = False
     prompts_at_exit = None
     respawn_at = None
     try:
@@ -287,6 +296,35 @@ def run_qemu_shell(esp_img, disk_img, timeout=180):
                         ms.settimeout(2)
                         ms.connect(mon_path)
                         ms.sendall(b"sendkey f2\n")
+                        time.sleep(0.5)
+                except OSError:
+                    pass
+            # Wayland client: once it is ready for input, inject a
+            # real PS/2 'a' via the monitor (re-send bounded, the
+            # client marker WAYLAND-INPUT-OK must still appear),
+            # and screendump while its window is up for the
+            # magenta/cyan pattern assert.
+            if "WAYLAND-READY" in text \
+                    and "WAYLAND-INPUT-OK" not in text \
+                    and wl_key_sends < 6 and now >= wl_key_next:
+                wl_key_next = now + 4.0
+                wl_key_sends += 1
+                try:
+                    with socket.socket(socket.AF_UNIX) as ms:
+                        ms.settimeout(2)
+                        ms.connect(mon_path)
+                        ms.sendall(b"sendkey a\n")
+                        time.sleep(0.5)
+                except OSError:
+                    pass
+            if "WAYLAND-CLIENT-OK" in text and not wl_shot_done:
+                wl_shot_done = True
+                try:
+                    with socket.socket(socket.AF_UNIX) as ms:
+                        ms.settimeout(2)
+                        ms.connect(mon_path)
+                        shot = os.path.join(BUILD, "wayland.ppm")
+                        ms.sendall(f"screendump {shot}\n".encode())
                         time.sleep(0.5)
                 except OSError:
                     pass
@@ -359,7 +397,8 @@ def run_qemu_shell(esp_img, disk_img, timeout=180):
     # re-sends were needed. Contains no check marker strings.
     return (transcript.decode("utf-8", "replace") +
             f"\nSHELL-DRIVER f2_sends={f2_sends} "
-            f"exit_resends={exit_resends}\n")
+            f"exit_resends={exit_resends} "
+            f"wl_key_sends={wl_key_sends}\n")
 
 
 class GuiSession:
@@ -1141,6 +1180,31 @@ def main():
           and "WINDOW-OPEN Win32App" in serial
           and "WINDOW-CLOSED Win32App" in serial,
           serial.strip()[-400:])
+    check("wayland subset: musl client window+configure+input",
+          "WAYLAND-CLIENT-CONNECT" in serial
+          and "WAYLAND-CONFIGURE" in serial
+          and "WAYLAND-WINDOW-OPEN WaylandTest" in serial
+          and "WAYLAND-CLIENT-OK" in serial
+          and "WAYLAND-INPUT-OK key=30" in serial
+          and "WAYLAND-CLIENT-DONE" in serial
+          and "WINDOW-CLOSED WaylandTest" in serial
+          and "WAYLAND-PROTO-ERROR" not in serial
+          and "MUSL-FAIL musl-wayland" not in serial,
+          serial.strip()[-400:])
+    wl_ppm = os.path.join(BUILD, "wayland.ppm")
+    if os.path.exists(wl_ppm):
+        w, h, px = read_ppm(wl_ppm)
+        magenta = sum(1 for i in range(0, len(px) - 2, 3)
+                      if px[i] > 200 and px[i + 1] < 60
+                      and px[i + 2] > 200)
+        cyan = sum(1 for i in range(0, len(px) - 2, 3)
+                   if px[i] < 60 and px[i + 1] > 200
+                   and px[i + 2] > 200)
+        check("wayland screendump: magenta/cyan checker pattern",
+              magenta > 500 and cyan > 500,
+              f"{w}x{h} magenta={magenta} cyan={cyan}")
+    else:
+        check("wayland screendump exists", False, wl_ppm)
     check("m11 desktop survives crashing client",
           "APP-CRASHCLIENT-OK" in serial
           and "WINDOW-DEAD CrashTest" in serial

@@ -559,7 +559,7 @@ static void seed_fhs(void)
         return;
     static const char *const dirs[] = {
         "/bin", "/usr", "/usr/bin", "/usr/lib", "/lib", "/etc",
-        "/var", "/dev", "/proc"
+        "/var", "/dev", "/proc", "/run", "/run/user"
     };
     for (unsigned i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++)
         seed_dir(dirs[i], 0755);
@@ -1899,6 +1899,26 @@ int64_t vfs_mkdir_path(task_t *t, const char *path, int mode)
                                            07777));
             rc = trc == 0 ? 0 : map_err(trc);
         }
+    }
+    mutex_unlock(&g_fs_mutex);
+    return rc;
+}
+
+int64_t vfs_mkdir_kernel(const char *path, int mode, int uid,
+                         int gid)
+{
+    if (!g_mounted)
+        return -TUSHI_ENOENT;
+    if (g_read_only)
+        return -TUSHI_EROFS;
+    mutex_lock(&g_fs_mutex);
+    int trc = tushifs_create_owner_gid(&g_fs, path, 1,
+                                       (uint32_t)uid,
+                                       (uint32_t)gid);
+    int rc = trc == 0 ? 0 : map_err(trc);
+    if (rc == 0 && mode >= 0) {
+        trc = tushifs_chmod(&g_fs, path, (uint16_t)(mode & 0777));
+        rc = trc == 0 ? 0 : map_err(trc);
     }
     mutex_unlock(&g_fs_mutex);
     return rc;

@@ -24,9 +24,15 @@ niente push/PR senza Tushi.
   mounts), symlink veri TushiFS+VFS (ELOOP/NOFOLLOW/lstat),
   sticky /tmp, app musl-userspace exit 46 in /usr/bin.
   Dettaglio: LINUX_COMPATIBILITY_STATUS.md.
-- Baseline integrate su main (fuzz+Lua/SQLite+BusyBox+IPC):
+- Baseline M14 su main (fuzz+Lua/SQLite+BusyBox+IPC):
   host 996 PASS (979+17), boot 166/0/0 (165+1 check
   musl-userspace), 16 suite host.
+- Wayland track F integrato sopra M14: server wl_* nel desktop
+  nativo, client musl-wayland exit 39 su AF_UNIX generico
+  `/run/user/1000/wayland-0` (/run+/run/user nello skeleton
+  FHS, 1000 0700 creato dal kernel), memfd+SCM_RIGHTS.
+  Baseline union: host 1026 PASS (996+30), boot 168/0/0
+  (166+2), 17 suite host. Dettaglio: docs/WAYLAND.md.
   CI installa musl-tools in tutti i job; assenza toolchain =
   failure rumoroso, mai skip. Nessun blob musl nel repo.
 

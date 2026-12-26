@@ -278,7 +278,8 @@ int main(int argc, char **argv)
     /* FHS skeleton (M14), same as mkimage/kernel seed. */
     const char *dirs[] = {"/bin", "/usr", "/usr/bin", "/usr/lib",
                           "/lib", "/etc", "/tmp", "/var",
-                          "/var/tmp", "/dev", "/proc", "/root",
+                          "/var/tmp", "/dev", "/proc", "/run",
+                          "/run/user", "/root",
                           "/home", "/update", NULL};
     for (int i = 0; dirs[i]; i++)
         if (tushifs_create(&fs, dirs[i], 1) != 0)

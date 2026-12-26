@@ -174,4 +174,29 @@ int64_t ipc_getsockopt(task_t *t, int encoded, int level,
                        int optname, uint8_t *optval,
                        uint32_t *optlen);
 
+/* Kernel-owned stream endpoints (Wayland display bridge): the
+ * same socket objects as above, held by the kernel instead of an
+ * fd slot. listen() binds+listens a real AF_UNIX path (VFS socket
+ * file created as task t, the display server) and returns the
+ * encoded listener (<= FD_IPC_BASE; errors are -errno above
+ * it); accept() is nonblocking (-LX_EAGAIN when the
+ * queue is empty) and returns the encoded server endpoint.
+ * send/recv are nonblocking stream ops on an encoded endpoint:
+ * send is all-or-nothing (-LX_EAGAIN when the peer ring cannot
+ * take the whole buffer,
+ * -LX_EPIPE when the peer is gone), recv returns >0 bytes, 0 on
+ * EOF, -LX_EAGAIN when empty. close() drops the kernel reference
+ * (peer sees EOF). peer_owner reports the creating task of the
+ * peer socket (tgid/proc snapshot at socket_create); peer_encoded
+ * is the peer object's encoding or 0. */
+int64_t ipc_kernel_unix_listen(task_t *t, const char *path,
+                               int backlog);
+int64_t ipc_kernel_accept(int listener_encoded);
+int64_t ipc_kernel_send(int encoded, const uint8_t *buf,
+                        uint64_t len);
+int64_t ipc_kernel_recv(int encoded, uint8_t *buf, uint64_t len);
+void ipc_kernel_close(int encoded);
+int ipc_peer_owner(int encoded, int *tgid, void **proc);
+int ipc_peer_encoded(int encoded);
+
 #endif

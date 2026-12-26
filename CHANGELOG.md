@@ -1,5 +1,18 @@
 # Changelog — Tushi OS NEXT
 
+## Wayland (track F, integrato sopra M14, 2026-12-26)
+- Server Wayland subset (wl_display/registry/compositor/shm,
+  xdg_wm_base, wl_seat keyboard/pointer evdev) nel desktop
+  nativo; client musl-wayland (exit 39) su AF_UNIX generico
+  IPC verso listener kernel-owned `/run/user/1000/wayland-0`,
+  bridge kernel verso mailbox desktop, memfd_create +
+  MAP_SHARED, SCM_RIGHTS di un memfd tradotto in shm id.
+- `/run`+`/run/user` aggiunti allo skeleton FHS M14
+  (mkimage/installer/seed kernel); `/run/user/1000` 0700
+  creato dal kernel al primo connect.
+- Baseline union con M14: host 1026 (996+30), boot 168
+  (166+2), 17 suite host. Dettaglio: docs/WAYLAND.md.
+
 ## M14 Userspace (2026-12-25)
 - FHS completo a build/install/seed: /bin /usr/bin /usr/lib
   /lib /etc (passwd/group/resolv.conf) /tmp sticky 01777

@@ -6,6 +6,18 @@ Dettaglio syscall:
 `docs/LINUX_SYSCALL_STATUS.md`. Runtime: `docs/LINUX_RUNTIME.md`.
 App nominate: `docs/LINUX_APPLICATION_MATRIX.md`.
 
+Addendum track F Wayland (integrato su main con track D IPC):
+il client Wayland usa il socket AF_UNIX generico IPC verso un
+listener kernel-owned su `/run/user/1000/wayland-0` (bind/listen/
+accept veri, bridge kernel verso la mailbox del desktop nativo),
+memfd_create + MAP_SHARED su memfd (shm nativo), SCM_RIGHTS di un
+memfd tradotto in shm id; ancillary generico resta EINVAL
+dichiarato. Dettaglio e prove: `docs/WAYLAND.md`. Baseline
+integrata su main M14: host 1026 PASS (17 suite, 996+30),
+boot 168/0/0 (166+2). `/run`+`/run/user` sono nello skeleton
+FHS M14 (mkimage/installer/seed kernel, 0755 root); il kernel
+crea solo `/run/user/1000` (0700 uid desktop, logind-style).
+
 ## Fatto in M12 (provato da linux-m12, exit 13, in boot test)
 
 - **Regressione CI** run 51831626310 (boot 156/2, sessione shell):
@@ -123,7 +135,8 @@ App nominate: `docs/LINUX_APPLICATION_MATRIX.md`.
 ## Fatto in M14 (provato da musl-userspace exit 46 in /usr/bin)
 
 - **FHS**: /bin /usr/bin /usr/lib /lib /etc /tmp (1777 sticky)
-  /var /var/tmp /dev /proc /home /root (0700) creati da
+  /var /var/tmp /dev /proc /run /run/user /home /root (0700)
+  creati da
   mkimage, dall'installer e dal seed kernel a mount (upgrade
   immagini vecchie, mai sovrascrive file esistenti).
   /etc/passwd+group (root + tushi 1000, niente hash/login),
@@ -166,8 +179,10 @@ App nominate: `docs/LINUX_APPLICATION_MATRIX.md`.
   memorizzati ma MAI onorati a exec, dichiarato: nessuna
   escalation, AT_SECURE=0), sticky imposto su unlink/rename
   (provato contro file root in /tmp), mkdir/chmod 01777.
-- Baseline integrata su main: host 996 (979+17), boot
-  166/0/0 (165+1 check musl-userspace), 16 suite host.
+- Baseline M14 integrata su main: host 996 (979+17), boot
+  166/0/0 (165+1 check musl-userspace), 16 suite host; con
+  l'integrazione Wayland successiva: host 1026, boot 168/0/0,
+  17 suite host.
 
 ## Limiti dichiarati (non fake)
 
