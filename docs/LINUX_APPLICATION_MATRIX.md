@@ -368,6 +368,12 @@ semplice via cairo-ft toy API `cairo_show_text`), un solo
 font/una sola famiglia installata, niente conf.d di
 sistema, cache fontconfig provata su un font; backend
 cairo PDF/PS/SVG/GL/XCB non compilati = NOT TESTED.
+Fallback provati in-guest: `fstatfs` ENOSYS x2 da
+fontconfig (cache dir check) e `link` EPERM (niente
+hardlink TushiFS) con pubblicazione cache via rename;
+la cache fontconfig su TushiFS viene creata al primo
+run e riusata (mmap MAP_SHARED del file cache) ai
+successivi, hash PNG identico in entrambi i casi.
 Claim solo per l'app nominata sopra.
 
 ## App glibc dinamiche (track C, gcc host, ld-linux reale)

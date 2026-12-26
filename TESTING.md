@@ -38,7 +38,10 @@ un test non eseguito si dichiara NOT TESTED.
    `-smp 4` SMP-OK cpus=4 (contatori/IPI/job), fallback `\NOAPIC`
    PIC+PIT, GOP 1024x768 e 1920x1080 via `\video.cfg`
    (screendump dimensioni+pixel, click dock scalato).
-   Baseline: **BOOT-TESTS PASS=195 FAIL=0 SKIP=0** (194
+   Baseline: **BOOT-TESTS PASS=196 FAIL=0 SKIP=0** (195
+   base git su a00a587 +1 check SWARM3 track C cairo:
+   cairo/pixman/fontconfig/freetype statici musl,
+   /bin/cairo-test exit 55, COMPAT-CAIRO-OK; 194
    base curl-https su f905c62 +1 check SWARM3 track B git:
    git 2.47.1 + zlib 1.3.1 statici musl
    NO_CURL/NO_EXPAT/NO_OPENSSL, /etc/git-test.sh exit 55,
@@ -107,8 +110,9 @@ un test non eseguito si dichiara NOT TESTED.
    check) il gate era 189/0/0; con SWARM3 track F curl
    HTTPS integrato su 350b7e3 (+5 check) il gate era
    194/0/0; con SWARM3 track B git integrato su f905c62
-   (+1 check) il gate corrente e' 195/0/0 a macchina
-   scarica/CI.
+   (+1 check) il gate era 195/0/0; con SWARM3 track C
+   cairo integrato su a00a587 (+1 check) il gate
+   corrente e' 196/0/0 a macchina scarica/CI.
    Prova integrazione hardening su main 6859b6f in worktree:
    host completa 1103/0 18 suite, build rc=0, boot mirato
    disco M6 completo (marker hardening/random/ASLR +

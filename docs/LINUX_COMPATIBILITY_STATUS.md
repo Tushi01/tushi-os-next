@@ -13,6 +13,11 @@ DEVELOPMENT_STATUS.md.
 Baseline: host 1103 PASS (18 suite), boot 195/0/0
 (194 curl-https +1 git COMPAT-GIT-OK, NO_CURL dichiarato;
 Internet reale e trasporto git remoto NOT TESTED).
+Stato SWARM3 track C stack cairo/fontconfig integrato
+(rebase union su `ac333e2` git; GTK-prep, GTK NOT
+TESTED): app nominata in LINUX_APPLICATION_MATRIX.md.
+Baseline: host 1100 PASS (18 suite), boot 196/0/0
+(195 ac333e2 +1 check cairo COMPAT-CAIRO-OK).
 Dettaglio syscall:
 `docs/LINUX_SYSCALL_STATUS.md`. Runtime: `docs/LINUX_RUNTIME.md`.
 App nominate: `docs/LINUX_APPLICATION_MATRIX.md`.

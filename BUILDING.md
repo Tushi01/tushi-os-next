@@ -9,6 +9,9 @@
 - `musl-tools` (app musl M13: musl-gcc + libc.so/ld-musl copiati
   da toolchain a build time; assenza = build failure rumoroso
   con istruzioni, mai skip; override `MUSL_CC`/`MUSL_LIBC`)
+- `pkg-config`, `gperf`, `unzip`, `curl` (build stack cairo
+  track C: fetch pinnato + fontconfig genera fcobjshash.h
+  con gperf + font DejaVu da zip; assenza = failure rumoroso)
 - `qemu-system-x86_64` + OVMF (boot test e `make run`)
 - `nasm`/`gdb`: opzionali (asm attuale in sintassi GNU via clang)
 
@@ -16,7 +19,7 @@ Ubuntu/Debian:
 
 ```sh
 sudo apt-get update
-sudo apt-get install -y clang lld make python3 mtools musl-tools qemu-system-x86 ovmf nasm gdb
+sudo apt-get install -y clang lld make python3 mtools musl-tools pkg-config gperf unzip curl qemu-system-x86 ovmf nasm gdb
 ```
 
 Nota per questa VM di sviluppo: i pacchetti installati via apt sono
