@@ -280,7 +280,7 @@ static int resolve_links(task_t *t, const char *path,
                     prefix[6] == 's' && prefix[7] == 'e' &&
                     prefix[8] == 'l' && prefix[9] == 'f') {
                     /* /proc/self -> "<pid>" */
-                    int pid = t->id, n = 0;
+                    int pid = t->tgid, n = 0;
                     char rev[12];
                     if (pid == 0)
                         rev[n++] = '0';
@@ -2030,7 +2030,7 @@ int64_t vfs_readlink_path(task_t *t, const char *path, char *buf,
         char target[16];
         char rev[12];
         int k = 0;
-        int pid = t->id;
+        int pid = t->tgid;
         int n = 0;
         if (pid == 0)
             rev[n++] = '0';

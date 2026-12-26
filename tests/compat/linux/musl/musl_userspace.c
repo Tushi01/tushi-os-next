@@ -14,7 +14,20 @@
 #include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <sys/sysmacros.h>
+#include <pthread.h>
 
+static void *self_link_thread(void *arg)
+{
+    /* /proc/self is the tgid even from a non-leader thread. */
+    char lb[32], expect[16];
+    int ln = readlink("/proc/self", lb, sizeof(lb) - 1);
+    if (ln <= 0)
+        return (void *)1;
+    lb[ln] = 0;
+    snprintf(expect, sizeof(expect), "%d", getpid());
+    return strcmp(lb, expect) == 0 ? NULL : (void *)1;
+    (void)arg;
+}
 static int read_all(const char *path, char *buf, int cap)
 {
     int fd = open(path, O_RDONLY);
@@ -155,6 +168,14 @@ int main(int argc, char **argv)
     char pidstr[16];
     snprintf(pidstr, sizeof(pidstr), "%d", getpid());
     CHECK(strcmp(linkbuf, pidstr) == 0, 43);
+    {
+        pthread_t th;
+        void *tres = (void *)1;
+        CHECK(pthread_create(&th, NULL, self_link_thread,
+                             NULL) == 0,
+              143);
+        CHECK(pthread_join(th, &tres) == 0 && tres == NULL, 143);
+    }
     CHECK(lstat("/proc/self", &st) == 0 && S_ISLNK(st.st_mode),
           44);
     CHECK(stat("/proc/self", &st) == 0 && S_ISDIR(st.st_mode),

@@ -22,7 +22,7 @@ _Static_assert(PROC_ROOT == PROCFS_K_ROOT &&
 int procfs_parse(task_t *caller, const char *path, procfs_ref_t *ref)
 {
     procfs_syntax_t syn;
-    int rc = procfs_parse_syntax(path, caller ? caller->id : 0,
+    int rc = procfs_parse_syntax(path, caller ? caller->tgid : 0,
                                  &syn);
     if (rc != 0)
         return rc;
@@ -323,7 +323,7 @@ void procfs_stat(task_t *caller, const procfs_ref_t *ref,
         out->type = TUSHI_TYPE_LINK;
         out->perms = 0777;
         /* size = length of the pid string target */
-        int pid = caller ? caller->id : 0;
+        int pid = caller ? caller->tgid : 0;
         int n = 1;
         while (pid >= 10) {
             pid /= 10;
