@@ -5,6 +5,14 @@ TESTING.md). Design in ADR-006. In M1 il kernel girava
 identity-mapped con le page table UEFI: M2 ha sostituito quel limite
 con page table proprie higher-half.
 
+> Banner post-audit (2026-12-26): questo documento descrive il
+> sottosistema M2. Da M3 in poi esistono userspace ring 3 con
+> address space per processo, mmap/brk, fork eager senza COW,
+> MAP_SHARED file/memfd, ASLR per-exec e APIC/SMP parziale
+> (scheduler solo BSP): stato e limiti correnti in
+> DEVELOPMENT_STATUS.md, LINUX_SYSCALL_STATUS.md e SECURITY.md.
+> I "Limiti onesti (M2)" in fondo sono storici dove indicato.
+
 ## Mappa degli indirizzi virtuali
 
 | Regione | Base VA | Dimensione / granularita' | Permessi |
@@ -71,11 +79,12 @@ Regole generali:
   `mm/vmm.h` — rimappare la stessa VA senza `invlpg` usa la
   traduzione stantia.
   sull'indirizzo interessato.
-- Limite dichiarato: le tabelle intermedie (PDPT/PD/PT) allocate per
-  una mappatura **non vengono liberate** all'unmap in M2. Con le
-  mappature kernel di M2, quasi tutte permanenti, il costo e' solo
-  qualche pagina; il reclaim delle tabelle vuote arriva quando gli
-  address space utente (M3+) renderanno il churn reale.
+- Limite dichiarato (ancora vero a M20): le tabelle intermedie
+  (PDPT/PD/PT) allocate per una mappatura **non vengono liberate**
+  all'unmap (`mm/vmm.h`: restano allocate per riuso). Sotto churn
+  di address space e' un leak strutturale dichiarato; le tabelle
+  contano nel cap 8192 frame privati/processo (32 MiB incluse
+  page table, frame MAP_SHARED/shm esclusi).
 
 ## Heap kernel
 
@@ -91,13 +100,19 @@ Regole generali:
   piu' grande, conteggi alloc/free (niente picco in M2).
 - Pagine heap RW+NX, come tutto cio' che non e' text.
 
-## Limiti onesti (M2)
+## Limiti onesti (M2, con stato M20)
+
+- Userspace: assente in M2, presente da M3 (ring 3, mmap/brk,
+  MAP_FIXED privato in arena/finestra brk, MAP_SHARED file
+  max 4 MiB e cap 8 mapping/processo, MAP_SHARED anon ENOSYS,
+  hint ignorato, oltre EOF zeri senza SIGBUS, PROT_NONE alloca
+  comunque frame). Niente COW/demand paging/swap/overcommit a
+  M20: fork copia fisica, fault ring 3 = segnale/terminazione,
+  stack main fisso 256 KiB.
 
 - Niente swap e niente overcommit: la RAM fisica e' il limite, e
   l'esaurimento e' un errore esplicito, non un kill silenzioso.
-- Niente user space fino a M3: la meta' bassa dello spazio virtuale
-  resta non mappata; segmenti user in GDT sono solo preparati
-  (docs/INTERRUPTS.md).
+- (Storico M2) Niente user space fino a M3: superato, vedi sopra.
 - Niente huge page per l'heap: pagine 4 KiB, per granularita' di
   crescita e protezioni. Le pagine 2 MiB sono per direct map e
   framebuffer.
@@ -105,8 +120,10 @@ Regole generali:
   **non misurata**: nessun claim di velocita' finche' non c'e' un
   benchmark registrato.
 - Tabelle intermedie non liberate all'unmap (vedi sopra).
-- Niente APIC/SMP in M2 (ADR-006): un solo core, niente TLB
-  shootdown da gestire — e niente claim SMP finche' non gira con
-  `-smp` in QEMU.
-- Hardware reale, Secure Boot, quantita' di RAM e risoluzioni GOP
-  diverse dal default OVMF/QEMU: NOT TESTED finche' non provati.
+- APIC/SMP: assenti in M2; a M20 APIC e AP bring-up testati in
+  QEMU (`-smp 4`, TLB shootdown), scheduler/processi solo BSP
+  (single-core effettivo dichiarato).
+- Hardware reale: TESTED limitato ASUS X541U (boot UEFI/kernel/
+  GOP/RAM, schermata statica); Secure Boot produzione, altre
+  quantita' di RAM e risoluzioni GOP su hardware reale NOT
+  TESTED (Secure Boot OVMF con chiavi TEST provato in QEMU).

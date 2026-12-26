@@ -1,10 +1,17 @@
 # Architettura — Tushi OS NEXT
 
-Documento di design. Stato attuale: M0-M10 implementate e testate in
-QEMU (prove in TESTING.md, audit in docs/M11-AUDIT.md); hardware
-reale, Secure Boot, SMP/APIC e compatibilita' generica restano
-NOT TESTED/pianificati. Le sezioni per milestone sotto conservano il
-disegno originale con lo stato aggiornato in testa a ciascuna.
+Documento di design. Stato attuale (post-audit 2026-12-26):
+M0-M20 implementate/testate in QEMU per le app nominate (prove in
+TESTING.md, baseline host 1103/boot 197, tabella
+docs/DEVELOPMENT_STATUS.md); APIC/SMP parziale testato in QEMU
+(scheduler solo BSP), Secure Boot provato in OVMF con chiavi
+TEST (produzione NOT TESTED), hardware reale TESTED limitato
+(ASUS X541U: boot UEFI/kernel/GOP/RAM; desktop/xHCI/input/
+storage NOT TESTED), compatibilita' generica Linux/Windows
+mai dichiarata (solo app nominate). Le sezioni per milestone
+sotto conservano il disegno originale con lo stato aggiornato
+in testa a ciascuna; dove una sezione storica contraddice
+questo banner, vale il banner.
 
 ## Componenti
 
@@ -25,7 +32,7 @@ disegno originale con lo stato aggiornato in testa a ciascuna.
 +---------------------------------------------------------------+
 | Bootloader UEFI proprio -> boot-info versionata (M1, fatto)   |
 +---------------------------------------------------------------+
-| UEFI firmware (OVMF in QEMU, hardware reale NOT TESTED)       |
+| UEFI firmware (OVMF in QEMU; ASUS X541U boot TESTED limitato) |
 +---------------------------------------------------------------+
 ```
 
@@ -99,9 +106,11 @@ Decisione di layout in ADR-006; dettagli in `docs/MEMORY.md` e
 Processo = address space + tabella handle + thread. Thread schedulati
 preemptively (priorita' + round-robin inizialmente), context switch in
 asm, separazione ring0/ring3, syscall via `syscall`/`sysret`.
-SMP: design per-CPU, APIC/SMP rimandati oltre M2 (ADR-006),
-runqueue per core quando SMP arrivera'; SMP reale
-NOT TESTED finche' non gira in QEMU con `-smp`.
+SMP: APIC (LAPIC+IOAPIC) e AP bring-up implementati e testati
+in QEMU (`-smp 4`: INIT/SIPI, timer per-CPU, IPI, work-queue,
+TLB shootdown); scheduler e processi girano ancora solo sul
+BSP (single-core effettivo dichiarato), runqueue per core
+pianificata.
 
 ## Compatibilita' first (ADR-003) — design, non claim
 
@@ -119,17 +128,21 @@ La compatibilita' Windows/Linux condiziona il disegno da subito:
 - Suite di compatibilita' dedicate con applicazioni reali; copertura
   API documentata voce per voce. Nessun claim senza evidenza.
 
-Stato attuale (M6): personality nativa/Linux/Windows all'exec, prime
-app nominate eseguite (linux_hello, win_hello); dynamic linking,
-libc/CRT veri e app di terzi NOT TESTED. Tabelle verificate:
-docs/COMPAT-LINUX.md, docs/COMPAT-WINDOWS.md.
+Stato attuale (M20): personality nativa/Linux/Windows all'exec;
+lato Linux dynamic linking vero (ld-musl/ld-linux), musl/glibc
+veri e app di terzi nominate eseguite in QEMU (BusyBox, Lua,
+SQLite, CPython, git, curl HTTPS vs peer locale, cairo,
+libwayland; Internet reale NOT TESTED). Tabelle verificate:
+docs/COMPAT-LINUX.md, docs/COMPAT-WINDOWS.md,
+docs/LINUX_APPLICATION_MATRIX.md.
 
 ## Filesystem (M4, implementato + testato in QEMU)
 
 VFS sopra TushiFS v1 (superblock CRC32, bitmap, inode con checksum,
-directory, permessi enforced da M5, fsck-lite al mount; niente
-journaling) e FAT32 per l'ESP. Block layer VirtIO-blk + AHCI (M9);
-NVMe pianificato. Dettagli docs/STORAGE.md.
+directory, permessi enforced da M5, fsck-lite al mount, timestamp
+veri; niente journaling/hardlink, file max 4,047 MiB) e FAT32 per
+l'ESP. Block layer VirtIO-blk + AHCI + NVMe (polling, QEMU).
+Dettagli docs/STORAGE.md.
 
 ## Grafica e desktop (M7+M8, implementato)
 
@@ -143,10 +156,13 @@ persistito) e app native M8. Dettagli docs/DESKTOP.md. USB HID UHCI da M9; GPU a
 ## Networking (M9, implementato)
 
 VirtIO-net legacy in QEMU + stack nostro: Ethernet, ARP, IPv4,
-ICMP echo, UDP, DHCP client, DNS A, TCP client; syscall NET_INFO/
-NET_PING e app netinfo (socket API generale pianificata). e1000/
-RTL8139 e Wi-Fi: pianificati. Prova in harness con peer Python su
-socket netdev (egress UDP host bloccato dalla sandbox).
+ICMP echo, UDP, DHCP client, DNS A, TCP/UDP esterni persistenti
+(max 8+8 endpoint) e socket API generale AF_UNIX/AF_INET con
+loopback completo (M16/M17); TLS userspace mbedTLS/curl HTTPS
+solo vs peer harness locale, Internet reale NOT TESTED, listen
+TCP esterno assente (IP esterno EOPNOTSUPP; wildcard 0.0.0.0
+riesce ma irraggiungibile dall'esterno in silenzio, limite noto).
+e1000/RTL8139 e Wi-Fi: pianificati.
 
 ## Sicurezza
 
@@ -154,9 +170,10 @@ Separazione kernel/user, W^X/NX, validazione input syscall,
 permessi owner/group/other, sessione uid/gid 1000 con capability
 e root solo servizi dichiarati (ADR-010), update/kernel firmati
 Ed25519 con trial boot e rollback automatico (ADR-011), Secure
-Boot provato in OVMF con chiavi TEST. Login/password, chiave di
-produzione e hardware reale restano NOT TESTED/dichiarati:
-vedi SECURITY.md.
+Boot provato in OVMF con chiavi TEST. Login/password e chiave
+di produzione restano NOT TESTED/dichiarati; hardware reale
+TESTED limitato al boot ASUS X541U (desktop/xHCI/input/storage
+NOT TESTED): vedi SECURITY.md, docs/HARDWARE.md.
 
 ## Rischi architetturali principali
 
@@ -165,7 +182,7 @@ vedi SECURITY.md.
 | Compat Win32 completa = anni-uomo (Wine ne e' la prova) | Alto | Sottoinsiemi misurati su app reali, priorita' API fondamentali, niente claim generici |
 | Dynamic linking ELF/PE (relocazioni, TLS, versioning) | Alto | Milestone dedicata M6, test con binari reali piccoli prima dei grandi |
 | Driver hardware reale (GPU, Wi-Fi, audio) | Alto | QEMU/VirtIO prima, HCL onesta, nessun claim universale |
-| SMP corretto (locking, TLB shootdown) | Medio | Design per-CPU, APIC/SMP oltre M2, test `-smp` in QEMU prima di dichiararlo |
-| QEMU != hardware reale (firmware, ACPI, timing) | Medio | Boot su hardware reale come gate separato, NOT TESTED finche' non avviene |
+| SMP corretto (locking, TLB shootdown) | Medio | AP bring-up+shootdown testati QEMU `-smp 4`; scheduler solo BSP: user code sugli AP + modello lock dichiarato prima di dichiararlo |
+| QEMU != hardware reale (firmware, ACPI, timing) | Medio | Primo boot ASUS X541U TESTED limitato (UEFI/kernel/GOP/RAM); desktop da USB/xHCI/input/storage restano gate separato NOT TESTED |
 | Sicurezza del parsing (ELF/PE/FS) | Medio | Validazione con test negativi, fuzzing host della logica pura |
 | Scope creep / fake progress | Alto | Milestone incrementali bootabili, etichette oneste, SKIP != PASS |

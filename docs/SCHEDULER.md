@@ -1,5 +1,10 @@
 # Scheduler, processi e syscall — M3
 
+> Banner post-audit (2026-12-26): le sezioni sotto descrivono il
+> disegno M3; lo stato attuale e' M13-M20 (thread/clone/fork,
+> segnali, APIC/SMP parziale esistono e sono testati in QEMU:
+> vedi "Limiti dichiarati" aggiornati in fondo e
+> DEVELOPMENT_STATUS.md).
 ## Scheduler
 
 Single CPU, preemptive round-robin sul tick PIT (100 Hz, quanto
@@ -60,9 +65,15 @@ processo sopravvive: testato da ring 3.
 
 ## Limiti dichiarati
 
-Stato attuale (M10): un thread per processo, niente
-segnali/clone/fork, niente SMP/APIC (NOT TESTED); mmap/munmap utente,
-exec da TushiFS e SDK esistono da M5. Restano: heap arena fissa
-1 MiB, priorita' senza aging (starvation possibile per design),
-TASK_MAX 32, wakeup senza reschedule immediato (latenza max un
-quanto). I programmi embedded restano solo come fixture self-test.
+Stato attuale (M20, post-audit 2026-12-26): thread multipli per
+processo (clone), fork eager senza COW, segnali 1-31 con
+handler/altstack/signalfd (RT 32-64 assenti, niente SA_RESTART:
+syscall interrotte ritornano EINTR), pgid/sid + job control,
+APIC (LAPIC+IOAPIC) e SMP AP bring-up testati in QEMU ma
+scheduler/processi solo sul BSP (single-core effettivo, AP
+idle/timer/IPI/work-queue/TLB shootdown). Restano: heap kernel
+arena fissa 1 MiB, priorita' senza aging (starvation possibile
+per design), TASK_MAX 32 task totali thread inclusi, 32
+fd/processo, wakeup senza reschedule immediato (latenza max un
+quanto), futex wake-all con polling a tick 100 Hz. I programmi
+embedded restano solo come fixture self-test.
