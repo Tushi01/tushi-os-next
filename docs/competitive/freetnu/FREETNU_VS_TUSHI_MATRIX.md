@@ -21,7 +21,7 @@ Documenti collegati:
 | Identità | OS Unix-like x86_64 da zero, kernel `no_std` Rust che parla ABI syscall Linux | OS indipendente da zero, kernel C/Assembly, bootloader/VFS/TushiFS/compositor propri, ABI Linux nativa nel kernel |
 | Dimensione misurata | kernel ~74,7k righe Rust, userland nativo ~31,5k (wc totale, inclusi commenti) | ~43,5k LOC kernel-side C/asm, boot ~1,1k, userland ~12k, test propri ~21,5k |
 | Baseline test | suite presente nel repo (189 file in `tests/`), **non rieseguita da noi** | host 1103 PASS / boot QEMU 197/0/0, gate CI sul commit; suite completa non rieseguita localmente all'integrazione finale (claim da CI, dichiarato) |
-| Hardware reale | una macchina di riferimento dichiarata (Vivobook Tiger Lake, Wi-Fi AX201); GPU/NVIDIA/BT/USB-audio/webcam/SOF dichiarati NOT TESTED o simulati | **PARTIAL**: primo boot reale ASUS X541U da USB (2026-12-26 sera, foto: identity screen, RAM 7962 MiB — UEFI+GOP+RAM provati); desktop da USB bloccato da xHCI/USB mass-storage mancanti (M21) |
+| Hardware reale | una macchina di riferimento dichiarata (Vivobook Tiger Lake, Wi-Fi AX201); GPU/NVIDIA/BT/USB-audio/webcam/SOF dichiarati NOT TESTED o simulati | **TESTED limitato**: primo boot hardware reale ASUS X541U da USB (2026-12-26 19:01, foto: schermata identità, RAM 7962 MiB, TASKS 2, TICKS 56 — schermata statica, contatore congelato nel disegno, non prova timer live) = bootloader UEFI/kernel/GOP/mappa RAM provati; desktop da USB, xHCI, input, storage su hardware reale = NOT TESTED |
 
 ### Classificazioni
 
@@ -65,7 +65,7 @@ classificate ADOPT/ADAPT/REJECT/INVESTIGATE in
 | Firma kernel/update, rollback | IMPLEMENTED (OTA Ed25519, snapshot/rollback; test presenti) | IMPLEMENTED+TESTED (Ed25519, A/B, trial boot, rollback QEMU) | F: `docs/ota.md`, `userland/src/bin/tnu-update.rs`; T: `boot/boot.c:470`, installer | F: esito test non verificato; T: chiavi TEST | basso | Nessuna: parità concettuale, Tushi già avanti sul boot | — | P2 |
 | Init userspace | IMPLEMENTED (PID1 `bootd`, unit INI, restart policy, 27 unit) | PARTIAL (init in-kernel, respawn serviced/desktop; niente init Linux) | F: `userland/src/bin/bootd.rs`, `rootfs/etc/bootd/`; T: `kernel/main.c:1037` | T: niente servizi Linux, niente login | medio | ADAPT: supervisore servizi ring 3 minimale proprio | medio | P1 |
 | Root filesystem live/installata | IMPLEMENTED (initramfs tar/gzip lazy; root ext4 journaled) | IMPLEMENTED+TESTED (ESP FAT + TushiFS virtio-blk, installer) | F: `kernel/src/fs/initrd.rs`, `image.rs`; T: `fs/tushifs.c`, `apps/installer.c` | F: initramfs desktop ~2,4 GiB dichiarati; T: root ≤256 MiB | medio | Vedi §7 filesystem | alto | P1 |
-| Hardware reale | PARTIAL (1 macchina dichiarata) | PARTIAL (primo boot ASUS X541U identity screen; desktop USB bloccato) | F: README Status; T: foto boot 2026-12-26, `docs/HARDWARE.md` | Entrambi lontani da HCL ampia; T: niente xHCI/USB mass-storage | alto | ADAPT xHCI + USB mass-storage (M21, già priorità) | alto | P0 |
+| Hardware reale | PARTIAL (1 macchina dichiarata) | TESTED limitato (boot ASUS X541U: UEFI/kernel/GOP/RAM; desktop/xHCI/input/storage HW NOT TESTED) | F: README Status; T: foto boot 2026-12-26, `docs/HARDWARE.md` | Entrambi lontani da HCL ampia; T: niente xHCI/USB mass-storage | alto | ADAPT xHCI + USB mass-storage (M21 fermata da Tushi in attesa di questo audit: priorità da decidere) | alto | P0 |
 
 ## 2. Scheduler
 
@@ -136,7 +136,7 @@ classificate ADOPT/ADAPT/REJECT/INVESTIGATE in
 | Volumi interop | IMPLEMENTED FAT/exFAT/NTFS rw, iso9660 (NTFS solo mkntfs: NOT TESTED dischi Windows veri) | PARTIAL FAT32 solo ESP, non montabile come root user | F: `fs/ntfs.rs`, `fs/volume.rs`; T: `fs/fat32.c` | F: Btrfs/XFS/FUSE/LUKS-root MISSING dichiarati | medio | ADAPT FAT32 montabile; REJECT NTFS ora | medio | P2 |
 | /proc /sys /dev | IMPLEMENTED (procfs ampio, sysfs mirato libdrm/udev/Xorg, devpts/tmpfs/mqueue/cgroup2) | PARTIAL (/proc snapshot, niente self/exe/fd/maps; /dev base) | F: `fs/procfs.rs`, `syscall/mount.rs`; T: `fs/procfs.c` | T: app che leggono /proc/self/* falliscono | alto | ADOPT /proc/self/exe,fd,maps + tmpfs | medio | P1 |
 | Permessi/utenti | IMPLEMENTED (uid/gid/mode, setuid, sticky, ACL, xattr capability, user ns mapping, login/sudo) | PARTIAL (12 bit, sticky enforced, setuid mai onorato, euid=uid non separato, niente gruppi supplementari/login) | F: `fs/vfs.rs` acl, `rootfs/etc/passwd`; T: `fs/tushifs.c`, `kernel/cred.h` | T: euid non separato da uid | alto | ADOPT euid separato + setuid onorato con no_new_privs | medio | P1 |
-| Persistenza/crash safety | TESTED presenti (hostfs power/ext4/ntfs, fsyncs) — esiti non verificati | TESTED two-boot QEMU; crash/power-loss NOT TESTED | F: `tests/hostfs/`; T: boot test two-boot, `tushifs.h:91` | Entrambi: hardware reale NOT TESTED | alto | ADOPT test power-loss harness | medio | P1 |
+| Persistenza/crash safety | TESTED presenti (hostfs power/ext4/ntfs, fsyncs) — esiti non verificati | TESTED two-boot QEMU; crash/power-loss NOT TESTED | F: `tests/hostfs/`; T: boot test two-boot, `tushifs.h:91` | Entrambi: storage su hardware reale NOT TESTED | alto | ADOPT test power-loss harness | medio | P1 |
 
 ## 8. Networking
 
@@ -203,5 +203,6 @@ single-core effettivo, TCP client-only) che FreeTNU ha già superato.
 
 **Cosa questa matrice non afferma:** prestazioni (nessun benchmark eseguito),
 funzionamento FreeTNU (non eseguito), hardware reale oltre la macchina
-dichiarata FreeTNU e il primo boot ASUS X541U di Tushi (identity screen,
-desktop da USB non ancora raggiunto).
+dichiarata FreeTNU e il primo boot ASUS X541U di Tushi (TESTED limitato a
+bootloader UEFI/kernel/GOP/mappa RAM, schermata statica; desktop da USB,
+xHCI, input e storage su hardware reale NOT TESTED).
