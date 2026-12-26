@@ -1461,7 +1461,10 @@ static void handle_message(wl_server_t *s, uint32_t id, uint16_t opcode,
     case OBJ_XDG_WM:
         if (opcode == 0) { /* destroy */
             obj_destroy(s, o);
-        } else if (opcode == 1) { /* get_xdg_surface(new_id, surf) */
+        } else if (opcode == 1) { /* create_positioner: popup
+                                      unsupported, declared */
+            ERR_IMPL(s, id, "popup/positioner not supported");
+        } else if (opcode == 2) { /* get_xdg_surface(new_id, surf) */
             uint32_t xs_id = rd_u32(&r);
             uint32_t surf_id = rd_u32(&r);
             wl_object_t *surf = obj_find(s, surf_id);
@@ -1478,7 +1481,7 @@ static void handle_message(wl_server_t *s, uint32_t id, uint16_t opcode,
             }
             xs->surface_id = surf_id;
             surf->xdg_surface_id = xs_id;
-        } else if (opcode == 2) { /* pong(serial) */
+        } else if (opcode == 3) { /* pong(serial) */
             (void)rd_u32(&r);
             if (!r.ok)
                 ERR_METHOD(s, id);
@@ -1564,8 +1567,8 @@ static void handle_message(wl_server_t *s, uint32_t id, uint16_t opcode,
                 ERR_METHOD(s, id);
             break;
         }
-        case 7: /* set_min_size(w,h) */
-        case 8: /* set_max_size(w,h): WM clamps natively */
+        case 7: /* set_max_size(w,h) */
+        case 8: /* set_min_size(w,h): WM clamps natively */
             (void)rd_i32(&r); (void)rd_i32(&r);
             if (!r.ok)
                 ERR_METHOD(s, id);

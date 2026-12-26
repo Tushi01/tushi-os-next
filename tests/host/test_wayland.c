@@ -223,7 +223,7 @@ int main(void)
 
     /* surface(8), xdg_surface(9), toplevel(10), title */
     m_begin(&m, 3, 0); m_u32(&m, 8); m_send(&srv, &m);
-    m_begin(&m, 5, 1); m_u32(&m, 9); m_u32(&m, 8); m_send(&srv, &m);
+    m_begin(&m, 5, 2); m_u32(&m, 9); m_u32(&m, 8); m_send(&srv, &m);
     m_begin(&m, 9, 1); m_u32(&m, 10); m_send(&srv, &m);
     n = scan_events(evs, 256);
     const event_t *tc = find_ev(evs, n, 10, 0);
@@ -269,7 +269,7 @@ int main(void)
             m_u32(&m, binds[i].id); m_send(&s2, &m);
         }
         m_begin(&m, 3, 0); m_u32(&m, 8); m_send(&s2, &m);
-        m_begin(&m, 5, 1); m_u32(&m, 9); m_u32(&m, 8); m_send(&s2, &m);
+        m_begin(&m, 5, 2); m_u32(&m, 9); m_u32(&m, 8); m_send(&s2, &m);
         m_begin(&m, 9, 1); m_u32(&m, 10); m_send(&s2, &m);
         wl_server_feed_fd(&s2, 7);
         m_begin(&m, 4, 0); m_u32(&m, 11); m_u32(&m, 480 * 320 * 4);
@@ -329,7 +329,7 @@ int main(void)
           arg_u32(mot, 1) == (11u << 8) && arg_u32(mot, 2) == (21u << 8));
 
     /* ping/pong */
-    m_begin(&m, 5, 2); m_u32(&m, 999); m_send(&srv, &m);
+    m_begin(&m, 5, 3); m_u32(&m, 999); m_send(&srv, &m);
     wl_server_ping(&srv);
     n = scan_events(evs, 256);
     CHECK("ping", find_ev(evs, n, 5, 0) != NULL);
