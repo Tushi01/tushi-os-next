@@ -1546,14 +1546,24 @@ static int64_t linux_dispatch(syscall_frame_t *f)
             return -L_ENOSYS;
         if (!(flags & 0x02)) /* MAP_PRIVATE required */
             return -L_EINVAL;
-        if (flags & ~(uint64_t)(0x02 | 0x10 | 0x20 | 0x4000 |
+        if (flags & ~(uint64_t)(0x02 | 0x10 | 0x20 | 0x800 |
+                                0x1000 | 0x2000 | 0x4000 |
                                 0x8000 | 0x20000 | 0x100000))
             return -L_EINVAL; /* unknown flag: PRIVATE/FIXED/
-                                 ANON/NORESERVE/POPULATE/STACK/
-                                 FIXED_NOREPLACE accepted;
-                                 NORESERVE/POPULATE/STACK are
-                                 advisory here (pages are always
-                                 committed present, declared) */
+                                 ANON/DENYWRITE/EXECUTABLE/
+                                 LOCKED/NORESERVE/POPULATE/
+                                 STACK/FIXED_NOREPLACE accepted;
+                                 NORESERVE/POPULATE/STACK/LOCKED
+                                 are advisory here (pages are
+                                 always committed present,
+                                 declared). DENYWRITE/EXECUTABLE
+                                 (glibc ld-linux MAP_COPY segment
+                                 mappings, SWARM track C): the
+                                 mapping is a private copy, so
+                                 writes never reach the file;
+                                 deny-write enforcement on the
+                                 file itself is NOT modelled,
+                                 declared. */
         if (prot & ~(uint64_t)7)
             return -L_EINVAL; /* PROT_GROWS* unsupported */
         uint64_t nprot = 0;
@@ -2982,6 +2992,145 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         return linux_err(process_mremap(a1, a2, a3, a4));
     case 28: /* madvise */
         return linux_err(process_madvise(a1, a2, a3));
+    case 27: /* mincore (SWARM track C: grep-sys residency
+                probe; real present-bit walk in process.c) */
+        return linux_err(process_mincore(a1, a2, a3));
+    case 326: { /* copy_file_range (SWARM track C): real copy
+                   between regular files via pread/pwrite on
+                   pinned fds. flags must be 0 (EINVAL else,
+                   like Linux). NULL offsets use and advance
+                   the fd offsets; explicit offsets leave them
+                   untouched and are updated in place. Short
+                   counts are returned (cap 1 MiB per call,
+                   declared; Linux also returns short). Same
+                   inode overlapping ranges = EINVAL. Append
+                   out-fd with explicit offset = EBADF. */
+        if (a6 != 0)
+            return -L_EINVAL;
+        int fd_in = linux_fd_arg(t, a1);
+        int fd_out = linux_fd_arg(t, a3);
+        if (fd_in < 0 || fd_out < 0)
+            return -L_EBADF;
+        int idx_in = fd_pin(t, fd_in, NULL);
+        if (idx_in == FD_CLOSED)
+            return -L_EBADF;
+        if (idx_in < 0) { /* console/pipe: not a regular file */
+            fd_unpin(idx_in);
+            return -L_EINVAL;
+        }
+        int idx_out = fd_pin(t, fd_out, NULL);
+        if (idx_out == FD_CLOSED) {
+            fd_unpin(idx_in);
+            return -L_EBADF;
+        }
+        if (idx_out < 0) {
+            fd_unpin(idx_out);
+            fd_unpin(idx_in);
+            return -L_EINVAL;
+        }
+        int64_t rc = -L_EINVAL;
+        tushi_stat_t st_in, st_out;
+        int info_in = vfs_fd_info_idx(idx_in);
+        int info_out = vfs_fd_info_idx(idx_out);
+        if (info_in < 0 || info_out < 0 ||
+            !(info_in & 1) || !(info_out & 2))
+            rc = -L_EBADF; /* not open for read/write resp. */
+        else if (vfs_fstat_idx(idx_in, &st_in) != 0 ||
+                 vfs_fstat_idx(idx_out, &st_out) != 0)
+            rc = -L_EBADF;
+        else if (st_in.is_dir || st_out.is_dir)
+            rc = -L_EISDIR;
+        else if ((info_out & 8) && a4 != 0)
+            rc = -L_EBADF; /* O_APPEND + explicit offset */
+        else {
+            int64_t off_in, off_out;
+            int bad = 0;
+            if (a2) {
+                if (copy_from_user(&off_in, a2, 8) != 0)
+                    bad = 1;
+            } else
+                off_in = vfs_seek_idx(idx_in, 0, TUSHI_SEEK_CUR);
+            if (!bad && a4) {
+                if (copy_from_user(&off_out, a4, 8) != 0)
+                    bad = 1;
+            } else if (!bad)
+                off_out = (info_out & 8)
+                              ? (int64_t)st_out.size
+                              : vfs_seek_idx(idx_out, 0,
+                                             TUSHI_SEEK_CUR);
+            if (bad)
+                rc = -L_EFAULT;
+            else if (off_in < 0 || off_out < 0)
+                rc = -L_EINVAL;
+            else if (off_in > (int64_t)1 << 30 ||
+                     off_out > (int64_t)1 << 30)
+                rc = -27; /* EFBIG: beyond any TushiFS file
+                             (also keeps off+done overflow-free) */
+            else if (st_in.inode == st_out.inode && a5 != 0 &&
+                     (unsigned __int128)(uint64_t)off_in <
+                         (unsigned __int128)(uint64_t)off_out + a5 &&
+                     (unsigned __int128)(uint64_t)off_out <
+                         (unsigned __int128)(uint64_t)off_in + a5)
+                rc = -L_EINVAL; /* overlapping same-file copy */
+            else {
+                uint64_t want = a5;
+                if (want > 1024ULL * 1024)
+                    want = 1024ULL * 1024;
+                uint8_t buf[4096];
+                uint64_t done = 0;
+                rc = 0;
+                while (done < want) {
+                    uint64_t chunk = want - done;
+                    if (chunk > sizeof(buf))
+                        chunk = sizeof(buf);
+                    int64_t got = vfs_pread_idx(
+                        idx_in, buf, chunk,
+                        (uint64_t)off_in + done);
+                    if (got < 0) {
+                        rc = done ? (int64_t)done
+                                  : linux_err(got);
+                        break;
+                    }
+                    if (got == 0)
+                        break; /* EOF */
+                    int64_t put = vfs_pwrite_idx(
+                        idx_out, buf, (uint64_t)got,
+                        (uint64_t)off_out + done);
+                    if (put < 0) {
+                        rc = done ? (int64_t)done
+                                  : linux_err(put);
+                        break;
+                    }
+                    done += (uint64_t)put;
+                    if (put < got)
+                        break;
+                }
+                if (rc == 0)
+                    rc = (int64_t)done;
+                if (done > 0) {
+                    if (a2) {
+                        int64_t v = off_in + (int64_t)done;
+                        if (copy_to_user(a2, &v, 8) != 0)
+                            rc = -L_EFAULT;
+                    } else
+                        vfs_seek_idx(idx_in,
+                                     off_in + (int64_t)done,
+                                     TUSHI_SEEK_SET);
+                    if (a4) {
+                        int64_t v = off_out + (int64_t)done;
+                        if (copy_to_user(a4, &v, 8) != 0)
+                            rc = -L_EFAULT;
+                    } else if (!(info_out & 8))
+                        vfs_seek_idx(idx_out,
+                                     off_out + (int64_t)done,
+                                     TUSHI_SEEK_SET);
+                }
+            }
+        }
+        fd_unpin(idx_out);
+        fd_unpin(idx_in);
+        return rc;
+    }
     case 98: { /* getrusage: cpu time real, rest zero declared.
                    who: 0 SELF, 1 THREAD (= self here, cpu_ticks
                    is per-thread), -1 CHILDREN (accumulated at

@@ -100,6 +100,32 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
   image containing `/bin/busybox` must comply with GPL-2.0 for
   that binary (source offer = the pinned tarball + fragment +
   build script above).
+## glibc and system binaries (runtime, build-time only)
+
+- What (SWARM track C): `ld-linux-x86-64.so.2`, `libc.so.6`,
+  `libpcre2-8.so.0`, `libacl.so.1`, `libselinux.so.1` and the
+  unmodified system programs `/usr/bin/sed` and
+  `/usr/bin/grep` are copied from the build host (Ubuntu
+  24.04, glibc 2.39) into `build/` and the TushiFS disk image
+  (`/lib64/`, `/lib/x86_64-linux-gnu/`, `/bin/sed-sys`,
+  `/bin/grep-sys`) at build time by the Makefile
+  (`GLIBC_*` paths configurable). Test applications in
+  `tests/linux-compat/glibc/` are compiled with the host gcc
+  against the host glibc.
+- Not committed: no glibc/system binary or source is in this
+  repository; a build without the host files fails loudly
+  with install instructions. `make glibc-verify` checks the
+  copies are byte-identical to the host files.
+- Licenses: glibc (ld-linux + libc.so.6) is
+  LGPL-2.1-or-later; libacl is LGPL-2.1-or-later; libselinux
+  is public domain; libpcre2 is BSD-3-Clause; GNU sed and
+  GNU grep are GPL-3.0-or-later. Redistributing a built disk
+  image therefore redistributes those binaries under their
+  respective licenses: keep this notice with the image
+  (`make release` ships this file next to the images) and
+  honour the corresponding source-availability obligations
+  of the LGPL/GPL components (sources are the unmodified
+  Ubuntu 24.04 packages libc6, libacl1, sed, grep).
 
 Everything else in the tree (kernel, bootloader, ld-tushi,
 libtushilinux, drivers, apps) is original code under the

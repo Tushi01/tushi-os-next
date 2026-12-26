@@ -3229,6 +3229,49 @@ int process_madvise(uint64_t addr, uint64_t len, uint64_t advice)
     return 0;
 }
 
+/* Linux mincore (SWARM track C): glibc grep probes residency of
+ * its mmap'ed input. Pages here are always committed present
+ * when mapped with prot != 0; a PROT_NONE reservation is mapped
+ * USER but non-present and honestly reports 0. An unmapped page
+ * anywhere in the range fails the whole call with ENOMEM, like
+ * Linux. vec is written in chunks; a sibling munmap racing the
+ * walk can only turn a later page into ENOMEM, never corrupt. */
+int process_mincore(uint64_t addr, uint64_t len, uint64_t vec)
+{
+    task_t *t = task_current();
+    if (!t->is_user)
+        return -TUSHI_EPERM;
+    if ((addr & (PAGE - 1)) != 0 || (int64_t)len < 0)
+        return -TUSHI_EINVAL;
+    if (len == 0)
+        return 0;
+    if (!tushi_user_range_ok(addr, len))
+        return -TUSHI_ENOMEM;
+    uint64_t pages = (len + PAGE - 1) / PAGE;
+    if (!user_range_writable(vec, pages))
+        return -TUSHI_EFAULT;
+    process_t *p = t->proc;
+    vmm_t v;
+    proc_vmm(p, &v);
+    uint8_t out[512];
+    for (uint64_t base = 0; base < pages; base += sizeof(out)) {
+        uint64_t n = pages - base;
+        if (n > sizeof(out))
+            n = sizeof(out);
+        for (uint64_t i = 0; i < n; i++) {
+            uint64_t pte = 0;
+            if (vmm_walk_leaf(&v, addr + (base + i) * PAGE,
+                              &pte) != 0 ||
+                !(pte & VMM_USER))
+                return -TUSHI_ENOMEM;
+            out[i] = (pte & VMM_PRESENT) ? 1 : 0;
+        }
+        if (copy_to_user(vec + base, out, n) != 0)
+            return -TUSHI_EFAULT;
+    }
+    return 0;
+}
+
 int64_t process_mremap(uint64_t addr, uint64_t old_len,
                        uint64_t new_len, uint64_t flags)
 {

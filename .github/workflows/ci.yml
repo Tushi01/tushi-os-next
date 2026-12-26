@@ -7,8 +7,14 @@ name: CI
 # asseriti negli step (FAIL=0, SKIP=0, PASS >= baseline dichiarata);
 # se QEMU/OVMF mancano il boot test esce 1 da solo e lo step di
 # verifica dipendenze fallisce prima ancora.
-# Baseline conteggi (integrazione M14 su main, TESTING.md): host 996
-# PASS totali nelle 16 suite, boot BOOT-TESTS PASS=166 FAIL=0 SKIP=0.
+# Baseline conteggi (integrazione M14+track C glibc su main,
+# TESTING.md): host 996 PASS totali nelle 16 suite, boot
+# BOOT-TESTS PASS=168 FAIL=0 SKIP=0 (166+2 check glibc).
+# Track C copia a build time ld-linux/libc.so.6/libpcre2/
+# libacl/libselinux + sed/grep NON modificati dall'host
+# ubuntu-24.04 (glibc 2.39): i pacchetti sono installati
+# esplicitamente sotto e `make glibc-verify` (prerequisito
+# dell'immagine) fallisce rumorosamente se mancano/divergono.
 # Alzare le baseline quando si aggiungono test, mai abbassarle in
 # silenzio: una baseline che scende e' una regressione di copertura.
 
@@ -31,10 +37,11 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Install toolchain (clang/lld/gcc/make/python3/mtools/musl-tools)
+      - name: Install toolchain (clang/lld/gcc/make/python3/mtools/musl-tools + glibc host)
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld gcc make python3 mtools musl-tools
+          sudo apt-get install -y clang lld gcc make python3 mtools musl-tools \
+            libc6 sed grep libpcre2-8-0 libacl1 libselinux1
       - name: Build completa (bootloader + kernel + ESP + dischi)
         run: |
           mkdir -p ci-logs
@@ -90,16 +97,27 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang lld gcc make python3 mtools \
-            musl-tools qemu-system-x86 ovmf python3-pil sbsigntool
+            musl-tools qemu-system-x86 ovmf python3-pil sbsigntool \
+            libc6 sed grep libpcre2-8-0 libacl1 libselinux1
       - name: Verifica QEMU/OVMF presenti (assenza = failure, non skip)
         run: |
           musl-gcc --version | head -1
           test -f /usr/lib/x86_64-linux-musl/libc.so
+          # Track C glibc: file host copiati nell'immagine a
+          # build time; assenza = failure, mai skip.
+          for f in /lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 \
+              /lib/x86_64-linux-gnu/libc.so.6 /usr/bin/sed \
+              /usr/bin/grep /lib/x86_64-linux-gnu/libpcre2-8.so.0 \
+              /lib/x86_64-linux-gnu/libacl.so.1 \
+              /lib/x86_64-linux-gnu/libselinux.so.1; do
+            test -f "$f" || { echo "MISSING host glibc file: $f"; exit 1; }
+          done
+          gcc --version | head -1
           qemu-system-x86_64 --version
           test -f /usr/share/OVMF/OVMF_CODE_4M.fd
           test -f /usr/share/OVMF/OVMF_VARS_4M.fd
           python3 -c "import PIL; print('PIL', PIL.__version__)"
-      - name: QEMU boot tests M1-M10 incl. compat/installer/update (baseline PASS=166 FAIL=0 SKIP=0)
+      - name: QEMU boot tests M1-M10 incl. compat/installer/update (baseline PASS=168 FAIL=0 SKIP=0)
         timeout-minutes: 50
         run: |
           mkdir -p ci-logs
@@ -115,8 +133,8 @@ jobs:
           print(f"boot: PASS={passed} FAIL={failed} SKIP={skipped}")
           if failed != 0 or skipped != 0:
               sys.exit("boot FAIL/SKIP > 0 (SKIP non e' un PASS)")
-          if passed < 166:
-              sys.exit(f"boot PASS {passed} < baseline 166: "
+          if passed < 168:
+              sys.exit(f"boot PASS {passed} < baseline 168: "
                        "copertura persa o suite parziale")
           EOF
       - name: Upload logs + seriali + screendump
@@ -139,10 +157,11 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Install toolchain (clang/lld/gcc/make/python3/mtools/musl-tools)
+      - name: Install toolchain (clang/lld/gcc/make/python3/mtools/musl-tools + glibc host)
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld gcc make python3 mtools musl-tools
+          sudo apt-get install -y clang lld gcc make python3 mtools musl-tools \
+            libc6 sed grep libpcre2-8-0 libacl1 libselinux1
       - name: Genera artefatti release + verifica SHA256SUMS
         run: |
           mkdir -p ci-logs

@@ -246,6 +246,10 @@ int process_fd_limit(task_t *t);
  * for real; NORMAL/RANDOM/SEQUENTIAL/WILLNEED are advisory
  * no-ops; anything else EINVAL. */
 int process_madvise(uint64_t addr, uint64_t len, uint64_t advice);
+/* Linux mincore (SWARM track C, grep-sys): vec[i] bit0 = page
+ * present in RAM. Unmapped page in range = -TUSHI_ENOMEM,
+ * unaligned addr = -TUSHI_EINVAL, bad vec = -TUSHI_EFAULT. */
+int process_mincore(uint64_t addr, uint64_t len, uint64_t vec);
 /* Linux mremap (M12) for mmap-arena ranges: shrink in place,
  * grow by move+copy (MREMAP_MAYMOVE required to grow). */
 int64_t process_mremap(uint64_t addr, uint64_t old_len,

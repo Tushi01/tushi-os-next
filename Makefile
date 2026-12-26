@@ -513,6 +513,106 @@ $(BUILD)/compat/busybox: $(BUSYBOX_DIR)/build-busybox.sh \
 	mkdir -p $(dir $@)
 	MUSL_CC="$(MUSL_CC)" $(BUSYBOX_DIR)/build-busybox.sh \
 	    $@ $(BUILD)/busybox-cache
+# --- SWARM track C: real glibc prototype (HOTSPOT: Makefile) ---
+# Apps in tests/linux-compat/glibc/ compiled UNMODIFIED with the
+# host gcc against host glibc (Ubuntu 24.04, glibc 2.39):
+# PT_INTERP /lib64/ld-linux-x86-64.so.2, DT_NEEDED libc.so.6.
+# No glibc/system binary is committed: ld-linux, libc.so.6,
+# libpcre2 and the unmodified system sed/grep are copied from
+# the host into build/ and the disk image at build time
+# (/lib64/ld-linux-x86-64.so.2, /lib/x86_64-linux-gnu/*.so --
+# ld-linux's own trusted search dirs). License: glibc is
+# LGPL-2.1-or-later, libpcre2 BSD-3-Clause, sed/grep GPL-3.0;
+# declared in docs/THIRD-PARTY.md, shipped by make release.
+# Missing host files = loud failure, never a silent skip.
+GLIBC_CC    ?= gcc
+GLIBC_LD    ?= /lib/x86_64-linux-gnu/ld-linux-x86-64.so.2
+GLIBC_LIBC  ?= /lib/x86_64-linux-gnu/libc.so.6
+GLIBC_SED   ?= /usr/bin/sed
+GLIBC_GREP  ?= /usr/bin/grep
+GLIBC_PCRE2 ?= /lib/x86_64-linux-gnu/libpcre2-8.so.0
+GLIBC_ACL   ?= /lib/x86_64-linux-gnu/libacl.so.1
+GLIBC_SELINUX ?= /lib/x86_64-linux-gnu/libselinux.so.1
+GLIBC_SRC   := tests/linux-compat/glibc
+GLIBC_CFLAGS := -O2 -Wall -Wextra -Werror
+GLIBC_APPS  := glibc-hello glibc-fileio glibc-pthread
+GLIBC_HOST_DEPS := $(shell command -v $(GLIBC_CC) 2>/dev/null) \
+    $(wildcard $(GLIBC_LD) $(GLIBC_LIBC) $(GLIBC_SED) \
+               $(GLIBC_GREP) $(GLIBC_PCRE2) $(GLIBC_ACL) \
+               $(GLIBC_SELINUX))
+
+.PHONY: glibc-toolchain-check
+glibc-toolchain-check:
+	@command -v $(GLIBC_CC) >/dev/null 2>&1 || { \
+	    echo "ERROR: $(GLIBC_CC) not found. glibc apps need"; \
+	    echo "the host gcc + glibc (Ubuntu 24.04):"; \
+	    echo "  sudo apt-get install -y gcc libc6 sed grep"; \
+	    exit 1; }
+	@for f in "$(GLIBC_LD)" "$(GLIBC_LIBC)" "$(GLIBC_SED)" \
+	    "$(GLIBC_GREP)" "$(GLIBC_PCRE2)" "$(GLIBC_ACL)" \
+	    "$(GLIBC_SELINUX)"; do \
+	    test -f "$$f" || { \
+	        echo "ERROR: host glibc/system file not found: $$f"; \
+	        echo "  sudo apt-get install -y gcc libc6 sed grep libpcre2-8-0"; \
+	        echo "(or set GLIBC_LD/GLIBC_LIBC/GLIBC_SED/GLIBC_GREP/GLIBC_PCRE2)"; \
+	        exit 1; }; \
+	done
+
+define GLIBC_APP_RULE
+$(BUILD)/compat/$(1): $(GLIBC_SRC)/$(2).c $(GLIBC_SRC)/glibc_common.h \
+    $(GLIBC_HOST_DEPS) | glibc-toolchain-check $(BUILD)
+	mkdir -p $$(dir $$@)
+	$(GLIBC_CC) $(GLIBC_CFLAGS) -o $$@ $(GLIBC_SRC)/$(2).c
+endef
+$(eval $(call GLIBC_APP_RULE,glibc-hello,glibc_hello))
+$(eval $(call GLIBC_APP_RULE,glibc-fileio,glibc_fileio))
+$(eval $(call GLIBC_APP_RULE,glibc-pthread,glibc_pthread))
+# Unmodified system binaries + runtime libraries, copied from
+# the host at build time (cp follows symlinks: real bytes).
+$(BUILD)/compat/glibc/ld-linux-x86-64.so.2: $(wildcard $(GLIBC_LD)) \
+    | glibc-toolchain-check $(BUILD)
+	mkdir -p $(dir $@)
+	cp "$(GLIBC_LD)" $@
+$(BUILD)/compat/glibc/libc.so.6: $(wildcard $(GLIBC_LIBC)) \
+    | glibc-toolchain-check $(BUILD)
+	mkdir -p $(dir $@)
+	cp "$(GLIBC_LIBC)" $@
+$(BUILD)/compat/glibc/libpcre2-8.so.0: $(wildcard $(GLIBC_PCRE2)) \
+    | glibc-toolchain-check $(BUILD)
+	mkdir -p $(dir $@)
+	cp "$(GLIBC_PCRE2)" $@
+$(BUILD)/compat/glibc/libacl.so.1: $(wildcard $(GLIBC_ACL)) \
+    | glibc-toolchain-check $(BUILD)
+	mkdir -p $(dir $@)
+	cp "$(GLIBC_ACL)" $@
+$(BUILD)/compat/glibc/libselinux.so.1: $(wildcard $(GLIBC_SELINUX)) \
+    | glibc-toolchain-check $(BUILD)
+	mkdir -p $(dir $@)
+	cp "$(GLIBC_SELINUX)" $@
+$(BUILD)/compat/sed-sys: $(wildcard $(GLIBC_SED)) \
+    | glibc-toolchain-check $(BUILD)
+	mkdir -p $(dir $@)
+	cp "$(GLIBC_SED)" $@
+$(BUILD)/compat/grep-sys: $(wildcard $(GLIBC_GREP)) \
+    | glibc-toolchain-check $(BUILD)
+	mkdir -p $(dir $@)
+	cp "$(GLIBC_GREP)" $@
+GLIBC_IMAGE_FILES := $(addprefix $(BUILD)/compat/,$(GLIBC_APPS)) \
+    $(BUILD)/compat/sed-sys $(BUILD)/compat/grep-sys \
+    $(BUILD)/compat/glibc/ld-linux-x86-64.so.2 \
+    $(BUILD)/compat/glibc/libc.so.6 \
+    $(BUILD)/compat/glibc/libpcre2-8.so.0 \
+    $(BUILD)/compat/glibc/libacl.so.1 \
+    $(BUILD)/compat/glibc/libselinux.so.1
+.PHONY: glibc-verify
+glibc-verify: $(GLIBC_IMAGE_FILES) \
+    $(GLIBC_SRC)/verify_glibc.py | glibc-toolchain-check
+	$(PYTHON) $(GLIBC_SRC)/verify_glibc.py \
+	    --build-dir $(BUILD)/compat \
+	    --glibc-ld "$(GLIBC_LD)" --glibc-libc "$(GLIBC_LIBC)" \
+	    --sys-sed "$(GLIBC_SED)" --sys-grep "$(GLIBC_GREP)" \
+	    --sys-pcre2 "$(GLIBC_PCRE2)" --sys-acl "$(GLIBC_ACL)" \
+	    --sys-selinux "$(GLIBC_SELINUX)"
 
 $(BUILD)/compat/user32.obj: compat/windows/user32.c \
     compat/windows/user32.h compat/windows/win32.h | $(BUILD)
@@ -633,7 +733,8 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(BUILD)/compat/interp-loadmin.so.1 musl-verify \
     $(APPS_BINS) tests/linux-compat/apps/lua_selftest.lua \
     $(BUILD)/compat/busybox \
-    tests/linux-compat/busybox/busybox-test.sh
+    tests/linux-compat/busybox/busybox-test.sh \
+    $(GLIBC_IMAGE_FILES) glibc-verify
 	./$(BUILD)/mkimage $@ \
 	    $(BUILD)/apps/hello:/bin/hello \
 	    $(BUILD)/apps/sh:/bin/sh \
@@ -686,6 +787,16 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     tests/linux-compat/apps/lua_selftest.lua:/usr/share/lua/selftest.lua \
     $(BUILD)/compat/busybox:/bin/busybox \
     tests/linux-compat/busybox/busybox-test.sh:/etc/busybox-test.sh \
+    $(BUILD)/compat/glibc-hello:/bin/glibc-hello \
+    $(BUILD)/compat/glibc-fileio:/bin/glibc-fileio \
+    $(BUILD)/compat/glibc-pthread:/bin/glibc-pthread \
+    $(BUILD)/compat/sed-sys:/bin/sed-sys \
+    $(BUILD)/compat/grep-sys:/bin/grep-sys \
+    $(BUILD)/compat/glibc/ld-linux-x86-64.so.2:/lib64/ld-linux-x86-64.so.2 \
+    $(BUILD)/compat/glibc/libc.so.6:/lib/x86_64-linux-gnu/libc.so.6 \
+    $(BUILD)/compat/glibc/libpcre2-8.so.0:/lib/x86_64-linux-gnu/libpcre2-8.so.0 \
+    $(BUILD)/compat/glibc/libacl.so.1:/lib/x86_64-linux-gnu/libacl.so.1 \
+    $(BUILD)/compat/glibc/libselinux.so.1:/lib/x86_64-linux-gnu/libselinux.so.1 \
     $(BUILD)/apps/desktop:/bin/desktop \
     $(BUILD)/apps/welcome:/bin/welcome \
     $(BUILD)/apps/demo:/bin/demo \

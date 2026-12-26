@@ -117,7 +117,8 @@ suo SA_RESTORER.
 
 ## Limiti runtime dichiarati
 
-glibc NOT TESTED (solo audit sotto); MAP_SHARED ENOSYS (niente
+glibc provata solo per le app nominate sotto (track C);
+MAP_SHARED ENOSYS (niente
 tracking frame condiviso: pthread process-shared non provato);
 futex solo privati (processo, indirizzo), robust list
 memorizzata mai percorsa (owner-death non recuperata); niente
@@ -137,22 +138,69 @@ per la socket ABI NOT TESTED; pool 32 oggetti, dgram <=1024 B,
 ring stream 4 KiB, epoll 32 entry/maxevents 128, niente
 SCM_RIGHTS, epoll annidato EINVAL.
 
-## Audit glibc (solo requisiti, nessuna claim)
+## glibc reale (SWARM track C, 2026-12-25)
 
-Per eseguire glibc servirebbe, oltre a quanto musl gia' usa:
-ld-linux-x86-64.so.2 come PT_INTERP (il loader generalizzato lo
-accetterebbe come file), symbol versioning (GLIBC_x.y version
-need/def, gestito da ld-linux in ring 3), TLS con DTV e
-__tls_get_addr (ld-linux), syscall aggiuntive che glibc prova
-con fallback: clone3 (ENOSYS ok, fallback clone), rseq (ENOSYS
-ok), membarrier (QUERY=0 ok), set_robust_list (presente),
-prlimit (presente), sched_getaffinity (presente, CPU 0),
-getcpu/vDSO (assente: fallback syscall), statx (presente),
-faccessat2 (presente), copy_file_range/sendfile (ENOSYS,
-fallback read/write), getrandom (presente non crypto),
-arch_prctl (presente), sigaltstack (ENOSYS: glibc lo usa solo
-su richiesta app), tunables via env, /etc/ld.so.cache e
-/etc/localtime assenti (fallback dichiarati da glibc ma non
-provati), NSS/dlopen di moduli (fuori scope). Nessuna
-implementazione destabilizzante fatta per glibc in M13:
-**glibc NOT TESTED**, nessuna app glibc eseguita.
+App in `tests/linux-compat/glibc/` compilate NON modificate
+con gcc host contro glibc host (Ubuntu 24.04, glibc 2.39):
+PT_INTERP `/lib64/ld-linux-x86-64.so.2`, DT_NEEDED
+`libc.so.6`, symbol versioning GLIBC_2.x. Nessun blob nel
+repo: `ld-linux-x86-64.so.2`, `libc.so.6`, `libpcre2-8.so.0`,
+`libacl.so.1`, `libselinux.so.1` e i binari di sistema non
+modificati `/usr/bin/sed` + `/usr/bin/grep` sono copiati
+dall'host a build time in `build/` e nell'immagine
+(`/lib64/ld-linux-x86-64.so.2`,
+`/lib/x86_64-linux-gnu/*.so`: le trusted dir di ld-linux
+stesso, nessuna `/etc/ld.so.cache` presente e ld-linux
+ricade sulla ricerca per directory, provato). Licenze
+(LGPL/GPL/BSD/public domain) dichiarate in THIRD-PARTY.md,
+spedita da `make release`. `make glibc-verify` (prerequisito
+dell'immagine): PT_INTERP esatto, DT_NEEDED attesi, copie
+byte-identiche all'host (anti-stale come musl). Assenza
+file host = failure rumoroso, mai skip.
+
+Cosa fa ld-linux in ring 3 (il kernel non interpreta nulla):
+self-reloc (RELR/RELATIVE), apertura DT_NEEDED nelle trusted
+dir, mapping segmenti con MAP_PRIVATE|MAP_DENYWRITE|
+MAP_EXECUTABLE (MAP_COPY) + MAP_FIXED sopra una reservation
+PROT_NONE, reloc RELA/GOT/PLT lazy, IRELATIVE/IFUNC
+(multiarch memcpy/strlen/strtod provati), symbol versioning
+need/def, TLS con DTV e `__tls_get_addr`, RELRO via mprotect
+(osservato su libc/ld-linux/exe), ctor/init array, poi
+`__libc_start_main`. Il kernel fornisce: PT_INTERP
+generalizzato (interp ET_DYN a bias 0x30000000, AT_BASE),
+auxv (AT_PHDR/ENTRY/BASE/RANDOM/HWCAP/PAGESZ/UID...; niente
+AT_SYSINFO_EHDR: nessun vDSO, glibc ricade sulle syscall,
+provato), arch_prctl SET_FS, set_tid_address,
+set_robust_list, prlimit64, sched_getaffinity (CPU 0),
+getrandom (non crypto), statx/faccessat2 presenti.
+
+Fix guidati da glibc (track C): mmap accetta
+MAP_DENYWRITE/MAP_EXECUTABLE/MAP_LOCKED (prima EINVAL:
+"failed to map segment from shared object" di ld-linux;
+copia privata, deny-write sul file non modellato,
+dichiarato); mincore (27) vero, walk PTE present-bit
+(grep-sys lo sonda sul suo mmap di input; prima ENOSYS
+ripetuto); copy_file_range (326) vero tra file regolari
+(pread/pwrite su fd pinnati, offset NULL/espliciti,
+overlap stesso inode EINVAL, cap 1 MiB/chiamata
+dichiarato). uname integrato M14: `TushiOS 0.14.0 x86_64`
+accettato da glibc 2.39 (nessun "kernel too old": il check
+versione non scatta con sysname non-Linux), provato da
+glibc-hello (`GLIBC-UNAME TushiOS 0.14.0 x86_64` assertito
+in boot_test, coerente con BusyBox `uname -r` = 0.14.0).
+
+ENOSYS residui osservati con fallback provato (exit 0):
+statfs (137, sed-sys x2), sigaltstack (131, grep-sys x1).
+clone3/rseq ENOSYS espliciti e membarrier QUERY=0: fallback
+glibc a clone/niente, pthread provato. sendfile ENOSYS
+(fallback read/write dei caller, non esercitato da app
+nominata). /etc/ld.so.cache, /etc/localtime, locale archive assenti:
+fallback C locale provato da printf/%f e da sed/grep. /proc
+M14 presente (self/cmdline/stat/status, meminfo/cpuinfo/
+uptime/version/mounts; self/exe+fd+maps ENOENT dichiarato),
+non esercitato da app glibc nominate. NSS/dlopen di moduli glibc, tunables, IFUNC oltre
+quelli esercitati, stack main 32 KiB (glibc ci sta per le
+app nominate; thread stack da RLIMIT_STACK riportato):
+limiti dichiarati. Claim solo app nominate in
+LINUX_APPLICATION_MATRIX.md; nessuna claim generica
+"compatibile glibc".

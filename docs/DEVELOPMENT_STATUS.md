@@ -1,8 +1,8 @@
 # Development status
 
-Checkpoint M14 Userspace (2026-12-25), branch
-`feat/swarm-m14-userspace` da M13 `fee81f5`, commit locali,
-niente push/PR senza Tushi.
+Checkpoint integrazione track C glibc su main M14
+(2026-12-26), branch `feat/swarm-glibc` ribasato su main
+`435cef1`, commit locali, niente push/PR senza Tushi.
 
 ## Stato
 
@@ -16,7 +16,9 @@ niente push/PR senza Tushi.
   posix_spawn, prlimit set, affinity/robust/membarrier/rseq/
   clone3 onesti, alarm/setitimer, auxv completa. Dettaglio:
   LINUX_COMPATIBILITY_STATUS.md, matrice app in
-  LINUX_APPLICATION_MATRIX.md, glibc solo audit.
+  LINUX_APPLICATION_MATRIX.md. SWARM track C glibc:
+  ld-linux/libc.so.6 reali, app nominate 51-53 + sed/grep
+  di sistema non modificati exit 0 (LINUX_RUNTIME.md).
 - M13 baseline: host 969 PASS, boot 162/0/0.
 - M14: FHS completo (mkimage/installer/seed kernel), /dev
   null/zero/full/random/urandom/tty seriale, /proc reale
@@ -24,11 +26,13 @@ niente push/PR senza Tushi.
   mounts), symlink veri TushiFS+VFS (ELOOP/NOFOLLOW/lstat),
   sticky /tmp, app musl-userspace exit 46 in /usr/bin.
   Dettaglio: LINUX_COMPATIBILITY_STATUS.md.
-- Baseline integrate su main (fuzz+Lua/SQLite+BusyBox+IPC):
-  host 996 PASS (979+17), boot 166/0/0 (165+1 check
-  musl-userspace), 16 suite host.
-  CI installa musl-tools in tutti i job; assenza toolchain =
-  failure rumoroso, mai skip. Nessun blob musl nel repo.
+- Baseline integrate su main (fuzz+Lua/SQLite+BusyBox+IPC+M14)
+  + track C glibc: host 996 PASS, boot 168/0/0 (166+2 check
+  glibc), 16 suite host.
+  CI installa musl-tools + pacchetti host glibc (libc6/sed/
+  grep/libpcre2-8-0/libacl1/libselinux1) in tutti i job;
+  assenza toolchain/file host = failure rumoroso, mai skip.
+  Nessun blob musl/glibc nel repo.
 
 ## Prossimo gap: M15 Ecosystem
 
@@ -36,5 +40,5 @@ BusyBox musl statico e' gia' app nominata (main); coreutils
 musl nominate una a una, /proc/self/exe+fd
 se serve a ldso/BusyBox, getdents oltre 64 entry, fd oltre
 32 se BusyBox lo richiede, MAP_SHARED anonimo se
-process-shared richiesto, socket Linux solo se prioritizzato.
+process-shared richiesto, TCP esterno/slirp socket NOT TESTED.
 Prerequisiti M14 chiusi: FHS, /dev, /proc, symlink, sticky.

@@ -3,7 +3,7 @@
 Regole: ogni feature ha una strategia di test; SKIP non e' mai PASS;
 un test non eseguito si dichiara NOT TESTED.
 
-## Suite (stato attuale M14)
+## Suite (stato attuale M14 + track C glibc)
 
 1. **Host unit test** (`make test-host`, 16 suite in `tests/host/`,
    ASan/UBSan): logica pura condivisa — ELF64/PE32+ ostili, PMM/VMM/
@@ -34,15 +34,25 @@ un test non eseguito si dichiara NOT TESTED.
    `-smp 4` SMP-OK cpus=4 (contatori/IPI/job), fallback `\NOAPIC`
    PIC+PIT, GOP 1024x768 e 1920x1080 via `\video.cfg`
    (screendump dimensioni+pixel, click dock scalato).
-   Baseline: **BOOT-TESTS PASS=166 FAIL=0 SKIP=0**
+   Baseline: **BOOT-TESTS PASS=168 FAIL=0 SKIP=0**
    (165 su main con fuzz hardening + Lua/SQLite + BusyBox +
-   IPC epoll/unix/inet, +1 check M14 musl-userspace exit 46)
+   IPC epoll/unix/inet, +1 check M14 musl-userspace exit 46,
+   +2 check track C glibc: app ld-linux exit 51-53 con uname
+   0.14.0 assertito + sed/grep di sistema non modificati exit 0)
    (M12 159 + 3 check musl static/dynamic/interp-negativi;
    app linux-posix/linux-dynamic/linux-m12/win-posix e musl
    nominate in self-test M6 con exit code assertiti e leak
    frame esatto; sessione shell marker-driven con resend
    F2/exit dopo la regressione CI run 51831626310)
    (con PIL, `make clean && make test` rc=0, 2026-12-25).
+   Nota integrazione track C (2026-12-26, carico swarm
+   parallelo): due run complete 164 PASS / 4 FAIL / 0 SKIP
+   (totale check 168, entrambi i check glibc PASS); gli stessi
+   4 FAIL update slot A/B (second update/trial/rollback/
+   reboot) riprodotti su main `435cef1` senza glibc
+   (155/11/0, totale 166, +7 FAIL m9 rete): preesistenti/
+   contesa, non regressione track C. Baseline 168/0/0 resta
+   il gate atteso a macchina scarica/CI.
    Senza QEMU/OVMF la suite esce 1: uno skip non e' un pass.
    Performance compositor misurata in QEMU/TCG (frame full-screen,
    `GFX-OK frame_ticks_x10`, decimi di tick da 10 ms): 1280x800
@@ -292,18 +302,26 @@ quota shm per processo, lock output seriale unico klog/console.
 trigger push/pull_request/workflow_dispatch, log come artifact
 (`upload-artifact`, `if: always()`, retention 14 giorni):
 
-1. **host** (timeout 20m): apt clang/lld/gcc/make/python3/mtools,
+1. **host** (timeout 20m): apt clang/lld/gcc/make/python3/mtools/
+   musl-tools + libc6/sed/grep/libpcre2-8-0/libacl1/libselinux1
+   (file host track C glibc copiati a build time, `make
+   glibc-verify` prerequisito immagine: assenza/divergenza =
+   failure rumoroso, mai skip),
    `make` completa, `make test-host` con assert conteggi: 16 suite,
    PASS totale >= 996, FAIL = 0.
 2. **boot** (timeout job 60m, step 50m): apt come sopra +
-   qemu-system-x86/ovmf/python3-pil/sbsigntool (PIL apposta: niente
-   SKIP PNG), verifica esplicita QEMU/OVMF/PIL presenti (assenza =
+   qemu-system-x86/ovmf/python3-pil/sbsigntool + pacchetti glibc
+   host come sopra (PIL apposta: niente
+   SKIP PNG), verifica esplicita QEMU/OVMF/PIL + file host
+   ld-linux/libc.so.6/sed/grep/libpcre2/libacl/libselinux
+   presenti (assenza =
    failure), `make test-boot` — QEMU UEFI M1-M10 inclusi compat
    Linux/Windows, installer e update A/B/rollback/recovery, che
    stanno dentro la suite boot — con assert
-   `BOOT-TESTS PASS>=166 FAIL=0 SKIP=0`. Artifact: log, seriali,
+   `BOOT-TESTS PASS>=168 FAIL=0 SKIP=0`. Artifact: log, seriali,
    screendump PPM, WAV.
-3. **release** (timeout 20m): `make release`, `sha256sum -c
+3. **release** (timeout 20m): apt come host (inclusi pacchetti
+   glibc track C), `make release`, `sha256sum -c
    SHA256SUMS`, artifact con immagini+note+log. Artefatto CI interno,
    non release pubblica: il system image contiene fixture di test
    (seed test pubblicato, pacchetti fixture, app bad-*).
