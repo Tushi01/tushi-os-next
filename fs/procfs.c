@@ -202,6 +202,19 @@ static int thread_count(const task_t *t)
     return n ? n : 1;
 }
 
+/* comm is user-settable (prctl PR_SET_NAME): neutralise the
+ * stat field delimiters and control bytes so /proc/<pid>/stat
+ * and status stay parseable (audit swarm2 G). */
+static void o_comm(out_t *o, const char *s)
+{
+    for (int i = 0; s[i]; i++) {
+        char c = s[i];
+        if (c == '(' || c == ')' || (uint8_t)c < 0x20 ||
+            (uint8_t)c == 0x7f)
+            c = '?';
+        o_ch(o, c);
+    }
+}
 static void content_pidfile(task_t *t, int file, out_t *o)
 {
     process_t *p = t->is_user ? (process_t *)t->proc : NULL;
@@ -226,7 +239,7 @@ static void content_pidfile(task_t *t, int file, out_t *o)
          * mapped from scheduler priority. */
         o_i64(o, t->id);
         o_str(o, " (");
-        o_str(o, t->name);
+        o_comm(o, t->name);
         o_str(o, ") ");
         o_ch(o, state_char(t));
         o_ch(o, ' ');
@@ -253,7 +266,7 @@ static void content_pidfile(task_t *t, int file, out_t *o)
     }
     /* status */
     o_str(o, "Name:\t");
-    o_str(o, t->name);
+    o_comm(o, t->name);
     o_str(o, "\nState:\t");
     o_str(o, state_word(t));
     o_str(o, "\nPid:\t");

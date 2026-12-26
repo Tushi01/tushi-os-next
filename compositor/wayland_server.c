@@ -872,6 +872,13 @@ static void handle_message(wl_server_t *s, uint32_t id, uint16_t opcode,
                 ERR_METHOD(s, id);
                 return;
             }
+            /* Title reaches desktop printf/serial markers:
+             * strip control bytes so a client cannot forge
+             * log/marker lines (audit swarm2 G). */
+            for (int i = 0; title[i]; i++)
+                if ((uint8_t)title[i] < 0x20 ||
+                    (uint8_t)title[i] == 0x7f)
+                    title[i] = '?';
             memcpy(o->title, title, sizeof(o->title));
             wl_action_t act;
             memset(&act, 0, sizeof(act));

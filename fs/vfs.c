@@ -1639,7 +1639,8 @@ int vfs_fd_info_idx(int idx)
                (of->is_dir ? 4 : 0) | (of->append ? 8 : 0) |
                (of->kind == OF_DEV && of->dev_id == DEV_TTY
                     ? 16
-                    : 0);
+                    : 0) |
+               (of->kind != OF_REG ? 32 : 0); /* virtual proc/dev */
     mutex_unlock(&g_fs_mutex);
     return info;
 }

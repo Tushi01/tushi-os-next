@@ -68,7 +68,9 @@ void vfs_fd_unref(int idx);
 /* fstat by pinned index; 0 ok, negative TUSHI_E*. */
 int vfs_fstat_idx(int idx, tushi_stat_t *out);
 /* Access mode / kind of an open file: bit0 can_read, bit1
- * can_write, bit2 is_dir, bit3 append. -1 when not open. */
+ * can_write, bit2 is_dir, bit3 append, bit4 /dev/tty,
+ * bit5 virtual (/proc or /dev overlay, not a regular file).
+ * -1 when not open. */
 int vfs_fd_info_idx(int idx);
 /* pread into a kernel buffer (mmap file-backed, getdents):
  * does not move the fd offset. Returns bytes or negative. */
