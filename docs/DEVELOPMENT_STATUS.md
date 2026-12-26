@@ -16,7 +16,9 @@ niente push/PR senza Tushi.
   posix_spawn, prlimit set, affinity/robust/membarrier/rseq/
   clone3 onesti, alarm/setitimer, auxv completa. Dettaglio:
   LINUX_COMPATIBILITY_STATUS.md, matrice app in
-  LINUX_APPLICATION_MATRIX.md, glibc solo audit.
+  LINUX_APPLICATION_MATRIX.md. SWARM track C glibc:
+  ld-linux/libc.so.6 reali, app nominate 51-53 + sed/grep
+  di sistema non modificati exit 0 (LINUX_RUNTIME.md).
 - M13 baseline: host 969 PASS, boot 162/0/0.
 - M14: FHS completo (mkimage/installer/seed kernel), /dev
   null/zero/full/random/urandom/tty seriale, /proc reale
@@ -24,9 +26,9 @@ niente push/PR senza Tushi.
   mounts), symlink veri TushiFS+VFS (ELOOP/NOFOLLOW/lstat),
   sticky /tmp, app musl-userspace exit 46 in /usr/bin.
   Dettaglio: LINUX_COMPATIBILITY_STATUS.md.
-- Baseline integrate su main (fuzz+Lua/SQLite+BusyBox+IPC):
-  host 996 PASS (979+17), boot 166/0/0 (165+1 check
-  musl-userspace), 16 suite host.
+- Baseline integrate su main (fuzz+Lua/SQLite+BusyBox+IPC+M14)
+  + track C glibc: host 996 PASS, boot 168/0/0 (166+2 check
+  glibc), 16 suite host.
   CI installa musl-tools in tutti i job; assenza toolchain =
   failure rumoroso, mai skip. Nessun blob musl nel repo.
 
