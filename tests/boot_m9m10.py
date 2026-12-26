@@ -958,7 +958,10 @@ def run_m9_m10(check, build, find_ovmf, read_ppm, esp, disk):
         q.shell_commands(["admin installer 1 --yes tushi --with-test-update-fixtures"],
                          FULL_BOOT_TIMEOUT)  # waits out full self-test boot to prompt
         ok = q.wait("INSTALL-OK", 180)  # swarm CPU contention; installer alone ~9s post-prompt
-        check("m10: installer completes", ok, q.serial()[-800:])
+        serial = q.serial()
+        check("m10: installer completes + linux userspace payload",
+              ok and "linux userspace installed" in serial
+              and "installer: payload" in serial, serial[-800:])
     finally:
         q.close()
 
@@ -1021,6 +1024,33 @@ def run_m9_m10(check, build, find_ovmf, read_ppm, esp, disk):
           "bad-elf" not in serial and
           "win-bad" not in serial,
           serial[-1200:])
+    # SWARM3 track D: the INSTALLED disk carries the real Linux
+    # userspace. Reboot from the installed disk alone (no live
+    # media in this QEMU) and run the shipped check script as
+    # uid 1000: BusyBox applet links, ash, /proc+/dev, GNU
+    # make/tar/gzip, curl version, Lua selftest, SQLite DB,
+    # glibc sed/grep via installed ld-linux, ld-musl direct.
+    # Marker + exit 0 asserted; python3/zip are NOT installed
+    # (absent from live userspace, declared in docs).
+    serial, _ = installed_boot("installedlinux", commands=[
+        "run /bin/busybox sh /etc/installed-linux-check.sh",
+        "ls /bin",
+    ], wait_marker="INSTALLED-LINUX-OK")
+    check("installed: linux userspace runs from installed disk",
+          "INSTALLED-LINUX-OK" in serial
+          and "INSTALLED-LINUX-FAIL" not in serial
+          and "[exit 0]" in serial
+          and all(m in serial for m in [
+              "INSTALLED-ECHO-LINK-OK", "INSTALLED-ASH-OK",
+              "INSTALLED-PROC-OK", "INSTALLED-DEV-NULL-OK",
+              "INSTALLED-MAKE-OK", "INSTALLED-TAR-GZIP-OK",
+              "INSTALLED-CURL-OK", "INSTALLED-LUA-OK",
+              "INSTALLED-SQLITE-OK",
+              "INSTALLED-GLIBC-SED-OK",
+              "INSTALLED-GLIBC-GREP-OK",
+              "INSTALLED-LD-MUSL-OK"])
+          and "busybox" in serial and "sqlite3" in serial,
+          serial[-2000:])
     check("m10: installed screendump", shot is not None)
     if shot:
         w, h, px = read_ppm(shot)

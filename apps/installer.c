@@ -4,9 +4,13 @@
  *
  * DESTRUCTIVE to the target disk: writes a GPT with a 40 MiB ESP
  * (FAT32: EFI/BOOT/BOOTX64.EFI, KERNEL.ELF slot A, TUSHI.CFG) and a
- * TushiFS root partition with /bin, /lib, /etc and the initial user
- * config. Payloads come from the live filesystem (install dir for
- * bootloader+kernel, bin dir for the system). Refuses to run without
+ * TushiFS root partition with /bin, /lib, /etc, the initial user
+ * config and the real Linux userspace the live system carries
+ * (BusyBox + applet links, GNU make/tar/gzip, curl, Lua, SQLite,
+ * system sed/grep, ld-musl/libc.so, ld-linux + glibc libraries:
+ * SWARM3 track D). Payloads come from the live filesystem
+ * (install dir for bootloader+kernel, bin/lib dirs for the
+ * system). Refuses to run without
  * --yes (explicit confirmation), on the mounted root disk, or as
  * non-root (the kernel enforces root on raw disk syscalls too).
  * Only ever point this at a virtual disk you intend to erase. */
@@ -153,14 +157,165 @@ static const char *const system_files[] = {
      * images, an installed system never needs them. */
 };
 
+/* Real Linux userspace (SWARM3 track D): the same named apps
+ * the live image proves in the M6 self-test, copied so the
+ * INSTALLED system is a complete system, not a native-only
+ * shell. BusyBox 1.37.0 + GNU make/tar/gzip + curl (HTTP-only)
+ * + Lua 5.4.8 + SQLite 3.50.4 are static musl; sed-sys/grep-sys
+ * are the unmodified host glibc binaries. NOT installed, by
+ * declaration: python3 and zip/unzip do not exist in the live
+ * userspace at all (Python NOT TESTED in the matrix, BusyBox
+ * built without unzip), so the installer cannot copy them;
+ * test fixtures (musl-*, glibc-hello/fileio/pthread,
+ * sqlite-test, tools-httpd, busybox/tools test scripts) stay
+ * live-only. /bin/sh stays the native Tushi shell (session
+ * shell); BusyBox ash is /bin/ash and /bin/busybox sh. */
+struct payload_file { const char *path; int exec; };
+static const struct payload_file linux_files[] = {
+    {"/bin/busybox", 1}, {"/bin/make", 1}, {"/bin/tar", 1},
+    {"/bin/gzip", 1}, {"/bin/curl", 1}, {"/bin/lua", 1},
+    {"/bin/sqlite3", 1}, {"/bin/sed-sys", 1}, {"/bin/grep-sys", 1},
+    {"/usr/share/lua/selftest.lua", 0}, {NULL, 0}
+};
+
+/* BusyBox applet links (only applets compiled into the live
+ * BusyBox config fragment; each link is a real execve of
+ * /bin/busybox dispatched by argv[0]). "sh" is deliberately
+ * absent: /bin/sh is the native shell. */
+static const char *const busybox_applets[] = {
+    "ash", "echo", "ls", "cat", "mkdir", "rm", "cp", "mv",
+    "grep", "egrep", "fgrep", "sed", "wc", "head", "tail",
+    "printf", "test", "true", "false", "pwd", "env", "id",
+    "uname", "date", "tr", NULL
+};
+
 /* Compat runtime libraries (review: user32/dynamic loader were
  * live-only, so an installed system could not run win-gui or
- * dynamically linked Linux apps at all). Test apps/fixtures
- * (linux-posix, win-posix, testdll, ...) stay live-only. */
-static const char *const lib_files[] = {
-    "/lib/kernel32.dll", "/lib/user32.dll",
-    "/lib/ld-tushi.so.1", "/lib/libtushilinux.so.1", NULL
+ * dynamically linked Linux apps at all), plus the Linux dynamic
+ * loaders/libraries sed-sys/grep-sys and any musl-dynamic app
+ * need: ld-musl + libc.so (same bytes, as on live), ld-linux +
+ * glibc libc and the DT_NEEDED closure of sed/grep (pcre2 for
+ * grep, acl/selinux for both). Loaders/libc keep 0755 like the
+ * live image. Test apps/fixtures stay live-only. */
+static const struct payload_file lib_files[] = {
+    {"/lib/kernel32.dll", 0}, {"/lib/user32.dll", 0},
+    {"/lib/ld-tushi.so.1", 0}, {"/lib/libtushilinux.so.1", 0},
+    {"/lib/ld-musl-x86_64.so.1", 1}, {"/lib/libc.so", 1},
+    {"/lib64/ld-linux-x86-64.so.2", 1},
+    {"/lib/x86_64-linux-gnu/libc.so.6", 1},
+    {"/lib/x86_64-linux-gnu/libpcre2-8.so.0", 0},
+    {"/lib/x86_64-linux-gnu/libacl.so.1", 0},
+    {"/lib/x86_64-linux-gnu/libselinux.so.1", 0}, {NULL, 0}
 };
+
+/* Installed-system Linux check, written to
+ * /etc/installed-linux-check.sh and run after reboot from the
+ * installed disk by the boot test as:
+ *   run /bin/busybox sh /etc/installed-linux-check.sh
+ * (uid 1000). Every named app asserts output and exit code;
+ * success prints INSTALLED-LINUX-OK and exits 0, any failure
+ * prints INSTALLED-LINUX-FAIL <what> and exits 1. It is a
+ * shipped diagnostic, not a test fixture: it proves the
+ * installed userspace on the user's own disk. curl is
+ * version-only here (no server on an installed boot; the
+ * loopback fetch is proven on live), ld-musl is run directly
+ * (no dynamic-musl userspace app ships; static apps above). */
+static const char installed_check[] =
+    "#!/bin/busybox sh\n"
+    "BB=/bin/busybox\n"
+    "DIR=/home/installed-check\n"
+    "export HOME=/home PATH=/bin\n"
+    "fail() { echo \"INSTALLED-LINUX-FAIL $1\"; "
+    "cd /home 2>/dev/null; $BB rm -rf \"$DIR\" 2>/dev/null; "
+    "exit 1; }\n"
+    "eq() { [ \"$2\" = \"$3\" ] || "
+    "fail \"$1 expected=[$2] got=[$3]\"; "
+    "echo \"INSTALLED-$1-OK\"; }\n"
+    "# applet links dispatch by argv[0]\n"
+    "out=$(/bin/echo applet-echo) || fail echo-link-exit\n"
+    "eq ECHO-LINK applet-echo \"$out\"\n"
+    "out=$(/bin/uname -s) || fail uname-link-exit\n"
+    "eq UNAME-LINK TushiOS \"$out\"\n"
+    "out=$(/bin/id -u) || fail id-link-exit\n"
+    "eq ID-LINK 1000 \"$out\"\n"
+    "out=$(/bin/ls /bin) || fail ls-link-exit\n"
+    "case \"$out\" in *busybox*make*tar*) "
+    "echo INSTALLED-LS-LINK-OK ;; "
+    "*) fail \"ls-link got=[$out]\" ;; esac\n"
+    "out=$($BB sh -c 'echo inner-$((6*7))') || fail ash-exit\n"
+    "eq ASH inner-42 \"$out\"\n"
+    "out=$(/bin/ash -c 'echo ash-link') || fail ash-link-exit\n"
+    "eq ASH-LINK ash-link \"$out\"\n"
+    "cd /home || fail cd-home\n"
+    "$BB rm -rf \"$DIR\" || fail rm-stale\n"
+    "$BB mkdir \"$DIR\" || fail mkdir\n"
+    "cd \"$DIR\" || fail cd-dir\n"
+    "# /proc and /dev overlays on the installed system\n"
+    "out=$($BB cat /proc/version) || fail proc-version\n"
+    "case \"$out\" in *Tushi*|*tushi*|*Linux*|*0.*) "
+    "echo INSTALLED-PROC-OK ;; "
+    "*) fail \"proc-version got=[$out]\" ;; esac\n"
+    "out=$($BB cat /dev/null; echo devnull-$?) || fail dev-null\n"
+    "eq DEV-NULL devnull-0 \"$out\"\n"
+    "# GNU make with ash recipes\n"
+    "$BB printf '%s\\n' 'SHELL = /bin/busybox' "
+    "'.SHELLFLAGS = sh -c' 'all: app.txt' 'app.txt: in.txt' "
+    "> Makefile || fail makefile\n"
+    "$BB printf '\\t%s\\n' "
+    "'/bin/busybox cat in.txt > app.txt' >> Makefile "
+    "|| fail makefile-recipe\n"
+    "$BB printf 'made-on-installed\\n' > in.txt || fail make-in\n"
+    "/bin/make >/dev/null || fail make-exit\n"
+    "eq MAKE made-on-installed \"$($BB cat app.txt)\"\n"
+    "# GNU tar + gzip roundtrip, byte-exact extract\n"
+    "$BB mkdir tree || fail tar-mkdir\n"
+    "$BB printf 'alpha\\nbeta\\n' > tree/a.txt || fail tar-a\n"
+    "/bin/tar -cf - tree | /bin/gzip -n > arc.tgz "
+    "|| fail tar-gzip-create\n"
+    "/bin/gzip -t arc.tgz || fail gzip-test\n"
+    "$BB mkdir out || fail tar-out-mkdir\n"
+    "/bin/gzip -dc arc.tgz | /bin/tar -mxf - -C out "
+    "|| fail tar-extract\n"
+    "eq TAR-GZIP \"alpha\nbeta\" \"$($BB cat out/tree/a.txt)\"\n"
+    "# versions of the named upstream tools\n"
+    "out=$(/bin/curl --version) || fail curl-version-exit\n"
+    "case \"$out\" in \"curl 8.11.1\"*) "
+    "echo INSTALLED-CURL-OK ;; "
+    "*) fail \"curl-version got=[$out]\" ;; esac\n"
+    "out=$(/bin/make --version) || fail make-version-exit\n"
+    "case \"$out\" in \"GNU Make 4.4.1\"*) "
+    "echo INSTALLED-MAKE-VERSION-OK ;; "
+    "*) fail \"make-version got=[$out]\" ;; esac\n"
+    "# Lua interpreter + shipped selftest (exit 51 by design)\n"
+    "out=$(/bin/lua /usr/share/lua/selftest.lua); code=$?\n"
+    "[ \"$code\" = 51 ] || fail \"lua-exit code=$code\"\n"
+    "case \"$out\" in *LUA-APP-OK*) echo INSTALLED-LUA-OK ;; "
+    "*) fail \"lua got=[$out]\" ;; esac\n"
+    "# SQLite CLI: real database on the installed disk\n"
+    "out=$(/bin/sqlite3 check.db "
+    "\"create table t(x); insert into t values(42); "
+    "select x from t;\") || fail sqlite-exit\n"
+    "eq SQLITE 42 \"$out\"\n"
+    "# glibc dynamic apps through installed ld-linux\n"
+    "out=$(/bin/sed-sys -n 's/Tushi/GLIBC-SED-OK/p' /etc/motd) "
+    "|| fail sed-sys-exit\n"
+    "case \"$out\" in *GLIBC-SED-OK*) "
+    "echo INSTALLED-GLIBC-SED-OK ;; "
+    "*) fail \"sed-sys got=[$out]\" ;; esac\n"
+    "/bin/grep-sys -q installato /etc/motd "
+    "|| fail grep-sys-exit\n"
+    "echo INSTALLED-GLIBC-GREP-OK\n"
+    "# ld-musl present and executable (direct run: banner, "
+    "exit 1)\n"
+    "out=$(/lib/ld-musl-x86_64.so.1 2>&1); code=$?\n"
+    "[ \"$code\" = 1 ] || fail \"ld-musl-exit code=$code\"\n"
+    "case \"$out\" in *\"musl libc\"*) "
+    "echo INSTALLED-LD-MUSL-OK ;; "
+    "*) fail \"ld-musl got=[$out]\" ;; esac\n"
+    "cd /home || fail cd-back\n"
+    "$BB rm -rf \"$DIR\" || fail rm-rf\n"
+    "echo INSTALLED-LINUX-OK\n"
+    "exit 0\n";
 
 static int copy_to_tushifs(tushifs_t *fs, const char *path, int exec)
 {
@@ -235,7 +390,8 @@ int main(int argc, char **argv)
     if (info.is_root)
         return fail("refusing to install over the mounted root disk");
     if (info.sectors < ROOT_LBA + 65536)
-        return fail("target disk too small (need >= 72 MiB)");
+        return fail("target disk too small (need >= 72 MiB, "
+                    "full userspace needs more: see payload)");
     uint64_t root_sectors = info.sectors - ROOT_LBA - 34;
     if (root_sectors > 240u * 2048u)
         root_sectors = 240u * 2048u; /* TushiFS v1 size cap */
@@ -252,20 +408,52 @@ int main(int argc, char **argv)
     uint8_t *ksig = read_whole_file("/install/KERNEL.SIG", &ksig_len);
     if (!efi || !kern || !ksig || ksig_len != 64)
         return fail("missing /install payloads on live system");
+    /* Payload accounting (SWARM3 track D): every file that will
+     * be copied is stat'ed and summed BEFORE anything is
+     * erased; a file over the TushiFS per-file cap or a payload
+     * that cannot fit the root partition (with filesystem
+     * overhead + working slack) refuses the install up front
+     * instead of failing half-written. Root is capped at
+     * 240 MiB by TushiFS v1 geometry above, so a bigger disk
+     * does not grow the installed root (declared). */
+    uint64_t payload_bytes = efi_len + kern_len;
     for (int i = 0; system_files[i]; i++) {
         tushi_stat_t st;
         if (stat(system_files[i], &st) != 0 || st.is_dir) {
             printf("installer: preflight missing %s\n", system_files[i]);
             return fail("preflight: system file missing");
         }
+        if (st.size > TUSHIFS_MAX_FILE)
+            return fail("preflight: system file over TushiFS cap");
+        payload_bytes += st.size;
     }
-    for (int i = 0; lib_files[i]; i++) {
-        tushi_stat_t st;
-        if (stat(lib_files[i], &st) != 0 || st.is_dir) {
-            printf("installer: preflight missing %s\n", lib_files[i]);
-            return fail("preflight: library missing");
+    const struct payload_file *payloads[2] = {linux_files, lib_files};
+    for (int k = 0; k < 2; k++)
+        for (int i = 0; payloads[k][i].path; i++) {
+            tushi_stat_t st;
+            if (stat(payloads[k][i].path, &st) != 0 || st.is_dir) {
+                printf("installer: preflight missing %s\n",
+                       payloads[k][i].path);
+                return fail("preflight: linux userspace missing");
+            }
+            if (st.size > TUSHIFS_MAX_FILE)
+                return fail("preflight: file over TushiFS cap");
+            payload_bytes += st.size;
         }
+    payload_bytes += strlen(installed_check) + 65536;
+    uint64_t root_bytes = root_sectors * 512u;
+    /* Inode table/bitmap/directories + 8 MiB working slack for
+     * the installed user (databases, archives, updates). */
+    if (payload_bytes + 8u * 1024 * 1024 > root_bytes) {
+        printf("installer: payload %llu MiB does not fit root "
+               "%llu MiB\n",
+               (unsigned long long)(payload_bytes >> 20),
+               (unsigned long long)(root_bytes >> 20));
+        return fail("target disk too small for full userspace");
     }
+    printf("installer: payload %llu MiB, root %llu MiB\n",
+           (unsigned long long)(payload_bytes >> 20),
+           (unsigned long long)(root_bytes >> 20));
 
     if (write_gpt(index, info.sectors, root_sectors) != 0)
         return fail("gpt write");
@@ -307,9 +495,11 @@ int main(int argc, char **argv)
     tushifs_set_clock(&fs, installer_clock, NULL);
     /* FHS skeleton (M14), same as mkimage/kernel seed. */
     const char *dirs[] = {"/bin", "/usr", "/usr/bin", "/usr/lib",
-                          "/lib", "/etc", "/tmp", "/var",
-                          "/var/tmp", "/dev", "/proc", "/run",
-                          "/run/user", "/root",
+                          "/usr/share", "/usr/share/lua",
+                          "/lib", "/lib64",
+                          "/lib/x86_64-linux-gnu", "/etc", "/tmp",
+                          "/var", "/var/tmp", "/dev", "/proc",
+                          "/run", "/run/user", "/root",
                           "/home", "/update", NULL};
     for (int i = 0; dirs[i]; i++)
         if (tushifs_create(&fs, dirs[i], 1) != 0)
@@ -321,14 +511,37 @@ int main(int argc, char **argv)
     if (tushifs_symlink(&fs, "/etc/mtab", "/proc/mounts", 0,
                         0) != 0 ||
         tushifs_symlink(&fs, "/usr/bin/sh", "../../bin/sh", 0,
-                        0) != 0)
+                        0) != 0 ||
+        tushifs_symlink(&fs, "/usr/lib/libc.so",
+                        "../../lib/libc.so", 0, 0) != 0)
         return fail("FHS symlinks");
     for (int i = 0; system_files[i]; i++)
         if (copy_to_tushifs(&fs, system_files[i], 1) != 0)
             return fail("system copy");
-    for (int i = 0; lib_files[i]; i++)
-        if (copy_to_tushifs(&fs, lib_files[i], 0) != 0)
+    for (int i = 0; linux_files[i].path; i++)
+        if (copy_to_tushifs(&fs, linux_files[i].path,
+                            linux_files[i].exec) != 0)
+            return fail("linux userspace copy");
+    for (int i = 0; lib_files[i].path; i++)
+        if (copy_to_tushifs(&fs, lib_files[i].path,
+                            lib_files[i].exec) != 0)
             return fail("library copy");
+    /* BusyBox applet links -> busybox (relative, same dir). */
+    for (int i = 0; busybox_applets[i]; i++) {
+        char link[64];
+        strcpy(link, "/bin/");
+        strcat(link, busybox_applets[i]);
+        if (tushifs_symlink(&fs, link, "busybox", 0, 0) != 0)
+            return fail("busybox applet symlink");
+    }
+    if (write_text(&fs, "/etc/installed-linux-check.sh",
+                   installed_check) != 0 ||
+        tushifs_chmod(&fs, "/etc/installed-linux-check.sh",
+                      0755) != 0)
+        return fail("installed check write");
+    printf("installer: linux userspace installed "
+           "(busybox+applets, make/tar/gzip/curl, lua, sqlite3, "
+           "sed/grep glibc, ld-musl, ld-linux)\n");
     /* Initial user + config. */
     char home[64];
     strcpy(home, "/home/");
