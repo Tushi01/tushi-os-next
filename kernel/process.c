@@ -1486,6 +1486,20 @@ static process_t *proc_begin_stack(const char *name, int uid, int gid,
      * clone pass the parent's, so this cannot be forged. Orphans
      * reparented to pid 1 later keep session_leader==0. */
     t->session_leader = parent_pid == 1;
+    /* Process group/session (M16): inherit from a user parent
+     * (fork, native spawn); init/kernel-spawned processes start
+     * their own group+session, like a session leader from init.
+     * did_exec: spawn/create images count as exec'd for the
+     * parent-setpgid EACCES rule; fork clears it. */
+    {
+        task_t *par = parent_pid > 1 ? task_by_pid(parent_pid)
+                                     : NULL;
+        if (par && par->is_user) {
+            t->pgid = par->pgid;
+            t->sid = par->sid;
+        }
+        t->did_exec = 1;
+    }
     p->mmap_next = MMAP_BASE;
 
     uint64_t pml4 = frame_alloc_zero();
@@ -2144,6 +2158,7 @@ int process_execve(const char *path, int argc,
                     uid 0 keeps implicit root caps, so
                     NO_NEW_PRIVS is always respected */
     t->clear_tid_addr = 0;
+    t->did_exec = 1;
     t->resume.valid = 0;
     t->exit_signal = 0;
     t->group_exit_pending = 0;
@@ -2644,6 +2659,7 @@ int process_fork_stack(syscall_frame_t *frame, uint64_t child_stack)
         return err;
     }
     task_t *ct = child->task;
+    ct->did_exec = 0; /* fork child: parent may setpgid it */
     ct->personality = parent->personality;
     ct->fs_base = parent->fs_base;
     ct->gs_base = parent->gs_base;
@@ -2703,6 +2719,9 @@ static task_t *thread_task_alloc(task_t *parent, process_t *p)
      * not wait4-able, see task_wait_child). */
     t->parent_pid = parent->id;
     t->tgid = parent->tgid;
+    t->pgid = parent->pgid;
+    t->sid = parent->sid;
+    t->did_exec = parent->did_exec;
     t->pml4_phys = p->pml4_phys;
     t->blocked_signals = parent->blocked_signals;
     memcpy(t->cwd, parent->cwd, sizeof(t->cwd));
@@ -3166,6 +3185,20 @@ int process_rw_current(uint64_t va, void *buf, uint64_t len, int write)
         done += chunk;
     }
     return 0;
+}
+
+uint64_t process_user_phys(uint64_t va)
+{
+    task_t *t = task_current();
+    if (!t->is_user)
+        return 0;
+    vmm_t v;
+    proc_vmm(t->proc, &v);
+    uint64_t pte = 0;
+    if (vmm_walk(&v, va, &pte, NULL) != 0 ||
+        !(pte & VMM_PRESENT) || !(pte & VMM_USER))
+        return 0;
+    return (pte & VMM_ADDR_MASK) + (va & (PAGE - 1));
 }
 
 /* ---------------- M12: madvise / mremap ---------------- */

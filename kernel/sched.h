@@ -104,6 +104,22 @@ typedef struct task {
     int gid;
     uint32_t caps;     /* TUSHI_CAP_* granted at spawn (M11) */
     int parent_pid;
+    int pgid;          /* process group (M16): shared by threads,
+                          inherited fork/spawn-from-user, own pid
+                          for init-spawned; setpgid/setsid update
+                          every thread of the group */
+    int sid;           /* session id (M16), same sharing as pgid */
+    int stopped;       /* job-control stop (M16): scheduler never
+                          picks a stopped task; state keeps its
+                          underlying RUNNABLE/SLEEPING/BLOCKED so
+                          SIGCONT resumes exactly there */
+    int stop_signal;   /* signal that stopped the process (leader) */
+    int stop_reported; /* WUNTRACED already reported this stop */
+    int cont_pending;  /* continued, WCONTINUED not yet reported */
+    uint64_t job_seq;  /* bumped on stop/cont/exit: wait peek/commit
+                          revalidation against a racing transition */
+    int did_exec;      /* execve/spawn image: parent setpgid on an
+                          exec'd child is EACCES (Linux rule) */
     int orphaned;      /* parent died: reparented to init, idle reaps */
     int session_leader; /* spawned directly by init (parent_pid==1 at
                            creation, never set by reparenting): the
@@ -232,6 +248,39 @@ int task_wait_child_claim(int parent_pid, int pid, int *child_pid,
                           int *uid_out);
 void task_wait_child_unclaim(int child_pid);
 void task_wait_child_finish(int child_pid);
+/* M16 job-control wait events. Selector: kind 0 = any child,
+ * 1 = pid, 2 = process group. want bits: 1 exit, 2 stopped,
+ * 4 continued. Peek returns 1 with *ev filled (a zombie child is
+ * claimed TASK_REAPING like task_wait_child_claim; stopped/
+ * continued events are NOT consumed), 0 when matching children
+ * exist but no wanted event, -1 when no matching child exists.
+ * The caller copies the status to user, then commits: commit
+ * reaps a zombie or marks a stop/continue reported, and fails
+ * (-1) when job_seq moved under it (the caller re-peeks and
+ * re-copies, so a reported status is never stale). On copy
+ * failure the caller unclaims (zombie waitable again; stop/
+ * continue were never consumed). */
+#define WAIT_SEL_ANY 0
+#define WAIT_SEL_PID 1
+#define WAIT_SEL_PGID 2
+#define WAIT_WANT_EXIT 1
+#define WAIT_WANT_STOP 2
+#define WAIT_WANT_CONT 4
+#define WAIT_EV_EXIT 0
+#define WAIT_EV_STOP 1
+#define WAIT_EV_CONT 2
+typedef struct {
+    int child_pid;
+    int kind;   /* WAIT_EV_* */
+    int code;   /* exit code (exit events) */
+    int signal; /* killing/stop signal, 18 for continued */
+    int uid;
+    uint64_t seq;
+} wait_event_t;
+int task_wait_child_peek(int parent_pid, int sel_kind, int sel_id,
+                         int want, wait_event_t *ev);
+int task_wait_child_commit(const wait_event_t *ev);
+void task_wait_child_abort(const wait_event_t *ev);
 /* Snapshot up to max tasks into out (M7 task manager). Returns
  * the number of entries written. */
 int sched_snapshot(tushi_proc_info_t *out, int max);

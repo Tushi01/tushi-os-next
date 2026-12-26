@@ -255,6 +255,10 @@ int process_mincore(uint64_t addr, uint64_t len, uint64_t vec);
 int64_t process_mremap(uint64_t addr, uint64_t old_len,
                        uint64_t new_len, uint64_t flags);
 int process_rw_current(uint64_t va, void *buf, uint64_t len, int write);
+/* Physical address backing a user VA in the current process
+ * (present USER page), 0 when unmapped. Process-shared futex
+ * key (M16). */
+uint64_t process_user_phys(uint64_t va);
 /* Read/write another task's address space (clone CHILD_SETTID
  * in the forked child). 0 ok, -1 fault. */
 int process_rw_other(task_t *t, uint64_t va, void *buf, uint64_t len,

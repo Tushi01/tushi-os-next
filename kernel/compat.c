@@ -1,7 +1,7 @@
 /* Compatibility runtime (M11 fase 5): pipes, fd-object routing,
  * Linux signals and futexes. See compat.h for the contracts and
- * docs/COMPAT-LINUX.md for the honest limits (no job control, no
- * SA_RESTART semantics, futex wake granularity one tick). */
+ * docs/LINUX_RUNTIME.md for the honest limits (job control M16,
+ * no SA_RESTART semantics, futex wake granularity one tick). */
 #include <stddef.h>
 #include "compat.h"
 #include "kernel.h"
@@ -244,6 +244,9 @@ static int64_t console_read_fd(task_t *t, uint64_t user_buf, uint64_t len)
 {
     if (len == 0)
         return 0;
+    int gate = tty_read_gate(t); /* SIGTTIN background (M16) */
+    if (gate != 0)
+        return gate;
     if (!user_range_writable(user_buf, len))
         return -TUSHI_EFAULT;
     char buf[256];
@@ -627,7 +630,7 @@ int64_t fd_readable(task_t *t, int fd)
 static const uint8_t g_sig_default[32] = {
     0, /* 0 unused */
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, /* HUP INT QUIT ILL TRAP ABRT BUS FPE KILL USR1 */
-    0, 0, 0, 0, 0, 0, 1, 0, 2, 1, /* SEGV USR2 PIPE ALRM TERM STKFLT CHLD CONT STOP TSTP */
+    0, 0, 0, 0, 0, 0, 1, 1, 2, 2, /* SEGV USR2 PIPE ALRM TERM STKFLT CHLD CONT STOP TSTP */
     2, 2, 1, 0, 0, 0, 0, 0, 0, 1, /* TTIN TTOU URG XCPU XFSZ VTALRM PROF WINCH IO PWR */
     0,                             /* SYS */
 };
@@ -664,10 +667,146 @@ int signal_deliverable(task_t *t)
         if (!(pending & (1ULL << (sig - 1))))
             continue;
         int a = sig_action(t, sig);
-        if (a == 0 || a == 3)
-            return 1;
+        if (a == 0 || a == 2 || a == 3)
+            return 1; /* fatal, stop (M16) or handler: EINTR */
     }
     return 0;
+}
+
+/* ---- M16 job control helpers ---- */
+#define SIGKILL_ 9
+#define SIGCONT_ 18
+#define SIGSTOP_ 19
+#define SIGCHLD_ 17
+#define SIGTTIN_ 21
+#define SIGTTOU_ 22
+#define STOP_SIG_MASK ((1ULL << (19 - 1)) | (1ULL << (20 - 1)) | \
+                       (1ULL << (21 - 1)) | (1ULL << (22 - 1)))
+
+int signal_blocked_or_ignored(task_t *t, int sig)
+{
+    if (sig < 1 || sig > 31)
+        return 0;
+    if (t->blocked_signals & (1ULL << (sig - 1)))
+        return 1;
+    return sig_action(t, sig) == 1;
+}
+
+/* Leader task of dst's thread group (wait-report fields live
+ * there), or dst itself when the leader is gone. */
+static task_t *group_leader(task_t *dst)
+{
+    task_t *l = task_by_pid(dst->tgid);
+    return l ? l : dst;
+}
+
+/* SIGCHLD to the leader's parent. Caller holds cli. */
+static void notify_parent(task_t *leader)
+{
+    if (leader->parent_pid <= 0 ||
+        leader->parent_pid == leader->id)
+        return;
+    task_t *par = task_by_pid(leader->parent_pid);
+    if (par && par->is_user &&
+        par->personality == PERSONALITY_LINUX) {
+        par->pending_signals |= 1ULL << (SIGCHLD_ - 1);
+        if (par->state == TASK_SLEEPING && signal_deliverable(par))
+            par->state = TASK_RUNNABLE;
+    }
+}
+
+/* Stop every thread of dst's process. Caller holds cli. */
+static void stop_process(task_t *dst, int sig)
+{
+    task_t *leader = group_leader(dst);
+    int was_stopped = leader->stopped;
+    for (int i = 0; i < TASK_MAX; i++) {
+        task_t *o = task_by_index(i);
+        if (!o || !o->is_user || o->tgid != dst->tgid ||
+            o->proc != dst->proc || o->state == TASK_ZOMBIE ||
+            o->state == TASK_REAPING)
+            continue;
+        o->stopped = 1;
+        o->pending_signals &= ~(1ULL << (SIGCONT_ - 1));
+    }
+    leader->stop_signal = sig;
+    leader->stop_reported = 0;
+    leader->cont_pending = 0;
+    leader->job_seq++;
+    if (!was_stopped)
+        notify_parent(leader);
+}
+
+/* Resume every thread of dst's process. Caller holds cli.
+ * Returns 1 when it was stopped. */
+static int cont_process(task_t *dst)
+{
+    task_t *leader = group_leader(dst);
+    int was_stopped = leader->stopped;
+    for (int i = 0; i < TASK_MAX; i++) {
+        task_t *o = task_by_index(i);
+        if (!o || !o->is_user || o->tgid != dst->tgid ||
+            o->proc != dst->proc || o->state == TASK_ZOMBIE ||
+            o->state == TASK_REAPING)
+            continue;
+        o->stopped = 0;
+        o->pending_signals &= ~STOP_SIG_MASK;
+        if (o->state == TASK_SLEEPING && signal_deliverable(o))
+            o->state = TASK_RUNNABLE;
+    }
+    if (was_stopped) {
+        leader->cont_pending = 1;
+        leader->job_seq++;
+        notify_parent(leader);
+    }
+    return was_stopped;
+}
+
+void signal_park_if_stopped(void)
+{
+    task_t *t = task_current();
+    while (t->stopped) {
+        uint64_t fl = hal_read_rflags();
+        schedule(); /* pick_next never returns a stopped task */
+        if (fl & (1ULL << 9))
+            hal_sti();
+    }
+}
+
+/* ---- console tty foreground group (M16) ---- */
+static int g_tty_fg_pgid; /* 0 = unclaimed: no read gate */
+
+int tty_fg_pgrp(void)
+{
+    if (!g_tty_fg_pgid)
+        return 0;
+    for (int i = 0; i < TASK_MAX; i++) {
+        task_t *o = task_by_index(i);
+        if (o && o->is_user && o->pgid == g_tty_fg_pgid &&
+            o->state != TASK_ZOMBIE && o->state != TASK_REAPING)
+            return g_tty_fg_pgid;
+    }
+    g_tty_fg_pgid = 0; /* foreground group died: unclaim, so a
+                          later console reader is not wedged */
+    return 0;
+}
+
+void tty_set_fg_pgrp(int pgid)
+{
+    g_tty_fg_pgid = pgid;
+}
+
+int tty_read_gate(task_t *t)
+{
+    if (!t->is_user || t->personality != PERSONALITY_LINUX)
+        return 0; /* native console users: not job-controlled */
+    int fg = tty_fg_pgrp();
+    if (!fg || t->pgid == fg)
+        return 0;
+    if (signal_blocked_or_ignored(t, SIGTTIN_))
+        return -TUSHI_EIO; /* Linux: blocked/ignored SIGTTIN */
+    signal_send(t, SIGTTIN_);
+    return -TUSHI_EINTR; /* stops at the syscall boundary */
 }
 
 int signal_send(task_t *dst, int sig)
@@ -678,18 +817,49 @@ int signal_send(task_t *dst, int sig)
         return 0; /* existence probe */
     if (!dst->is_user)
         return -TUSHI_EPERM;
-    /* Stop signals without a handler: no job control, honest
-     * ENOSYS instead of a fake stop. */
-    if (g_sig_default[sig] == 2 && sig_action(dst, sig) != 3)
-        return -TUSHI_ENOSYS;
     uint64_t fl = hal_read_rflags();
     hal_cli();
-    dst->pending_signals |= 1ULL << (sig - 1);
-    if (dst->state == TASK_SLEEPING && signal_deliverable(dst))
-        dst->state = TASK_RUNNABLE;
+    int rc = 0;
+    if (sig == SIGCONT_) {
+        /* Resumes even when blocked/ignored (POSIX); pending
+         * stop signals are discarded. A handler still gets
+         * the signal delivered (pending until unblocked). */
+        cont_process(dst);
+        if (sig_action(dst, sig) == 3)
+            dst->pending_signals |= 1ULL << (sig - 1);
+        if (dst->state == TASK_SLEEPING && signal_deliverable(dst))
+            dst->state = TASK_RUNNABLE;
+    } else if (g_sig_default[sig] == 2 &&
+               sig_action(dst, sig) != 3) {
+        /* Stop signal, default disposition. */
+        if (dst->personality != PERSONALITY_LINUX) {
+            rc = -TUSHI_ENOSYS; /* native tasks: declared */
+        } else if (sig_action(dst, sig) == 1) {
+            /* SIG_IGN: dropped, no stop. */
+        } else if (sig != SIGSTOP_ &&
+                   (dst->blocked_signals & (1ULL << (sig - 1)))) {
+            dst->pending_signals |= 1ULL << (sig - 1);
+        } else {
+            stop_process(dst, sig);
+        }
+    } else {
+        if (sig == SIGKILL_) {
+            /* A stopped process dies: resume so the tick /
+             * syscall boundary can terminate it. */
+            for (int i = 0; i < TASK_MAX; i++) {
+                task_t *o = task_by_index(i);
+                if (o && o->is_user && o->tgid == dst->tgid &&
+                    o->proc == dst->proc)
+                    o->stopped = 0;
+            }
+        }
+        dst->pending_signals |= 1ULL << (sig - 1);
+        if (dst->state == TASK_SLEEPING && signal_deliverable(dst))
+            dst->state = TASK_RUNNABLE;
+    }
     if (fl & (1ULL << 9))
         hal_sti();
-    return 0;
+    return rc;
 }
 
 /* Saved user context, source-agnostic. */
@@ -796,11 +966,24 @@ void signal_deliver_syscall(syscall_frame_t *f)
         t->exit_signal = 0;
         task_exit(t->group_exit_code);
     }
+    /* kill(self, SIGSTOP/SIGTSTP) stopped us inside the
+     * syscall: park before any user code runs again (M16). */
+    signal_park_if_stopped();
     int sig = pick_signal(t, 0);
     if (!sig)
         return;
+    if (sig_action(t, sig) == 2) {
+        /* Stop signal that was blocked, now unblocked. */
+        uint64_t fl = hal_read_rflags();
+        hal_cli();
+        stop_process(t, sig);
+        if (fl & (1ULL << 9))
+            hal_sti();
+        signal_park_if_stopped();
+        return; /* resumed by SIGCONT: syscall returns normally */
+    }
     if (sig_action(t, sig) != 3) {
-        /* Fatal default (stop signals never reach pending). */
+        /* Fatal default. */
         t->exit_signal = sig;
         task_exit(128 + sig);
     }
@@ -833,6 +1016,12 @@ int signal_deliver_regs(regs_t *r, int forced_sig)
     int sig = pick_signal(t, forced_sig);
     if (!sig)
         return 0;
+    if (sig_action(t, sig) == 2) {
+        /* IRQ boundary cannot park; requeue and let the tick /
+         * syscall boundary stop the process (M16). */
+        t->pending_signals |= 1ULL << (sig - 1);
+        return 0;
+    }
     if (sig_action(t, sig) != 3)
         return 0; /* caller terminates with the default action */
     sig_ctx_t ctx = {
@@ -944,12 +1133,30 @@ void signal_tick(task_t *t, int is_current)
     }
     uint64_t pending = t->pending_signals & ~t->blocked_signals;
     pending |= t->pending_signals & SIG_UNBLOCKABLE;
+    if (t->stopped) {
+        /* Only SIGKILL acts on a stopped process (its send
+         * already cleared stopped, so this is belt-and-braces);
+         * everything else stays pending until SIGCONT (M16). */
+        if (!(pending & (1ULL << (SIGKILL_ - 1))))
+            return;
+        pending = 1ULL << (SIGKILL_ - 1);
+    }
     for (int sig = 1; sig <= 31; sig++) {
         if (!(pending & (1ULL << (sig - 1))))
             continue;
         int a = sig_action(t, sig);
         if (a == 1)
             continue; /* ignored */
+        if (a == 2) {
+            /* Blocked stop signal, now unblocked: stop the
+             * process here (tick context, cli held by IRQ).
+             * A current task is scheduled away by sched_tick;
+             * an in-kernel task freezes in its blocking loop
+             * and resumes there on SIGCONT. */
+            t->pending_signals &= ~(1ULL << (sig - 1));
+            stop_process(t, sig);
+            return;
+        }
         if (a == 3) {
             if (t->state == TASK_SLEEPING)
                 t->state = TASK_RUNNABLE; /* EINTR path delivers */
@@ -995,8 +1202,11 @@ void signal_irq_deliver(regs_t *r, int pid_before)
 #define FUTEX_MAX 64
 typedef struct {
     int used;
-    process_t *proc;
-    uint64_t addr;
+    process_t *proc; /* NULL = process-shared: keyed by the
+                        physical frame+offset instead (M16), so
+                        two processes mapping the same shared
+                        page at different VAs meet here */
+    uint64_t addr;   /* user VA (private) or phys addr (shared) */
     uint64_t gen;
     int waiters;
 } futex_t;
@@ -1022,13 +1232,38 @@ static futex_t *futex_find(process_t *p, uint64_t addr, int create)
     return free_slot;
 }
 
-int64_t futex_wait(uint64_t user_addr, uint32_t expected,
-                   uint64_t timeout_ticks)
+/* Resolve the futex key: private = (process, VA), shared =
+ * (NULL, physical address of the word) so waiters/wakers in
+ * different processes on the same shared page meet (M16).
+ * 0 ok, negative TUSHI_E* otherwise. */
+static int futex_key(task_t *t, uint64_t user_addr, int shared,
+                     process_t **proc_out, uint64_t *key_out)
 {
-    task_t *t = task_current();
     process_t *p = task_proc(t);
     if (!p || (user_addr & 3))
         return -TUSHI_EINVAL;
+    if (!shared) {
+        *proc_out = p;
+        *key_out = user_addr;
+        return 0;
+    }
+    uint64_t phys = process_user_phys(user_addr);
+    if (!phys)
+        return -TUSHI_EFAULT;
+    *proc_out = NULL;
+    *key_out = phys;
+    return 0;
+}
+
+int64_t futex_wait(uint64_t user_addr, uint32_t expected,
+                   uint64_t timeout_ticks, int shared)
+{
+    task_t *t = task_current();
+    process_t *p;
+    uint64_t key;
+    int krc = futex_key(t, user_addr, shared, &p, &key);
+    if (krc != 0)
+        return krc;
     uint32_t val;
     if (copy_from_user(&val, user_addr, 4) != 0)
         return -TUSHI_EFAULT;
@@ -1047,7 +1282,7 @@ int64_t futex_wait(uint64_t user_addr, uint32_t expected,
             hal_sti();
         return -TUSHI_EAGAIN;
     }
-    futex_t *fx = futex_find(p, user_addr, 1);
+    futex_t *fx = futex_find(p, key, 1);
     if (!fx) {
         if (fl & (1ULL << 9))
             hal_sti();
@@ -1097,15 +1332,17 @@ void futex_wake_process(process_t *p, uint64_t user_addr, int count)
         hal_sti();
 }
 
-int64_t futex_wake(uint64_t user_addr, int count)
+int64_t futex_wake(uint64_t user_addr, int count, int shared)
 {
     task_t *t = task_current();
-    process_t *p = task_proc(t);
-    if (!p || (user_addr & 3))
-        return -TUSHI_EINVAL;
+    process_t *p;
+    uint64_t key;
+    int krc = futex_key(t, user_addr, shared, &p, &key);
+    if (krc != 0)
+        return krc;
     uint64_t fl = hal_read_rflags();
     hal_cli();
-    futex_t *fx = futex_find(p, user_addr, 0);
+    futex_t *fx = futex_find(p, key, 0);
     int woken = 0;
     if (fx && fx->waiters > 0) {
         fx->gen++;

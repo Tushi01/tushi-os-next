@@ -164,6 +164,8 @@ static void o_ticks(out_t *o, uint64_t ticks)
 
 static char state_char(const task_t *t)
 {
+    if (t->stopped)
+        return 'T'; /* job-control stop (M16) */
     switch (t->state) {
     case TASK_RUNNING: return 'R';
     case TASK_RUNNABLE: return 'R';
@@ -176,6 +178,8 @@ static char state_char(const task_t *t)
 }
 static const char *state_word(const task_t *t)
 {
+    if (t->stopped)
+        return "T (stopped)";
     switch (t->state) {
     case TASK_RUNNING: return "R (running)";
     case TASK_RUNNABLE: return "R (runnable)";
@@ -213,11 +217,12 @@ static void content_pidfile(task_t *t, int file, out_t *o)
         return;
     }
     if (file == PROC_F_STAT) {
-        /* Linux field order. Real: pid comm state ppid,
-         * utime (cpu_ticks at USER_HZ=100), num_threads,
-         * vsize/rss from owned frames. Declared zeros:
-         * pgrp/session/tty (not tracked), stime (kernel time
-         * not split), starttime (not tracked), priority/nice
+        /* Linux field order. Real: pid comm state ppid pgrp
+         * session (M16), utime (cpu_ticks at USER_HZ=100),
+         * num_threads, vsize/rss from owned frames. Declared
+         * zeros: tty_nr/tpgid (console fg group is kernel
+         * state, not per-process), stime (kernel time not
+         * split), starttime (not tracked), priority/nice
          * mapped from scheduler priority. */
         o_i64(o, t->id);
         o_str(o, " (");
@@ -226,7 +231,11 @@ static void content_pidfile(task_t *t, int file, out_t *o)
         o_ch(o, state_char(t));
         o_ch(o, ' ');
         o_i64(o, t->parent_pid);
-        o_str(o, " 0 0 0 0 0 0 0 0 0 ");
+        o_ch(o, ' ');
+        o_i64(o, t->pgid);
+        o_ch(o, ' ');
+        o_i64(o, t->sid);
+        o_str(o, " 0 0 0 0 0 0 0 0 ");
         o_u64(o, t->cpu_ticks); /* utime */
         o_str(o, " 0 ");        /* stime: not split, declared */
         o_u64(o, t->children_cpu_ticks); /* cutime */
