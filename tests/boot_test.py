@@ -39,6 +39,16 @@ passed = failed = skipped = 0
 # bounds a real hang (CI boot job cap is 60 min). Short
 # post-boot interaction waits and no-selftest boots
 # (installed/corrupt/m5/negative/fault) keep their budgets.
+# Round 2 (420 s in place, still red): the remaining failure
+# was NOT a timeout at all -- local repro boot1+boot2 in
+# 33 s/31 s, M6 aborting at TOOLS-FAIL tar-mtime-restore
+# (BusyBox test -ot compares whole seconds; see
+# tools-test.sh), BOOT-OK/desktop still reached, explorer
+# pid=326 exactly as in CI. Raising this cap further would
+# have hidden nothing and fixed nothing; run_qemu now logs
+# marker-vs-timeout and elapsed per session, and the disk
+# checks print the guest FAIL lines, so the next red run
+# is diagnosable from the CI log alone.
 FULL_BOOT_TIMEOUT = 420
 
 
@@ -50,6 +60,19 @@ def check(name, cond, detail=""):
     else:
         failed += 1
         print(f"FAIL {name} {detail}")
+
+
+def fail_excerpt(serial):
+    """Check-failure detail: guest FAIL/ERROR lines plus the
+    serial tail. The tail alone hid the actual failure in
+    PR #19 round 2 (M6 aborted mid-chain, then BOOT-OK and
+    the desktop filled the last 300 chars, so the log showed
+    APP-LAUNCHED explorer instead of TOOLS-FAIL ...)."""
+    bad = [ln.strip() for ln in serial.splitlines()
+           if ("FAIL" in ln and not ln.rstrip().endswith("-OK"))
+           or "[ERROR]" in ln]
+    return (" | ".join(bad[-6:]) + " || tail: "
+            + serial.strip()[-200:])
 
 
 def find_ovmf():
@@ -91,18 +114,43 @@ def run_qemu(esp_img, serial_log, screendump=None, wait_marker=None,
         cmd += extra_args
     err_log = open(serial_log + ".qemu-stderr", "wb")
     proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=err_log)
+    # Continuous drain of the serial log: only the bytes
+    # appended since the last poll are read, so the host
+    # keeps up with the guest burst for the whole session
+    # instead of re-reading ~100 KB every 250 ms. The serial
+    # backend is a regular file on purpose: QEMU write()s it
+    # synchronously in the vCPU thread, so it can never
+    # back-pressure the guest UART the way an undrained
+    # socket chardev did (Wayland byte-loss, see
+    # run_qemu_shell); no drain thread is needed or wanted.
+    # Exit is marker-driven: as soon as wait_marker lands,
+    # however generous the deadline. The outcome line makes
+    # timeout-vs-marker-vs-exit visible in the CI log.
     text = ""
-    deadline = time.time() + timeout
+    offset = 0
+    started = time.time()
+    deadline = started + timeout
+    outcome = "timeout"
     try:
         while time.time() < deadline:
             if os.path.exists(serial_log):
                 with open(serial_log, "rb") as f:
-                    text = f.read().decode("utf-8", "replace")
+                    f.seek(offset)
+                    chunk = f.read()
+                if chunk:
+                    offset += len(chunk)
+                    text += chunk.decode("utf-8", "replace")
                 if wait_marker and wait_marker in text:
+                    outcome = "marker"
                     break
             if proc.poll() is not None:
+                outcome = "exited"
                 break
             time.sleep(0.25)
+        print(f"run_qemu {os.path.basename(serial_log)}: "
+              f"{outcome} after {time.time() - started:.1f}s "
+              f"(wait={wait_marker!r} cap={timeout}s "
+              f"bytes={offset})", flush=True)
         # Give the framebuffer a moment to finish drawing.
         time.sleep(1.0)
         if screendump and proc.poll() is None:
@@ -1042,7 +1090,7 @@ def main():
               "FILE-RING3-OK", "TUSHI-NEXT-M4-OK",
               "TUSHI-NEXT-BOOT-OK"])
           and "TUSHI-NEXT-PANIC" not in serial,
-          serial.strip()[-300:])
+          fail_excerpt(serial))
     check("disk boot1: M5 userspace markers",
           all(m in serial for m in ["HELLO-OK", "MMAP-OK",
               "EXEC-FS-OK", "SHELL-OK", "PERM-DENIED-OK",
@@ -1052,7 +1100,7 @@ def main():
               "TUSHI-NEXT-M5-OK"])
           and "M5-SELFTEST-FAIL" not in serial
           and "WIN-BAD-RAN" not in serial,
-          serial.strip()[-300:])
+          fail_excerpt(serial))
     check("disk boot1: M6 linux+windows app markers",
           all(m in serial for m in ["LINUX-HELLO", "LINUX-AUXV-OK",
               "LINUX-FILE-OK", "LINUX-BRK-OK", "LINUX-MMAP-OK",
@@ -1065,7 +1113,7 @@ def main():
           and "M6-SELFTEST-FAIL" not in serial
           and "LINUX-FAIL" not in serial
           and "WIN-FAIL" not in serial,
-          serial.strip()[-300:])
+          fail_excerpt(serial))
     check("m12 linux foundation: execve/fs/mem/signal/thread markers",
           all(m in serial for m in ["M12-EXEC-ROLLBACK-OK",
               "M12-EXEC-TARGET-OK", "M12-EXEC-OK",
@@ -1078,7 +1126,7 @@ def main():
               "COMPAT-LINUX-M12-OK",
               "COMPAT-LINUX-CAPS-EXEC-OK"])
           and "M12-FAIL" not in serial,
-          serial.strip()[-300:])
+          fail_excerpt(serial))
     check("m13 musl static: named apps markers",
           all(m in serial for m in ["MUSL-HELLO-OK",
               "MUSL-FILEIO-OK", "MUSL-STRESS-OK",
@@ -1087,7 +1135,7 @@ def main():
               "MUSL-EPOLL-OK", "MUSL-UNIX-OK", "MUSL-INET-OK",
               "COMPAT-MUSL-STATIC-OK"])
           and "MUSL-FAIL" not in serial,
-          serial.strip()[-300:])
+          fail_excerpt(serial))
     check("m13 musl dynamic: ld-musl/lib/dlopen/tls markers",
           all(m in serial for m in ["MUSL-DYN-HELLO-OK",
               "MUSL-LIB-CTOR-OK", "MUSL-EXE-CTOR-OK",
@@ -1097,11 +1145,11 @@ def main():
           and "MUSL-FAIL" not in serial
           and "Error relocating" not in serial
           and "Error loading" not in serial,
-          serial.strip()[-300:])
+          fail_excerpt(serial))
     check("m13 interp negatives: foreign/malformed/nonexec/relative",
           "COMPAT-MUSL-INTERP-NEG-OK" in serial
           and "M6-SELFTEST-FAIL" not in serial,
-          serial.strip()[-300:])
+          fail_excerpt(serial))
     check("apps lua+sqlite: musl static third-party markers",
           all(m in serial for m in ["Lua 5.4", "LUA-APP-OK",
               "3.50.4", "SQLITE-INTEGRITY-OK",
@@ -1109,7 +1157,7 @@ def main():
               "COMPAT-APPS-OK"])
           and "LUA-FAIL" not in serial
           and "SQLITE-FAIL" not in serial,
-          serial.strip()[-300:])
+          fail_excerpt(serial))
 
     # BusyBox 1.37.0 real upstream (static musl): argv0 dispatch
     # plus /etc/busybox-test.sh asserting output/exit per applet
@@ -1136,7 +1184,7 @@ def main():
               "COMPAT-BUSYBOX-OK"])
           and "BUSYBOX-FAIL" not in serial
           and "M6-SELFTEST-FAIL" not in serial,
-          serial.strip()[-300:])
+          fail_excerpt(serial))
     # SWARM2 track D: real GNU make/tar/gzip + curl (HTTP-only)
     # static musl; /etc/tools-test.sh asserts output/exit per
     # tool on real files + loopback HTTP, exit 54 gated in M6.
@@ -1154,13 +1202,13 @@ def main():
               "COMPAT-TOOLS-OK"])
           and "TOOLS-FAIL" not in serial
           and "M6-SELFTEST-FAIL" not in serial,
-          serial.strip()[-300:])
+          fail_excerpt(serial))
     check("m14 userspace: FHS/dev/proc/symlink/sticky markers",
           all(m in serial for m in ["MUSL-USERSPACE-TTY",
               "MUSL-USERSPACE-CHILD-OK", "MUSL-USERSPACE-OK",
               "COMPAT-MUSL-USERSPACE-OK"])
           and "MUSL-FAIL" not in serial,
-          serial.strip()[-300:])
+          fail_excerpt(serial))
     check("timestamps: musl utimensat/statx + busybox touch + "
           "gnu make mtime rebuild markers",
           all(m in serial for m in ["MUSL-TIMESTAMPS-OK",
@@ -1168,12 +1216,12 @@ def main():
               "TOOLS-MAKE-MTIME-OK", "TOOLS-TAR-MTIME-OK"])
           and "MUSL-FAIL" not in serial
           and "M6-SELFTEST-FAIL" not in serial,
-          serial.strip()[-300:])
+          fail_excerpt(serial))
     check("m16 processi: job control/groups/tty/shm musl markers",
           all(m in serial for m in ["MUSL-JOBCTL-OK",
               "COMPAT-MUSL-JOBCTL-OK"])
           and "MUSL-FAIL" not in serial,
-          serial.strip()[-300:])
+          fail_excerpt(serial))
     # SWARM2 track C (HOTSPOT boot_test.py): real CPython
     # 3.12.12 musl static + stdlib-subset zip; script asserts
     # core/json/re/os-io/math/hashlib/subprocess, exit 54
@@ -1187,7 +1235,7 @@ def main():
           and "PYTHON-FAIL" not in serial
           and "Traceback" not in serial
           and "M6-SELFTEST-FAIL" not in serial,
-          serial.strip()[-300:])
+          fail_excerpt(serial))
     # SWARM track C (HOTSPOT boot_test.py): real glibc dynamic
     # apps via host ld-linux/libc.so.6 + unmodified system
     # sed/grep stretch, named apps only.
@@ -1198,13 +1246,13 @@ def main():
               "COMPAT-GLIBC-OK"])
           and "GLIBC-FAIL" not in serial
           and "error while loading shared libraries" not in serial,
-          serial.strip()[-300:])
+          fail_excerpt(serial))
     check("glibc system stretch: unmodified sed/grep markers",
           all(m in serial for m in ["Benvenuto su GLIBC-SED-OK",
               "Benvenuto su Tushi OS NEXT",
               "COMPAT-GLIBC-SYS-OK"])
           and "M6-SELFTEST-FAIL" not in serial,
-          serial.strip()[-300:])
+          fail_excerpt(serial))
     # SWARM2 track E (glibc2): dlopen/NSS, statfs/sendfile/
     # sigaltstack/C.UTF-8, advanced pthread (exit 54-56).
     check("glibc2 apps: dlopen/NSS syscall pthread2 markers",
@@ -1218,7 +1266,7 @@ def main():
               "dtor=4 sem=100"])
           and "GLIBC-FAIL" not in serial
           and "error while loading shared libraries" not in serial,
-          serial.strip()[-300:])
+          fail_excerpt(serial))
     # Unmodified Ubuntu ls/cat/head/wc/mkdir/cp/mawk/rm:
     # ls -1 /etc lists passwd+nsswitch.conf, head prints the
     # root passwd line, wc counts motd bytes, mawk prints
@@ -1229,7 +1277,7 @@ def main():
               "27 /etc/motd",
               "COMPAT-GLIBC2-SYS-OK"])
           and "M6-SELFTEST-FAIL" not in serial,
-          serial.strip()[-300:])
+          fail_excerpt(serial))
     check("m11 fase5 compat: posix/dynamic/win32 markers",
           all(m in serial for m in ["LINUX-SIGNAL-OK",
               "LINUX-PIPE-OK", "LINUX-SIGPIPE-OK", "LINUX-FORK-OK",
@@ -1244,7 +1292,7 @@ def main():
           and "POSIX-FAIL" not in serial
           and "WINPOSIX-FAIL" not in serial
           and "LD-FAIL" not in serial,
-          serial.strip()[-300:])
+          fail_excerpt(serial))
     ppm4 = os.path.join(BUILD, "m6-boot.ppm")
     if os.path.exists(ppm4):
         os.unlink(ppm4)
@@ -1255,12 +1303,19 @@ def main():
           "PERSIST-OK" in serial and "PERSIST-WROTE" not in serial
           and "TUSHI-NEXT-M4-OK" in serial
           and "TUSHI-NEXT-PANIC" not in serial,
-          serial.strip()[-300:])
-    check("disk boot2: sqlite db persisted across reboot",
+          fail_excerpt(serial))
+    # Boot2 reruns the whole gated chain on the same disk;
+    # assert M6 completes there too. Without this, an M6
+    # abort on boot2 (PR #19 round 2: tools tar-mtime) was
+    # invisible -- BOOT-OK/M7/desktop still launch and the
+    # only boot2 checks were persist/sqlite/screendump.
+    check("disk boot2: sqlite db persisted across reboot, M6 complete",
           "SQLITE-PERSIST-OK" in serial
           and "SQLITE-APP-OK" in serial
-          and "SQLITE-FAIL" not in serial,
-          serial.strip()[-300:])
+          and "SQLITE-FAIL" not in serial
+          and "TUSHI-NEXT-M6-OK" in serial
+          and "M6-SELFTEST-FAIL" not in serial,
+          fail_excerpt(serial))
     if os.path.exists(ppm4):
         w, h, px = read_ppm(ppm4)
         ci = ((h // 2) * w + w // 2) * 3

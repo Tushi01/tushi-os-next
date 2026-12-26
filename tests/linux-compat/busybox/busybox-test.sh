@@ -139,16 +139,26 @@ esac
 
 # touch: real TushiFS timestamps via utimensat. -t sets an
 # exact old time, plain touch moves it to now, -r copies a
-# reference file's times; ash test -ot/-nt reads stat mtime.
+# reference file's times. BusyBox test -ot/-nt compares
+# st_mtime SECONDS only (coreutils/test.c FILOT/FILNT), so
+# every -ot/-nt assert here uses fixed stamps years apart:
+# "sleep 0.05 then compare" only passed when a second
+# boundary fell in between (same phase bug as the tar
+# mtime-restore assert in tools-test.sh). Plain touch is
+# proven to land on "now" by a date window instead.
 $BB touch newfile || fail touch-create
 $BB test -f newfile || fail touch-create-test
 echo "BUSYBOX-TOUCH-OK"
-$BB touch -t 200001010000.00 oldfile || fail touch-t
+$BB touch -t 200001010000.00 data.txt || fail touch-t-data
+$BB touch -t 199901010000.00 oldfile || fail touch-t
 $BB test oldfile -ot data.txt || fail touch-t-ot
 echo "BUSYBOX-TOUCH-T-OK"
-$BB sleep 0.05 || fail sleep
 $BB touch oldfile || fail touch-now
 $BB test oldfile -nt data.txt || fail touch-now-nt
+now_s=$($BB date +%s) || fail touch-now-date
+mt_s=$($BB date -r oldfile +%s) || fail touch-now-date-r
+[ $((now_s - mt_s)) -ge 0 ] && [ $((now_s - mt_s)) -le 10 ] || \
+    fail "touch-now-window now=$now_s mtime=$mt_s"
 echo "BUSYBOX-TOUCH-NOW-OK"
 $BB touch reffile || fail touch-ref-create
 $BB touch -r data.txt reffile || fail touch-r

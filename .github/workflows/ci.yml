@@ -113,7 +113,8 @@ jobs:
     runs-on: ubuntu-24.04
     # TCG senza KVM: ~20 boot QEMU sequenziali con GUI iniettata.
     # Timeout di job largo, timeout deterministici dentro gli script
-    # (20-120 s per attesa) restano la vera guardia anti-hang.
+    # (attese marker-driven, cap 420 s per boot completo M3-M6+M9,
+    # uscita immediata al marker) restano la vera guardia anti-hang.
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
