@@ -399,6 +399,8 @@ int m6_selftest(int level)
         }
     }
     serial_puts("COMPAT-TOOLS-OK\n");
+    klog(LOG_INFO, "m6", "frames after COMPAT-TOOLS-OK: %u",
+         frames_free_count());
     /* SWARM2 track C: real CPython 3.12.12, musl static,
      * essential modules built in (no dlopen), stdlib subset
      * in /usr/lib/python312.zip. Runs the committed script
@@ -453,6 +455,8 @@ int m6_selftest(int level)
         return level;
     }
     serial_puts("COMPAT-CAIRO-OK\n");
+    klog(LOG_INFO, "m6", "frames after COMPAT-CAIRO-OK: %u",
+         frames_free_count());
     task_sleep(2);
 
     /* SWARM track C: real glibc dynamic apps through the real
