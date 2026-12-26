@@ -310,8 +310,10 @@ dichiarato. Hotspot segnalati WAYLAND2: `kernel/syscall.c`,
 
 ## Provato
 
-- Host: `tests/host/test_wayland.c` 31 check PASS (registry/bind,
-  title control-byte sanitised audit G,
+- Host: `tests/host/test_wayland.c` 52 check PASS dopo
+  integrazione WAYLAND2 su candidato tools 30692cc (31 su
+  main M17 incl. title control-byte sanitised audit G, +21
+  WAYLAND2; registry/bind,
   shm pool/buffer, configure/ack, commit-before-ack = errore,
   MAP/PRESENT/UNMAP, frame done, buffer release, input
   keyboard/pointer, ping/pong, resize configure, feed frammentato
@@ -338,7 +340,8 @@ dichiarato. Hotspot segnalati WAYLAND2: `kernel/syscall.c`,
   Wayland finestra/input +
   screendump inclusi, marker IPC/BusyBox/musl-userspace/app
   musl presenti nella stessa run).
-- WAYLAND2 host: `tests/host/test_wayland.c` 51 check PASS
+- WAYLAND2 host sul track (base vecchia 294669c):
+  `tests/host/test_wayland.c` 51 check PASS
   (30 originali + output geometry/mode/name/done, surface enter,
   subsurface desync present + sync applicata al commit parent,
   clipboard self send + remote receive routing + cancelled,
@@ -363,13 +366,33 @@ dichiarato. Hotspot segnalati WAYLAND2: `kernel/syscall.c`,
   `tests/boot_test.py`. Il primo boot ha esposto che libwayland
   raggruppa piu' fd in un solo cmsg SCM_RIGHTS (due create_pool
   in un flush): il kernel ora accetta fino a 4 fd per sendmsg.
-  Suite completa in questo ambiente: host tutto verde
-  (WAYLAND-HOST 51/0, tutte le suite host FAIL=0); boot
-  PASS=142 FAIL=30 SKIP=0 con FAIL di timeout in scenari non
-  Wayland (fault/disk-boot/video) sotto contesa CPU
-  multi-agente (1.5 CPU condivise, altri boot test in
-  parallelo); entrambi i check wayland2 PASS. Totale boot da
-  confermare in CI/ambiente quieto, non dichiarato verde qui.
+  Suite completa sul track in quell'ambiente: host tutto
+  verde (WAYLAND-HOST 51/0); boot PASS=142 FAIL=30 SKIP=0
+  con FAIL di timeout non Wayland sotto contesa CPU
+  multi-agente; entrambi i check wayland2 PASS.
+- Integrazione WAYLAND2 su candidato tools 30692cc
+  (2026-12-26, rebase union): host completo 1058 PASS / 0
+  FAIL su 17 suite (1037+21, WAYLAND-HOST 52/0), build
+  completa rc=0, boot QEMU mirato sessione shell harness:
+  marker LIBWAYLAND-GLOBALS n=7, CLIENT-OK 480x320
+  output=1280x800 name=Tushi-1 keymap=ok, CLIPBOARD-OK
+  tushi-clip-42, RESIZE-OK 1264x620, INPUT-OK key=30,
+  RESTORE-OK 480x320, DONE, WINDOW-CLOSED LibWaylandTest,
+  screendump 1280x800 magenta=376197 cyan=376382
+  yellow=14476. Baseline boot dichiarata 184/0/0
+  (182+2 check wayland2); totale boot completo da
+  confermare in CI/ambiente quieto, qui provata la sessione
+  shell mirata, non l'intera suite boot.
+- Re-integrazione WAYLAND2 su main 24cfd08 (glibc2+CPython,
+  2026-12-26, rebase union): baseline union host 1061
+  (1040+21), boot 187/0/0 (185+2). Prove locali: host
+  1061/0 17 suite, build rc=0, boot mirato M6
+  (COMPAT-PYTHON-OK/COMPAT-TOOLS-OK/GLIBC-DLOPEN-OK/
+  GLIBC-SYSCALL-OK) + shell wayland-real (globals n=7,
+  keymap=ok, clipboard tushi-clip-42, resize 1264x620,
+  input key=30, restore 480x320, LIBWAYLAND-DONE,
+  screendump magenta=376192 cyan=376375 yellow=14476).
+  Suite boot completa 187 NOT TESTED in locale, gate CI.
 - Non provato / NOT TESTED: toolkit GTK/Qt/Firefox e client di
   terze parti, xkbcommon in guest, popup/positioner, drag&drop,
   touch/tablet, axis/rotella, piu' subsurface, clipboard

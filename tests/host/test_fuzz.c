@@ -1050,7 +1050,11 @@ static void fuzz_wayland(long iters)
     int bad = 0;
     for (long it = 0; it < iters && !bad; it++) {
         static wl_server_t srv;
-        wl_host_t host = {NULL, wl_fuzz_send, wl_fuzz_action};
+        /* Designated: WAYLAND2 added send_fd/keymap/selection
+         * callbacks; NULL here exercises the declared
+         * no-keymap/no-clipboard-transfer paths under fuzz. */
+        wl_host_t host = {.user = NULL, .send = wl_fuzz_send,
+                          .action = wl_fuzz_action};
         wl_server_init(&srv, &host);
         wl_out_len = 0;
         wl_bad_action = 0;

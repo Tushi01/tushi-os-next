@@ -1,7 +1,7 @@
 # Linux syscall status (x86-64)
 
 Audit M12 su main M11 `1479350`, aggiornato M13-M20 +
-SWARM2 track E glibc2 integrato su 30692cc (track D tool su main M17, M16+audit G+M17+tools, 2026-12-26, host 1040/boot 184): app di prova `linux-m12` (exit 13),
+WAYLAND2 libwayland vero integrato su main 24cfd08 (SWARM2 track C CPython su glibc2 track E su 30692cc track D su main M17 0a5afd8, M16+audit G+M17+tools+glibc2+CPython, 2026-12-26, host 1061/boot 187): app di prova `linux-m12` (exit 13),
 `musl-userspace` (exit 46, FHS/dev/proc/symlink) +
 `linux-posix`/`linux-hello`/`linux-dynamic` + app musl nominate
 (statiche exit 31-37, dinamiche 41-45, vedi
