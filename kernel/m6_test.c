@@ -390,6 +390,11 @@ int m6_selftest(int level)
             {"/bin/glibc-hello", 51},
             {"/bin/glibc-fileio", 52},
             {"/bin/glibc-pthread", 53},
+            /* SWARM2 track E: dlopen/NSS, statfs/sendfile/
+             * sigaltstack/locale, advanced pthread. */
+            {"/bin/glibc-dlopen", 54},
+            {"/bin/glibc-syscall", 55},
+            {"/bin/glibc-pthread2", 56},
         };
         for (unsigned i = 0;
              i < sizeof(glibc_apps) / sizeof(glibc_apps[0]); i++) {
@@ -428,6 +433,63 @@ int m6_selftest(int level)
         }
     }
     serial_puts("COMPAT-GLIBC-SYS-OK\n");
+    /* SWARM2 track E: more unmodified Ubuntu system binaries
+     * (coreutils + mawk, real libraries from the host).
+     * Each runs with a real argv, exit 0 asserted; output
+     * markers asserted in tests/boot_test.py. The mkdir/cp/
+     * cat/rm sequence proves real directory+file mutation
+     * in /home and cleans up after itself (idempotent
+     * across boots of the same disk). */
+    {
+        const struct {
+            const char *path;
+            const char *const *argv;
+            int argc;
+        } sys_bins[] = {
+            {"/bin/ls-sys",
+             (const char *const[]){"ls", "-1", "/etc"}, 3},
+            {"/bin/cat-sys",
+             (const char *const[]){"cat", "/etc/motd"}, 2},
+            {"/bin/head-sys",
+             (const char *const[]){"head", "-n", "1",
+                                   "/etc/passwd"}, 4},
+            {"/bin/wc-sys",
+             (const char *const[]){"wc", "-c", "/etc/motd"}, 3},
+            {"/bin/mkdir-sys",
+             (const char *const[]){"mkdir", "/home/glibc2-dir"},
+             2},
+            {"/bin/cp-sys",
+             (const char *const[]){"cp", "/etc/motd",
+                                   "/home/glibc2-dir/copy.txt"},
+             3},
+            {"/bin/cat-sys",
+             (const char *const[]){"cat",
+                                   "/home/glibc2-dir/copy.txt"},
+             2},
+            {"/bin/mawk-sys",
+             (const char *const[]){"mawk", "-F:", "{print $1}",
+                                   "/etc/passwd"}, 4},
+            {"/bin/rm-sys",
+             (const char *const[]){"rm",
+                                   "/home/glibc2-dir/copy.txt"},
+             2},
+            {"/bin/rm-sys",
+             (const char *const[]){"rm", "-d",
+                                   "/home/glibc2-dir"}, 3},
+        };
+        for (unsigned i = 0;
+             i < sizeof(sys_bins) / sizeof(sys_bins[0]); i++) {
+            if (spawn_argv(sys_bins[i].path, sys_bins[i].argv,
+                           sys_bins[i].argc, &code) != 0 ||
+                code != 0) {
+                klog(LOG_ERROR, "m6", "%s failed code=%d",
+                     sys_bins[i].path, (int64_t)code);
+                serial_puts("M6-SELFTEST-FAIL\n");
+                return level;
+            }
+        }
+    }
+    serial_puts("COMPAT-GLIBC2-SYS-OK\n");
     task_sleep(2);
 
     /* LoadLibrary/TLS/CreateThread app. */

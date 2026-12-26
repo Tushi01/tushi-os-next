@@ -577,6 +577,12 @@ static void seed_fhs(void)
     seed_file("/etc/group",
               "root:x:0:\n"
               "tushi:x:1000:\n");
+    /* glibc NSS: files only (no nss modules shipped). */
+    seed_file("/etc/nsswitch.conf",
+              "passwd: files\n"
+              "group: files\n"
+              "shadow: files\n"
+              "hosts: files\n");
     /* Default nameserver is the QEMU slirp/peer address; every
      * DHCP lease rewrites this file with the lease's DNS
      * server (net_lease_hook in kernel/ipc_sock.c, M17). */

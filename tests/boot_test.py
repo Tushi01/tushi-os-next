@@ -1133,6 +1133,31 @@ def main():
               "COMPAT-GLIBC-SYS-OK"])
           and "M6-SELFTEST-FAIL" not in serial,
           serial.strip()[-300:])
+    # SWARM2 track E (glibc2): dlopen/NSS, statfs/sendfile/
+    # sigaltstack/C.UTF-8, advanced pthread (exit 54-56).
+    check("glibc2 apps: dlopen/NSS syscall pthread2 markers",
+          all(m in serial for m in [
+              "GLIBC-DLOPEN-OK pw=tushi uid=1000 home=/home",
+              "GLIBC-STATFS type=54555348 bsize=4096",
+              "namelen=48",
+              "GLIBC-LOCALE C.UTF-8 codeset=UTF-8",
+              "GLIBC-SYSCALL-OK",
+              "GLIBC-PTHREAD2-OK barrier=50 spin=40000 once=1 "
+              "dtor=4 sem=100"])
+          and "GLIBC-FAIL" not in serial
+          and "error while loading shared libraries" not in serial,
+          serial.strip()[-300:])
+    # Unmodified Ubuntu ls/cat/head/wc/mkdir/cp/mawk/rm:
+    # ls -1 /etc lists passwd+nsswitch.conf, head prints the
+    # root passwd line, wc counts motd bytes, mawk prints
+    # passwd user names, mkdir/cp/cat/rm mutate /home.
+    check("glibc2 system: unmodified coreutils/mawk markers",
+          all(m in serial for m in ["nsswitch.conf", "passwd",
+              "root:x:0:0:root:/root:/bin/sh",
+              "27 /etc/motd",
+              "COMPAT-GLIBC2-SYS-OK"])
+          and "M6-SELFTEST-FAIL" not in serial,
+          serial.strip()[-300:])
     check("m11 fase5 compat: posix/dynamic/win32 markers",
           all(m in serial for m in ["LINUX-SIGNAL-OK",
               "LINUX-PIPE-OK", "LINUX-SIGPIPE-OK", "LINUX-FORK-OK",

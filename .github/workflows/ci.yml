@@ -54,7 +54,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang lld gcc make python3 mtools musl-tools \
             curl openssl bzip2 xz-utils binutils \
-            libc6 sed grep libpcre2-8-0 libacl1 libselinux1
+            libc6 sed grep libpcre2-8-0 libacl1 libselinux1 \
+            coreutils mawk libattr1
       - name: Build completa (bootloader + kernel + ESP + dischi)
         run: |
           mkdir -p ci-logs
@@ -112,7 +113,8 @@ jobs:
           sudo apt-get install -y clang lld gcc make python3 mtools \
             musl-tools qemu-system-x86 ovmf python3-pil sbsigntool \
             curl openssl bzip2 xz-utils binutils \
-            libc6 sed grep libpcre2-8-0 libacl1 libselinux1
+            libc6 sed grep libpcre2-8-0 libacl1 libselinux1 \
+            coreutils mawk libattr1
       - name: Verifica QEMU/OVMF presenti (assenza = failure, non skip)
         run: |
           musl-gcc --version | head -1
@@ -123,7 +125,13 @@ jobs:
               /lib/x86_64-linux-gnu/libc.so.6 /usr/bin/sed \
               /usr/bin/grep /lib/x86_64-linux-gnu/libpcre2-8.so.0 \
               /lib/x86_64-linux-gnu/libacl.so.1 \
-              /lib/x86_64-linux-gnu/libselinux.so.1; do
+              /lib/x86_64-linux-gnu/libselinux.so.1 \
+              /usr/bin/ls /usr/bin/cat /usr/bin/cp \
+              /usr/bin/mkdir /usr/bin/rm /usr/bin/head \
+              /usr/bin/wc /usr/bin/mawk \
+              /lib/x86_64-linux-gnu/libattr.so.1 \
+              /lib/x86_64-linux-gnu/libm.so.6 \
+              /lib/x86_64-linux-gnu/libnss_files.so.2; do
             test -f "$f" || { echo "MISSING host glibc file: $f"; exit 1; }
           done
           gcc --version | head -1
@@ -176,7 +184,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang lld gcc make python3 mtools musl-tools \
             curl openssl bzip2 xz-utils binutils \
-            libc6 sed grep libpcre2-8-0 libacl1 libselinux1
+            libc6 sed grep libpcre2-8-0 libacl1 libselinux1 \
+            coreutils mawk libattr1
       - name: Genera artefatti release + verifica SHA256SUMS
         run: |
           mkdir -p ci-logs

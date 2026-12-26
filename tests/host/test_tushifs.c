@@ -162,6 +162,23 @@ int main(void)
     CHECK("stat root", tushifs_stat(&fs, "/", &st) == 0 && st.is_dir
           && st.inode == 1 && st.size == 0 && st.perms == 0755);
 
+    /* statfs inode accounting (SWARM2 track E): after format
+     * only the null inode + root are used. */
+    {
+        uint64_t itotal = 0, ifree = 0;
+        CHECK("inode counts after format",
+              tushifs_inode_counts(&fs, &itotal, &ifree) == 0 &&
+              itotal > 0 && ifree == itotal - 2);
+        CHECK("inode counts create consumes one",
+              tushifs_create(&fs, "/counted.txt", 0) == 0 &&
+              tushifs_inode_counts(&fs, &itotal, &ifree) == 0 &&
+              ifree == itotal - 3);
+        CHECK("inode counts unlink frees one",
+              tushifs_unlink(&fs, "/counted.txt") == 0 &&
+              tushifs_inode_counts(&fs, &itotal, &ifree) == 0 &&
+              ifree == itotal - 2);
+    }
+
     /* Small file create/write/read. */
     CHECK("create file", tushifs_create(&fs, "/hello.txt", 0) == 0);
     CHECK("create duplicate", tushifs_create(&fs, "/hello.txt", 0)
