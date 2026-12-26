@@ -487,6 +487,7 @@ static int64_t linux_err(int64_t native_ret)
     case TUSHI_ESPIPE: return -L_ESPIPE;
     case TUSHI_EMFILE: return -L_EMFILE;
     case TUSHI_ELOOP: return -L_ELOOP;
+    case TUSHI_ENODEV: return -19; /* ENODEV */
     default: return -L_EIO;
     }
 }
@@ -755,6 +756,48 @@ static int linux_resolve(task_t *t, int64_t dirfd, uint64_t user_path,
     return 0;
 }
 
+/* POSIX shm (M16): musl shm_open opens /dev/shm/<name> and
+ * shm_unlink unlinks it. /dev is a read-only virtual namespace,
+ * so a valid shm name redirects to a real TushiFS file
+ * /tmp/.shm-<name>: ftruncate/mmap MAP_SHARED/msync then run
+ * on the true file-backed shared mapping, with file mode and
+ * O_CREAT/O_EXCL semantics from the normal open path. Declared
+ * limits: the object persists in /tmp across reboots (no
+ * tmpfs), /dev/shm itself is not listable/stat-able, name max
+ * 64 chars without '/'. Returns 1 when redirected, 0 when the
+ * path is not a shm path, negative errno for a bad shm name. */
+static int linux_shm_redirect(char *path)
+{
+    static const char prefix[] = "/dev/shm/";
+    for (int i = 0; prefix[i]; i++)
+        if (path[i] != prefix[i])
+            return 0;
+    const char *name = path + sizeof(prefix) - 1;
+    int n = 0;
+    while (name[n]) {
+        if (name[n] == '/')
+            return -L_EINVAL;
+        n++;
+    }
+    if (n == 0 || n > 64 ||
+        (n == 1 && name[0] == '.') ||
+        (n == 2 && name[0] == '.' && name[1] == '.'))
+        return -L_EINVAL;
+    char out[128];
+    const char *pre = "/tmp/.shm-";
+    int i = 0;
+    while (pre[i]) {
+        out[i] = pre[i];
+        i++;
+    }
+    for (int j = 0; j < n; j++)
+        out[i++] = name[j];
+    out[i] = '\0';
+    for (int j = 0; j <= i; j++)
+        path[j] = out[j];
+    return 1;
+}
+
 /* Linux open flags -> native. access mode in low 2 bits.
  * dirfd is AT_FDCWD or a real directory fd (M12); mode is the
  * creation mode (masked by umask in the VFS). */
@@ -801,6 +844,9 @@ static int64_t linux_open_at(task_t *t, int64_t dirfd,
     if (rc == -2)
         return -L_ENOENT;
     if (rc != 0)
+        return rc;
+    rc = linux_shm_redirect(path); /* shm_open (M16) */
+    if (rc < 0)
         return rc;
     if ((lflags & 0200) && (lflags & 0100)) { /* O_EXCL|O_CREAT:
         lstat, so even a dangling symlink counts as existing */
@@ -2244,20 +2290,32 @@ static int64_t linux_dispatch(syscall_frame_t *f)
     }
     case 9: { /* mmap (M13: MAP_FIXED/NOREPLACE for ld-musl) */
         uint64_t len = a2, prot = a3, flags = a4;
-        if (flags & 0x01) { /* MAP_SHARED: memfd only (Wayland
-                               wl_shm pool); file MAP_SHARED is
-                               still honest ENOSYS */
+        if (flags & 0x01) { /* MAP_SHARED: memfd (Wayland) or
+                               regular file page cache (M16) */
             if (flags & 0x20)
-                return -L_ENOSYS; /* MAP_SHARED|ANON unsupported */
+                return -L_ENOSYS; /* MAP_SHARED|ANON declared */
+            if (flags & ~(uint64_t)(0x01 | 0x10 | 0x100000))
+                return -L_EINVAL;
+            if (flags & (0x10 | 0x100000))
+                return -L_ENOSYS; /* SHARED|FIXED declared */
             int mfd = linux_fd_arg(t, a5);
             if (mfd < 0)
                 return -L_EBADF;
-            wl_memfd_t *m = wl_memfd_of(t, mfd);
-            if (!m)
-                return -L_ENOSYS;
             if (prot & ~7ULL)
                 return -L_EINVAL;
-            return wl_memfd_mmap(t, m, len, a6);
+            wl_memfd_t *m = wl_memfd_of(t, mfd);
+            if (m)
+                return wl_memfd_mmap(t, m, len, a6);
+            uint64_t nprot = 0;
+            if (prot & 1)
+                nprot |= TUSHI_PROT_READ;
+            if (prot & 2)
+                nprot |= TUSHI_PROT_WRITE;
+            if (prot & 4)
+                nprot |= TUSHI_PROT_EXEC;
+            int64_t r = process_mmap_shared_file(mfd, a6, len,
+                                                 nprot);
+            return r < 0 ? linux_err(r) : r;
         }
         if (!(flags & 0x02)) /* MAP_PRIVATE required */
             return -L_EINVAL;
@@ -2341,6 +2399,13 @@ static int64_t linux_dispatch(syscall_frame_t *f)
             }
         }
         return linux_err(process_munmap(a1, a2));
+    }
+    case 26: { /* msync (M16): writeback of MAP_SHARED pages */
+        if (a3 & ~(uint64_t)(1 | 2 | 4))
+            return -L_EINVAL;
+        if ((a3 & 1) && (a3 & 4))
+            return -L_EINVAL; /* MS_ASYNC|MS_SYNC */
+        return linux_err(process_msync(a1, a2));
     }
     case 12: /* brk */
         return process_brk(a1);
@@ -3172,6 +3237,11 @@ static int64_t linux_dispatch(syscall_frame_t *f)
             return -L_ENOENT;
         if (rc != 0)
             return rc;
+        if (num == 87) { /* shm_unlink (M16) */
+            rc = linux_shm_redirect(path);
+            if (rc < 0)
+                return rc;
+        }
         return linux_err(vfs_unlink_path(t, path, num == 84 ? 1 : 0));
     }
     case 82: { /* rename */
@@ -3663,6 +3733,9 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         if (rc == -2)
             return -L_ENOENT;
         if (rc != 0)
+            return rc;
+        rc = linux_shm_redirect(path); /* shm_unlink (M16) */
+        if (rc < 0)
             return rc;
         return linux_err(vfs_unlink_path(t, path,
                                          (a3 & 0x200) ? 1 : 0));

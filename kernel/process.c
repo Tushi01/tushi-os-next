@@ -44,6 +44,11 @@ void display_process_exit(process_t *p); /* display.c (M7) */
 
 static process_t g_procs[TASK_MAX];
 static mutex_t g_exec_mutex; /* serializes scratch + loaders */
+/* M16 shared-file page cache (defined with mmap below). */
+static int shared_overlaps(process_t *p, uint64_t addr, uint64_t end);
+static void shared_drop_all(process_t *p);
+static int process_munmap_shared(process_t *p, int slot);
+static int shared_fork_inherit(process_t *child, process_t *parent);
 
 /* Exec gate (review H3), atomic under cli on this single CPU:
  * fork/clone/win-thread creation registers in gate_users for
@@ -2172,6 +2177,7 @@ int process_execve(const char *path, int argc,
         t->name[i] = '\0';
     }
     hal_write_cr3(np->pml4_phys);
+    shared_drop_all(op); /* MAP_SHARED writeback (M16) */
     display_process_exit(op);
     proc_free_image(op);
     klog(LOG_INFO, "proc", "execve %s pid=%u pers=%u entry=%x",
@@ -2209,6 +2215,7 @@ void process_reap(task_t *t)
     if (--p->refcount > 0)
         return; /* other threads still own the address space */
     fd_close_all(t); /* shared table: last thread closes (M13) */
+    shared_drop_all(p); /* MAP_SHARED writeback (M16) */
     display_process_exit(p); /* release FB claim + shm refs (M7) */
     for (int i = 0; i < p->frame_count; i++)
         if (p->frames[i])
@@ -2324,6 +2331,19 @@ int process_munmap(uint64_t addr, uint64_t len)
     if (p->fb_va) {
         uint64_t s1 = p->fb_va + p->fb_pages * PAGE;
         if (addr < s1 && p->fb_va < end)
+            return -TUSHI_EINVAL;
+    }
+    /* MAP_SHARED file mapping (M16): only a whole-mapping
+     * munmap, with writeback; partial overlap is EINVAL
+     * declared rather than a silent split. */
+    for (int i = 0; i < PROCESS_MAX_SHARED; i++) {
+        if (!p->shared_maps[i].file)
+            continue;
+        uint64_t s0 = p->shared_maps[i].va;
+        uint64_t s1 = s0 + p->shared_maps[i].pages * PAGE;
+        if (addr == s0 && end == s1)
+            return process_munmap_shared(p, i);
+        if (addr < s1 && s0 < end)
             return -TUSHI_EINVAL;
     }
     vmm_t v;
@@ -2588,7 +2608,8 @@ static void frame_from_syscall(user_frame_t *u, syscall_frame_t *f,
 
 /* Copy one user page table level recursively (eager fork).
  * va_base is the VA of entry 0 of this table. */
-static int fork_copy_level(process_t *child, uint64_t table_phys,
+static int fork_copy_level(process_t *child, process_t *parent,
+                           uint64_t table_phys,
                            int level, uint64_t va_base)
 {
     uint64_t *table = phys_ptr(table_phys);
@@ -2604,6 +2625,9 @@ static int fork_copy_level(process_t *child, uint64_t table_phys,
         if (level == 1) {
             if (!(e & VMM_USER))
                 continue; /* kernel page in user half: skip */
+            if (shared_overlaps(parent, va, va + PAGE))
+                continue; /* MAP_SHARED: same frames, remapped
+                             by shared_fork_inherit (M16) */
             uint64_t pa = frame_alloc_zero();
             if (!pa || proc_track(child, pa) != 0) {
                 if (pa)
@@ -2623,7 +2647,8 @@ static int fork_copy_level(process_t *child, uint64_t table_phys,
         } else {
             if (e & VMM_HUGE)
                 return -TUSHI_ENOSYS; /* no huge user pages today */
-            int rc = fork_copy_level(child, e & VMM_ADDR_MASK,
+            int rc = fork_copy_level(child, parent,
+                                     e & VMM_ADDR_MASK,
                                      level - 1, va);
             if (rc != 0)
                 return rc;
@@ -2688,7 +2713,9 @@ int process_fork_stack(syscall_frame_t *frame, uint64_t child_stack)
     memcpy(child->cmdline, pp->cmdline, sizeof(child->cmdline));
     child->cmdline_len = pp->cmdline_len;
     fd_table_copy(ct, parent);
-    int rc = fork_copy_level(child, pp->pml4_phys, 4, 0);
+    int rc = fork_copy_level(child, pp, pp->pml4_phys, 4, 0);
+    if (rc == 0)
+        rc = shared_fork_inherit(child, pp);
     if (rc != 0) {
         rc = proc_fail(child, rc);
         proc_gate_leave(pp);
@@ -3089,6 +3116,11 @@ int64_t process_mmap_linux(uint64_t addr, uint64_t len, uint64_t prot,
             return -TUSHI_EINVAL;
         }
     }
+    if (shared_overlaps(p, addr, addr + span)) {
+        if (idx >= 0)
+            fd_unpin(idx);
+        return -TUSHI_EINVAL; /* MAP_FIXED over MAP_SHARED */
+    }
     vmm_t v;
     proc_vmm(p, &v);
     if (noreplace) {
@@ -3147,6 +3179,427 @@ int64_t process_mmap_linux(uint64_t addr, uint64_t len, uint64_t prot,
         }
     }
     return (int64_t)addr;
+}
+
+/* ---------------- M16 MAP_SHARED file-backed ----------------
+ * A small kernel page cache: one frame per (file, page index),
+ * shared by every process mapping that page, so writes through
+ * one mapping are visible through another (and to process-shared
+ * futexes, keyed by frame). Frames are written back to the file
+ * on msync/munmap/exec/exit, capped at the file's current size
+ * (mapping past EOF reads zeros instead of SIGBUS, declared;
+ * read()/write() are not coherent with dirty mapped pages until
+ * writeback, declared). Identity is (path, inode) revalidated
+ * through the pinned open file: a replaced file does not join
+ * the old cache entry. */
+#define SHARED_FILES_MAX 8
+#define SHARED_PAGES_MAX 1024 /* 4 MiB of cache, declared */
+#define SHARED_MAP_MAX (4ULL * 1024 * 1024)
+typedef struct {
+    int used;
+    char path[128];
+    uint64_t inode;
+    int idx;  /* pinned open-file reference for load/writeback */
+    int refs; /* live mappings */
+} shared_file_t;
+typedef struct {
+    int used;
+    shared_file_t *file;
+    uint64_t page; /* file page index */
+    uint64_t frame;
+    int refs; /* live mappings covering this page */
+} shared_page_t;
+static shared_file_t g_shared_files[SHARED_FILES_MAX];
+static shared_page_t g_shared_pages[SHARED_PAGES_MAX];
+static mutex_t g_shared_mutex; /* zero-init = mutex_init */
+
+static int shared_str_eq(const char *a, const char *b)
+{
+    while (*a && *a == *b) {
+        a++;
+        b++;
+    }
+    return *a == *b;
+}
+
+/* Caller holds g_shared_mutex. */
+static void shared_writeback_page(shared_file_t *f, uint64_t page,
+                                  uint64_t frame)
+{
+    tushi_stat_t st;
+    if (vfs_fstat_idx(f->idx, &st) != 0)
+        return;
+    uint64_t start = page * PAGE;
+    if (start >= st.size)
+        return; /* never extend the file from a mapping */
+    uint64_t n = st.size - start;
+    if (n > PAGE)
+        n = PAGE;
+    (void)vfs_pwrite_idx(f->idx, phys_ptr(frame), n, start);
+}
+
+/* Caller holds g_shared_mutex. Find or create the cache file
+ * for (path, inode); idx is a pinned open file of the caller
+ * (a fresh reference is taken for a new entry). */
+static shared_file_t *shared_file_get(const char *path,
+                                      uint64_t inode, int idx)
+{
+    shared_file_t *slot = NULL;
+    for (int i = 0; i < SHARED_FILES_MAX; i++) {
+        shared_file_t *f = &g_shared_files[i];
+        if (!f->used) {
+            if (!slot)
+                slot = f;
+            continue;
+        }
+        if (f->inode == inode && shared_str_eq(f->path, path)) {
+            char now[128];
+            if (vfs_fd_path_any_idx(f->idx, now, sizeof(now)) == 0 &&
+                shared_str_eq(now, path))
+                return f;
+            /* File replaced under the cache: do not join. The
+             * old entry keeps its (now identity-broken) pinned
+             * fd; its writeback fails EBADF inside the VFS. */
+        }
+    }
+    if (!slot)
+        return NULL;
+    memset(slot, 0, sizeof(*slot));
+    slot->used = 1;
+    for (int i = 0; i < 127 && path[i]; i++)
+        slot->path[i] = path[i];
+    slot->inode = inode;
+    slot->idx = idx;
+    vfs_fd_ref(idx);
+    return slot;
+}
+
+/* Caller holds g_shared_mutex. */
+static shared_page_t *shared_page_get(shared_file_t *f,
+                                      uint64_t page, int load_idx)
+{
+    shared_page_t *slot = NULL;
+    for (int i = 0; i < SHARED_PAGES_MAX; i++) {
+        shared_page_t *pg = &g_shared_pages[i];
+        if (pg->used && pg->file == f && pg->page == page)
+            return pg;
+        if (!pg->used && !slot)
+            slot = pg;
+    }
+    if (!slot)
+        return NULL;
+    uint64_t frame = frame_alloc_zero();
+    if (!frame)
+        return NULL;
+    /* Load current file content (zero past EOF, declared). */
+    uint8_t buf[4096];
+    int64_t got = vfs_pread_idx(load_idx, buf, PAGE, page * PAGE);
+    if (got > 0)
+        memcpy(phys_ptr(frame), buf, (size_t)got);
+    memset(slot, 0, sizeof(*slot));
+    slot->used = 1;
+    slot->file = f;
+    slot->page = page;
+    slot->frame = frame;
+    return slot;
+}
+
+/* Drop one mapping record: writeback, unref pages/file.
+ * Caller holds g_shared_mutex; PTEs already unmapped or about
+ * to be discarded with the address space. */
+static void shared_drop_record(process_t *p, int slot)
+{
+    shared_file_t *f = p->shared_maps[slot].file;
+    if (!f)
+        return;
+    uint64_t first = p->shared_maps[slot].offset / PAGE;
+    uint64_t pages = p->shared_maps[slot].pages;
+    for (uint64_t i = 0; i < pages; i++) {
+        for (int j = 0; j < SHARED_PAGES_MAX; j++) {
+            shared_page_t *pg = &g_shared_pages[j];
+            if (pg->used && pg->file == f &&
+                pg->page == first + i) {
+                shared_writeback_page(f, pg->page, pg->frame);
+                if (--pg->refs <= 0) {
+                    frame_free(pg->frame);
+                    memset(pg, 0, sizeof(*pg));
+                }
+                break;
+            }
+        }
+    }
+    if (--f->refs <= 0) {
+        vfs_fd_unref(f->idx);
+        memset(f, 0, sizeof(*f));
+    }
+    memset(&p->shared_maps[slot], 0, sizeof(p->shared_maps[slot]));
+}
+
+/* Write back + drop every shared mapping of a dying/replaced
+ * address space (exec commit, last-thread reap). */
+static void shared_drop_all(process_t *p)
+{
+    mutex_lock(&g_shared_mutex);
+    for (int i = 0; i < PROCESS_MAX_SHARED; i++)
+        shared_drop_record(p, i);
+    mutex_unlock(&g_shared_mutex);
+}
+
+static int process_munmap_shared(process_t *p, int slot)
+{
+    mutex_lock(&g_shared_mutex);
+    uint64_t va = p->shared_maps[slot].va;
+    uint64_t pages = p->shared_maps[slot].pages;
+    vmm_t v;
+    proc_vmm(p, &v);
+    for (uint64_t i = 0; i < pages; i++) {
+        uint64_t old = 0;
+        if (vmm_unmap(&v, va + i * PAGE, &old) == 0)
+            hal_invlpg(va + i * PAGE);
+    }
+    shared_drop_record(p, slot); /* writeback + unref */
+    mutex_unlock(&g_shared_mutex);
+    return 0;
+}
+
+/* Fork: child maps the same cache frames at the same VAs
+ * with the parent's PTE flags (M16). */
+static int shared_fork_inherit(process_t *child, process_t *parent)
+{
+    mutex_lock(&g_shared_mutex);
+    vmm_t pv, cv;
+    proc_vmm(parent, &pv);
+    proc_vmm(child, &cv);
+    for (int i = 0; i < PROCESS_MAX_SHARED; i++) {
+        if (!parent->shared_maps[i].file)
+            continue;
+        shared_file_t *f = parent->shared_maps[i].file;
+        uint64_t va = parent->shared_maps[i].va;
+        uint64_t pages = parent->shared_maps[i].pages;
+        uint64_t first = parent->shared_maps[i].offset / PAGE;
+        int slot = -1;
+        for (int j = 0; j < PROCESS_MAX_SHARED; j++)
+            if (!child->shared_maps[j].file)
+                slot = j;
+        if (slot < 0)
+            goto fail;
+        uint64_t done_pg = 0;
+        for (uint64_t pg = 0; pg < pages; pg++) {
+            uint64_t pte = 0;
+            if (vmm_walk_leaf(&pv, va + pg * PAGE, &pte) != 0)
+                goto fail;
+            uint64_t flags = pte & (VMM_PRESENT | VMM_WRITE |
+                                    VMM_USER | VMM_NX);
+            shared_page_t *cp = NULL;
+            for (int j = 0; j < SHARED_PAGES_MAX; j++)
+                if (g_shared_pages[j].used &&
+                    g_shared_pages[j].file == f &&
+                    g_shared_pages[j].page == first + pg)
+                    cp = &g_shared_pages[j];
+            if (!cp || vmm_map(&cv, va + pg * PAGE, cp->frame,
+                               flags) != 0) {
+                /* Unref pages taken for this partial record. */
+                for (uint64_t q = 0; q < done_pg; q++)
+                    for (int j = 0; j < SHARED_PAGES_MAX; j++) {
+                        shared_page_t *op = &g_shared_pages[j];
+                        if (op->used && op->file == f &&
+                            op->page == first + q &&
+                            --op->refs <= 0) {
+                            frame_free(op->frame);
+                            memset(op, 0, sizeof(*op));
+                        }
+                    }
+                goto fail;
+            }
+            cp->refs++;
+            done_pg++;
+        }
+        f->refs++;
+        child->shared_maps[slot] = parent->shared_maps[i];
+    }
+    mutex_unlock(&g_shared_mutex);
+    return 0;
+fail:
+    /* Roll back records completed so far (PTEs die with the
+     * child address space in proc_fail). */
+    for (int i = 0; i < PROCESS_MAX_SHARED; i++)
+        shared_drop_record(child, i);
+    mutex_unlock(&g_shared_mutex);
+    return -TUSHI_ENOMEM;
+}
+
+int64_t process_mmap_shared_file(int fd, uint64_t offset,
+                                 uint64_t len, uint64_t prot)
+{
+    task_t *t = task_current();
+    if (!t->is_user || len == 0 || len > SHARED_MAP_MAX ||
+        (offset & (PAGE - 1)) != 0)
+        return -TUSHI_EINVAL;
+    if (prot & ~(uint64_t)(TUSHI_PROT_READ | TUSHI_PROT_WRITE |
+                           TUSHI_PROT_EXEC))
+        return -TUSHI_EINVAL;
+    if ((prot & TUSHI_PROT_WRITE) && (prot & TUSHI_PROT_EXEC))
+        return -TUSHI_EINVAL; /* W^X */
+    process_t *p = t->proc;
+    if (len > p->rlim[9][0])
+        return -TUSHI_ENOMEM; /* RLIMIT_AS, per-mapping */
+    int idx = fd_pin(t, fd, NULL);
+    if (idx == FD_CLOSED)
+        return -TUSHI_EBADF;
+    if (idx < 0) {
+        fd_unpin(idx);
+        return -TUSHI_ENODEV; /* console/pipe/socket: no shared */
+    }
+    tushi_stat_t st;
+    char path[128];
+    int info = vfs_fd_info_idx(idx);
+    if (vfs_fstat_idx(idx, &st) != 0 || st.is_dir ||
+        st.type != TUSHI_TYPE_REG ||
+        vfs_fd_path_any_idx(idx, path, sizeof(path)) != 0) {
+        fd_unpin(idx);
+        return -TUSHI_ENODEV; /* regular files only, declared */
+    }
+    if ((prot & TUSHI_PROT_WRITE) && !(info & 2)) {
+        fd_unpin(idx);
+        return -TUSHI_EACCES;
+    }
+    if ((prot & TUSHI_PROT_READ) && !(info & 1)) {
+        fd_unpin(idx);
+        return -TUSHI_EACCES;
+    }
+    uint64_t pages = (len + PAGE - 1) / PAGE;
+    uint64_t va = arena_find_free(p, pages * PAGE);
+    if (!va) {
+        fd_unpin(idx);
+        return -TUSHI_ENOMEM;
+    }
+    mutex_lock(&g_shared_mutex);
+    int slot = -1;
+    for (int i = 0; i < PROCESS_MAX_SHARED; i++)
+        if (!p->shared_maps[i].file)
+            slot = i;
+    shared_file_t *f = slot >= 0
+                           ? shared_file_get(path, st.inode, idx)
+                           : NULL;
+    if (!f) {
+        mutex_unlock(&g_shared_mutex);
+        fd_unpin(idx);
+        return -TUSHI_ENOMEM;
+    }
+    uint64_t flags = VMM_PRESENT | VMM_USER;
+    if (prot & TUSHI_PROT_WRITE)
+        flags |= VMM_WRITE;
+    if (!(prot & TUSHI_PROT_EXEC))
+        flags |= VMM_NX;
+    vmm_t v;
+    proc_vmm(p, &v);
+    uint64_t done = 0;
+    int rc = 0;
+    for (; done < pages; done++) {
+        shared_page_t *pg =
+            shared_page_get(f, offset / PAGE + done, idx);
+        if (!pg || vmm_map(&v, va + done * PAGE, pg->frame,
+                           flags) != 0) {
+            rc = -TUSHI_ENOMEM;
+            break;
+        }
+        pg->refs++;
+        hal_invlpg(va + done * PAGE);
+    }
+    if (rc != 0) {
+        /* Roll back the pages mapped by this call. */
+        for (uint64_t i = 0; i < done; i++) {
+            uint64_t old = 0;
+            if (vmm_unmap(&v, va + i * PAGE, &old) == 0)
+                hal_invlpg(va + i * PAGE);
+            for (int j = 0; j < SHARED_PAGES_MAX; j++) {
+                shared_page_t *pg = &g_shared_pages[j];
+                if (pg->used && pg->file == f &&
+                    pg->page == offset / PAGE + i &&
+                    --pg->refs <= 0) {
+                    frame_free(pg->frame);
+                    memset(pg, 0, sizeof(*pg));
+                }
+            }
+        }
+        if (f->refs == 0) {
+            vfs_fd_unref(f->idx);
+            memset(f, 0, sizeof(*f));
+        }
+        mutex_unlock(&g_shared_mutex);
+        fd_unpin(idx);
+        return rc;
+    }
+    f->refs++;
+    p->shared_maps[slot].file = f;
+    p->shared_maps[slot].va = va;
+    p->shared_maps[slot].offset = offset;
+    p->shared_maps[slot].pages = pages;
+    if (va + pages * PAGE > p->mmap_next)
+        p->mmap_next = va + pages * PAGE;
+    mutex_unlock(&g_shared_mutex);
+    fd_unpin(idx);
+    return (int64_t)va;
+}
+
+int process_msync(uint64_t addr, uint64_t len)
+{
+    task_t *t = task_current();
+    if (!t->is_user || (addr & (PAGE - 1)) != 0)
+        return -TUSHI_EINVAL;
+    process_t *p = t->proc;
+    uint64_t end = addr + len;
+    if (end < addr)
+        return -TUSHI_EINVAL;
+    int any_mapped = 0;
+    vmm_t v;
+    proc_vmm(p, &v);
+    for (uint64_t a = addr; a < end; a += PAGE) {
+        uint64_t pte = 0;
+        if (vmm_walk_leaf(&v, a, &pte) == 0 && (pte & VMM_USER))
+            any_mapped = 1;
+    }
+    if (len > 0 && !any_mapped)
+        return -TUSHI_ENOMEM;
+    mutex_lock(&g_shared_mutex);
+    for (int i = 0; i < PROCESS_MAX_SHARED; i++) {
+        if (!p->shared_maps[i].file)
+            continue;
+        shared_file_t *f = p->shared_maps[i].file;
+        uint64_t s0 = p->shared_maps[i].va;
+        uint64_t s1 = s0 + p->shared_maps[i].pages * PAGE;
+        if (addr >= s1 || s0 >= end)
+            continue;
+        uint64_t first = p->shared_maps[i].offset / PAGE;
+        for (uint64_t pg = 0; pg < p->shared_maps[i].pages;
+             pg++) {
+            uint64_t va = s0 + pg * PAGE;
+            if (va < addr || va >= end)
+                continue;
+            for (int j = 0; j < SHARED_PAGES_MAX; j++) {
+                shared_page_t *cp = &g_shared_pages[j];
+                if (cp->used && cp->file == f &&
+                    cp->page == first + pg)
+                    shared_writeback_page(f, cp->page, cp->frame);
+            }
+        }
+    }
+    mutex_unlock(&g_shared_mutex);
+    return 0;
+}
+
+/* 1 when [addr,end) overlaps a shared mapping of p. */
+static int shared_overlaps(process_t *p, uint64_t addr, uint64_t end)
+{
+    for (int i = 0; i < PROCESS_MAX_SHARED; i++) {
+        if (!p->shared_maps[i].file)
+            continue;
+        uint64_t s0 = p->shared_maps[i].va;
+        uint64_t s1 = s0 + p->shared_maps[i].pages * PAGE;
+        if (addr < s1 && s0 < end)
+            return 1;
+    }
+    return 0;
 }
 
 int process_rw_other(task_t *t, uint64_t va, void *buf, uint64_t len,
@@ -3242,6 +3695,8 @@ int process_madvise(uint64_t addr, uint64_t len, uint64_t advice)
         if (addr < s1 && s0 < addr + len)
             return -TUSHI_EINVAL;
     }
+    if (shared_overlaps(p, addr, addr + len))
+        return -TUSHI_EINVAL; /* DONTNEED would zero shared pages */
     vmm_t v;
     proc_vmm(p, &v);
     uint64_t end = align_up(addr + len, PAGE);
@@ -3318,6 +3773,8 @@ int64_t process_mremap(uint64_t addr, uint64_t old_len,
     if (addr < MMAP_BASE || addr >= MMAP_LIMIT ||
         old_len > MMAP_LIMIT - addr)
         return -TUSHI_EINVAL; /* arena only, declared */
+    if (shared_overlaps(t->proc, addr, addr + old_len))
+        return -TUSHI_EINVAL; /* shared mapping: no silent copy */
     uint64_t old_span = align_up(old_len, PAGE);
     uint64_t new_span = align_up(new_len, PAGE);
     if (new_span == old_span)

@@ -17,6 +17,7 @@
                                    1920x1080 is ~4050 pages alone
                                    (M11 fase 4 multi-resolution) */
 #define PROCESS_MAX_SHM 16
+#define PROCESS_MAX_SHARED 8 /* MAP_SHARED file mappings (M16) */
 #define PROCESS_MAX_WIN_MODULES 16
 #define PROCESS_MAX_SIGNALS 32
 
@@ -72,6 +73,13 @@ typedef struct process {
      * mapping (display server only). munmap refuses these ranges. */
     struct { int64_t id; uint64_t va; uint64_t pages; }
         shm_maps[PROCESS_MAX_SHM];
+    /* M16 MAP_SHARED file-backed mappings: frames belong to
+     * the kernel page cache in process.c (shared by every
+     * process mapping the same file page), NOT frames[].
+     * munmap must match a whole mapping (declared); writeback
+     * on msync/munmap/exec/exit. */
+    struct { void *file; uint64_t va; uint64_t offset;
+             uint64_t pages; } shared_maps[PROCESS_MAX_SHARED];
     uint64_t fb_va;    /* 0 = no framebuffer mapping */
     uint64_t fb_pages;
     /* M11 fase 5: threads share one process_t. refcount counts
@@ -232,6 +240,16 @@ int64_t process_mmap_file(int fd, uint64_t offset, uint64_t len,
 int64_t process_mmap_linux(uint64_t addr, uint64_t len, uint64_t prot,
                            int fixed, int noreplace, int fd,
                            uint64_t offset);
+/* Linux MAP_SHARED on a regular file (M16): page-cache frames
+ * shared across processes, loaded from the file, written back
+ * on msync/munmap/exec/exit (capped at current file size).
+ * PROT_WRITE requires a writable fd, PROT_READ a readable one.
+ * Max 4 MiB per mapping, 8 mappings/process (declared). */
+int64_t process_mmap_shared_file(int fd, uint64_t offset,
+                                 uint64_t len, uint64_t prot);
+/* msync: write back shared pages overlapping [addr,addr+len).
+ * 0 ok, -TUSHI_ENOMEM when no page in range is mapped. */
+int process_msync(uint64_t addr, uint64_t len);
 /* Fork with an explicit child stack (clone CLONE_VFORK /
  * posix_spawn shape): eager copy like process_fork, child
  * resumes at child_stack when non-zero. */
