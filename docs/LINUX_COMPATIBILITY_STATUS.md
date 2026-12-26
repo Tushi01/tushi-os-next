@@ -95,8 +95,9 @@ App nominate: `docs/LINUX_APPLICATION_MATRIX.md`.
   LINUX_APPLICATION_MATRIX.md. Fix guidato: fd chiusi
   all'exit non al reap (deadlock command substitution ash);
   exit_group multithread chiude all'ultimo reap, dichiarato.
-  Boot baseline sale a 163 con il check BusyBox (gate CI
-  `>=162` invariato).
+  Integrazione su main (fuzz hardening + Lua/SQLite,
+  boot 164, host 979): baseline finale boot 165 con il
+  check BusyBox (gate CI `>=165`).
 
 ## Limiti dichiarati (non fake)
 

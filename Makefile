@@ -492,7 +492,8 @@ $(BUILD)/compat/sqlite3: $(APPS_SRC)/.fetched \
 	    $(APPS_SRC)/sqlite-amalgamation-3500400/sqlite3.c \
 	    -lm -lpthread
 .PHONY: apps
-apps: $(APPS_BINS) \
+apps: $(APPS_BINS)
+
 # --- BusyBox (real upstream, static musl) ---
 # Pinned tarball fetched + sha256-verified into the build cache
 # by tests/linux-compat/busybox/build-busybox.sh; no BusyBox
