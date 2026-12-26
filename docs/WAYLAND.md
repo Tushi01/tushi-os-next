@@ -255,7 +255,8 @@ Un solo stack socket: quello generico IPC di track D
   `mmap(MAP_SHARED, fd)` mappa quell'oggetto nel client (stessi
   frame che il desktop mappa: condivisione vera, non copia).
   `MAP_SHARED` su file regolari e' vero da M16 processi
-  (page cache/writeback; anon/FIXED ENOSYS dichiarato).
+  (page cache/writeback; MAP_SHARED anon e MAP_SHARED|FIXED
+  ENOSYS dichiarati, MAP_FIXED privato implementato).
   Resize del memfd dopo la prima allocazione: `EINVAL` dichiarato
   (il client crea un nuovo pool per il resize, come fanno i client
   veri con double buffering).
