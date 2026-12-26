@@ -63,6 +63,11 @@ typedef struct {
     void *shm_addr;
     int is_wayland;  /* Wayland subset client (track F) */
     int wl_client;   /* index into g_wl, -1 native */
+    /* WAYLAND2 subsurface, composited over the content. */
+    gfx_surface_t sub_surface;
+    void *sub_shm_addr;
+    int32_t sub_x, sub_y;
+    int has_sub;
 } window_t;
 
 static tushi_fb_info_t g_fb;
@@ -100,8 +105,12 @@ typedef struct {
     int present_pending;
     int pointer_inside;
     char title[64];
+    void *keymap_addr; /* shm mapping to drop after the keymap
+                          fragment reaches the kernel grant */
 } wl_client_t;
 static wl_client_t g_wl[MAX_WL_CLIENTS];
+static int g_wl_sel_owner = -1; /* clipboard owner index or -1 */
+static void toggle_maximize(int idx);
 static uint64_t g_last_wl_ping;
 static void wl_on_fragment(int64_t pid, const wl_fragment_t *frag);
 static void wl_focus_changed(window_t *w, int focused);
@@ -480,8 +489,12 @@ static void draw_window(gfx_surface_t *s, window_t *w, int focused)
                       w->y + (TITLE_H - gfx_text_height(2)) / 2,
                       w->title, focused ? p.text : p.muted, 2,
                       ow - 110);
-    /* Content surface. */
+    /* Content surface, then the Wayland subsurface over it
+     * (clipped to the backbuffer, not to the window: declared). */
     gfx_blit(s, &w->surface, w->x, w->y + TITLE_H, 255);
+    if (w->has_sub)
+        gfx_blit(s, &w->sub_surface, w->x + w->sub_x,
+                 w->y + TITLE_H + w->sub_y, 255);
     gfx_rounded_border(s, w->x, w->y, ow, oh, 14,
                        (p.border & 0x00FFFFFFu) |
                            (focused ? 0xCC000000u : 0x66000000u));
@@ -630,6 +643,8 @@ static void window_remove(int idx, int reap)
     }
     if (w->shm_addr)
         shm_unmap(w->shm_addr);
+    if (w->sub_shm_addr)
+        shm_unmap(w->sub_shm_addr);
     if (w->is_wayland && w->wl_client >= 0 &&
         g_wl[w->wl_client].win == idx)
         g_wl[w->wl_client].win = -1;
@@ -987,35 +1002,171 @@ static void wl_host_send(void *user, const uint8_t *data,
     }
 }
 
-static int wl_map_surface(wl_client_t *c, window_t *w,
-                          const wl_action_t *act)
+/* Wire bytes carrying one fd: the token rides the first
+ * fragment (kernel queues the ancillary fd before the bytes). */
+static void wl_host_send_fd(void *user, const uint8_t *data,
+                            uint32_t len, int kind, int64_t token)
 {
-    if (act->w < 16 || act->h < 16 ||
-        act->w > (int32_t)g_fb.width ||
-        act->h > (int32_t)g_fb.height || act->stride < act->w)
+    wl_client_t *c = user;
+    uint32_t done = 0;
+    int first = 1;
+    while (done < len) {
+        wl_fragment_t frag;
+        memset(&frag, 0, sizeof(frag));
+        frag.magic = WL_FRAG_MAGIC;
+        frag.shm_id = -1;
+        if (first) {
+            frag.flags = kind == WL_FD_PIPE
+                             ? WL_FRAG_FLAG_FD_PIPE
+                             : WL_FRAG_FLAG_FD_SHM;
+            frag.shm_id = (int32_t)token;
+        }
+        uint32_t chunk = len - done;
+        if (chunk > WL_FRAG_DATA_MAX)
+            chunk = WL_FRAG_DATA_MAX;
+        frag.len = chunk;
+        memcpy(frag.data, data + done, chunk);
+        int sent = 0;
+        for (int i = 0; i < 50 && !sent; i++) {
+            if (ipc_trysend(c->pid, &frag, sizeof(frag)) >= 0)
+                sent = 1;
+            else
+                sleep_ticks(1);
+        }
+        if (!sent)
+            return; /* fd token leaks bounded, reap later */
+        first = 0;
+        done += chunk;
+    }
+    if (kind == WL_FD_SHM && c->keymap_addr) {
+        /* Kernel holds a grant reference now; drop our mapping
+         * so the shm quota slot frees when the client unmaps. */
+        shm_unmap(c->keymap_addr);
+        c->keymap_addr = NULL;
+    }
+}
+static int wl_host_keymap_fd(void *user, const char *text,
+                             uint32_t len, int64_t *token_out)
+{
+    wl_client_t *c = user;
+    if (c->keymap_addr) {
+        shm_unmap(c->keymap_addr);
+        c->keymap_addr = NULL;
+    }
+    tushi_shm_info_t info;
+    if (shm_create(len, &info) < 0)
+        return -1;
+    memcpy((void *)(uintptr_t)info.addr, text, len);
+    c->keymap_addr = (void *)(uintptr_t)info.addr;
+    *token_out = info.id;
+    return 0;
+}
+/* Clipboard relay: selection is broadcast to every connected
+ * client (no focus gating in this subset, declared). */
+static void wl_host_selection_changed(void *user,
+                                      const char *const *mimes,
+                                      int n_mimes)
+{
+    wl_client_t *c = user;
+    int idx = (int)(c - g_wl);
+    if (n_mimes > 0) {
+        if (g_wl_sel_owner >= 0 && g_wl_sel_owner != idx &&
+            g_wl[g_wl_sel_owner].used && g_wl[g_wl_sel_owner].srv)
+            wl_server_selection_cancelled(
+                g_wl[g_wl_sel_owner].srv);
+        g_wl_sel_owner = idx;
+        for (int i = 0; i < MAX_WL_CLIENTS; i++)
+            if (i != idx && g_wl[i].used && g_wl[i].srv)
+                wl_server_remote_selection(g_wl[i].srv, mimes,
+                                           n_mimes);
+    } else if (g_wl_sel_owner == idx) {
+        g_wl_sel_owner = -1;
+        for (int i = 0; i < MAX_WL_CLIENTS; i++)
+            if (i != idx && g_wl[i].used && g_wl[i].srv)
+                wl_server_remote_selection(g_wl[i].srv, NULL, 0);
+    }
+}
+static int wl_host_selection_receive(void *user, const char *mime,
+                                     int kind, int64_t token)
+{
+    wl_client_t *c = user;
+    int owner = g_wl_sel_owner;
+    if (owner < 0 || !g_wl[owner].used || !g_wl[owner].srv ||
+        &g_wl[owner] == c) {
+        /* Owner gone: release the pipe write end so the
+         * receiver reads EOF (empty clipboard), not a hang. */
+        wl_fragment_t frag;
+        memset(&frag, 0, sizeof(frag));
+        frag.magic = WL_FRAG_MAGIC;
+        frag.flags = WL_FRAG_FLAG_FD_PIPE | WL_FRAG_FLAG_CLOSE;
+        frag.shm_id = (int32_t)token;
+        ipc_trysend(c->pid, &frag, sizeof(frag));
+        return 0;
+    }
+    wl_server_selection_send(g_wl[owner].srv, mime, kind, token);
+    return 0;
+}
+
+static int wl_map_buffer(wl_client_t *c, int64_t shm_id,
+                         uint32_t offset, int32_t bw, int32_t bh,
+                         int32_t stride, void **addr_out,
+                         gfx_surface_t *surf_out)
+{
+    if (bw < 1 || bh < 1 || bw > (int32_t)g_fb.width ||
+        bh > (int32_t)g_fb.height || stride < bw)
         return -1;
     tushi_shm_info_t shm;
-    if (shm_map_for(act->shm_id, c->pid, &shm) < 0)
+    if (shm_map_for(shm_id, c->pid, &shm) < 0)
         return -1;
-    uint64_t need = (uint64_t)act->offset +
-                    (uint64_t)(uint32_t)act->stride * 4 *
-                        (uint32_t)(act->h - 1) +
-                    (uint64_t)(uint32_t)act->w * 4;
+    uint64_t need = (uint64_t)offset +
+                    (uint64_t)(uint32_t)stride * 4 *
+                        (uint32_t)(bh - 1) +
+                    (uint64_t)(uint32_t)bw * 4;
     if (need > shm.size) {
         shm_unmap((void *)(uintptr_t)shm.addr);
         return -1;
     }
+    *addr_out = (void *)(uintptr_t)shm.addr;
+    surf_out->pixels =
+        (uint32_t *)(uintptr_t)(shm.addr + offset);
+    surf_out->w = bw;
+    surf_out->h = bh;
+    surf_out->stride = stride;
+    return 0;
+}
+static int wl_map_surface(wl_client_t *c, window_t *w,
+                          const wl_action_t *act)
+{
+    if (act->w < 16 || act->h < 16)
+        return -1;
+    void *addr = NULL, *sub_addr = NULL;
+    gfx_surface_t surf, sub_surf;
+    if (wl_map_buffer(c, act->shm_id, act->offset, act->w, act->h,
+                      act->stride, &addr, &surf) != 0)
+        return -1;
+    if (act->has_sub &&
+        wl_map_buffer(c, act->sub_shm_id, act->sub_offset,
+                      act->sub_w, act->sub_h, act->sub_stride,
+                      &sub_addr, &sub_surf) != 0) {
+        shm_unmap(addr);
+        return -1;
+    }
     if (w->shm_addr)
         shm_unmap(w->shm_addr);
-    w->shm_id = shm.id;
-    w->shm_addr = (void *)(uintptr_t)shm.addr;
-    w->surface.pixels =
-        (uint32_t *)(uintptr_t)(shm.addr + act->offset);
-    w->surface.w = act->w;
-    w->surface.h = act->h;
-    w->surface.stride = act->stride;
+    if (w->sub_shm_addr)
+        shm_unmap(w->sub_shm_addr);
+    w->shm_id = act->shm_id;
+    w->shm_addr = addr;
+    w->surface = surf;
     w->w = act->w;
     w->h = act->h;
+    w->has_sub = act->has_sub;
+    w->sub_shm_addr = sub_addr;
+    if (act->has_sub) {
+        w->sub_surface = sub_surf;
+        w->sub_x = act->sub_x;
+        w->sub_y = act->sub_y;
+    }
     return 0;
 }
 
@@ -1091,6 +1242,15 @@ static int wl_host_action(void *user, const wl_action_t *act)
                (int)w->w, (int)w->h);
         return 0;
     }
+    if (act->type == WL_ACT_MAXIMIZE) {
+        if (c->win < 0)
+            return 0; /* before map: ignored, declared */
+        window_t *w = &g_wins[c->win];
+        if ((act->w && !w->maximized) ||
+            (!act->w && w->maximized))
+            toggle_maximize(c->win);
+        return 0;
+    }
     if (act->type == WL_ACT_PRESENT) {
         if (c->win < 0)
             return -1;
@@ -1114,6 +1274,16 @@ static wl_client_t *wl_client_by_pid(int64_t pid)
 static void wl_client_drop(wl_client_t *c, const char *why)
 {
     printf("WAYLAND-CLIENT-DROP pid=%d %s\n", (int)c->pid, why);
+    if (g_wl_sel_owner == (int)(c - g_wl)) {
+        g_wl_sel_owner = -1;
+        for (int i = 0; i < MAX_WL_CLIENTS; i++)
+            if (&g_wl[i] != c && g_wl[i].used && g_wl[i].srv)
+                wl_server_remote_selection(g_wl[i].srv, NULL, 0);
+    }
+    if (c->keymap_addr) {
+        shm_unmap(c->keymap_addr);
+        c->keymap_addr = NULL;
+    }
     if (c->win >= 0) {
         printf("WINDOW-CLOSED %s\n", g_wins[c->win].title);
         window_remove(c->win, 0);
@@ -1146,13 +1316,21 @@ static void wl_on_fragment(int64_t pid, const wl_fragment_t *frag)
             c->win = -1;
             return;
         }
-        wl_host_t host = {.user = c, .send = wl_host_send,
-                          .action = wl_host_action};
+        wl_host_t host = {
+            .user = c, .send = wl_host_send,
+            .send_fd = wl_host_send_fd, .action = wl_host_action,
+            .keymap_fd = wl_host_keymap_fd,
+            .selection_changed = wl_host_selection_changed,
+            .selection_receive = wl_host_selection_receive};
         wl_server_init(c->srv, &host);
         wl_server_set_default_size(c->srv, 480, 320);
+        wl_server_set_output_size(c->srv, (int32_t)g_fb.width,
+                                  (int32_t)g_fb.height);
         printf("WAYLAND-CLIENT-CONNECT pid=%d\n", (int)pid);
     }
-    if (frag->shm_id >= 0)
+    if (frag->flags & WL_FRAG_FLAG_FD_PIPE)
+        wl_server_feed_fd_kind(c->srv, frag->shm_id, WL_FD_PIPE);
+    else if (frag->shm_id >= 0)
         wl_server_feed_fd(c->srv, frag->shm_id);
     if (frag->len > 0 && frag->len <= WL_FRAG_DATA_MAX)
         wl_server_feed(c->srv, frag->data, frag->len);
@@ -1295,8 +1473,15 @@ static void request_resize(window_t *w, int32_t nw, int32_t nh)
         /* xdg configure; geometry adopted when the client commits
          * a buffer of the new size (WL_ACT_PRESENT). */
         wl_client_t *c = &g_wl[w->wl_client];
-        if (c->used && c->srv)
-            wl_server_configure(c->srv, nw, nh);
+        if (c->used && c->srv) {
+            uint32_t states = 1u << 4; /* activated */
+            if (w->maximized)
+                states |= 1u << 1;
+            if (g_drag_mode == 2 &&
+                g_drag_win == (int)(w - g_wins))
+                states |= 1u << 3; /* resizing */
+            wl_server_configure_states(c->srv, nw, nh, states);
+        }
         dirty_all();
         return;
     }
