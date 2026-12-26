@@ -1146,7 +1146,8 @@ static void wl_on_fragment(int64_t pid, const wl_fragment_t *frag)
             c->win = -1;
             return;
         }
-        wl_host_t host = {c, wl_host_send, wl_host_action};
+        wl_host_t host = {.user = c, .send = wl_host_send,
+                          .action = wl_host_action};
         wl_server_init(c->srv, &host);
         wl_server_set_default_size(c->srv, 480, 320);
         printf("WAYLAND-CLIENT-CONNECT pid=%d\n", (int)pid);

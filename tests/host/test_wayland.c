@@ -15,7 +15,7 @@ static int passed, failed;
 /* ---- host side capture ---- */
 static uint8_t g_out[65536];
 static uint32_t g_out_len;
-static wl_action_t g_actions[32];
+static wl_action_t g_actions[64];
 static int g_n_actions;
 static void host_send(void *user, const uint8_t *data, uint32_t len)
 {
@@ -27,6 +27,61 @@ static int host_action(void *user, const wl_action_t *act)
 {
     (void)user;
     g_actions[g_n_actions++] = *act;
+    return 0;
+}
+/* WAYLAND2 host callbacks: fd events, keymap, selection relay. */
+static struct { int kind; int64_t token; uint32_t id; uint16_t op; }
+    g_send_fds[16];
+static int g_n_send_fds;
+static void host_send_fd(void *user, const uint8_t *data,
+                         uint32_t len, int kind, int64_t token)
+{
+    (void)user;
+    if (g_n_send_fds < 16 && len >= 8) {
+        uint32_t hdr2;
+        memcpy(&g_send_fds[g_n_send_fds].id, data, 4);
+        memcpy(&hdr2, data + 4, 4);
+        g_send_fds[g_n_send_fds].op = (uint16_t)hdr2;
+        g_send_fds[g_n_send_fds].kind = kind;
+        g_send_fds[g_n_send_fds].token = token;
+        g_n_send_fds++;
+    }
+    host_send(user, data, len);
+}
+static int host_keymap_fd(void *user, const char *text,
+                          uint32_t len, int64_t *token_out)
+{
+    (void)user;
+    if (!strstr(text, "xkb_keymap") || !strstr(text, "<AC01>") ||
+        len < 1000)
+        return -1;
+    *token_out = 777;
+    return 0;
+}
+static int g_sel_changed_n = -1;
+static char g_sel_changed_mime[48];
+static void host_selection_changed(void *user,
+                                   const char *const *mimes,
+                                   int n_mimes)
+{
+    (void)user;
+    g_sel_changed_n = n_mimes;
+    g_sel_changed_mime[0] = '\0';
+    if (n_mimes > 0)
+        strcpy(g_sel_changed_mime, mimes[0]);
+}
+static int g_sel_recv_calls;
+static int64_t g_sel_recv_token;
+static char g_sel_recv_mime[48];
+static int host_selection_receive(void *user, const char *mime,
+                                  int kind, int64_t token)
+{
+    (void)user;
+    if (kind != WL_FD_PIPE)
+        return -1;
+    g_sel_recv_calls++;
+    g_sel_recv_token = token;
+    strcpy(g_sel_recv_mime, mime);
     return 0;
 }
 
@@ -118,17 +173,22 @@ static int count_ev(const event_t *evs, int n, uint32_t id,
 int main(void)
 {
     wl_server_t srv;
-    wl_host_t host = {NULL, host_send, host_action};
+    wl_host_t host = {.user = NULL, .send = host_send,
+                      .send_fd = host_send_fd,
+                      .action = host_action,
+                      .keymap_fd = host_keymap_fd,
+                      .selection_changed = host_selection_changed,
+                      .selection_receive = host_selection_receive};
     wl_server_init(&srv, &host);
     wl_server_set_default_size(&srv, 480, 320);
     msg_t m;
-    event_t evs[64];
+    event_t evs[256];
     int n;
 
-    /* get_registry -> 4 globals with real names/versions */
+    /* get_registry -> 7 globals with real names/versions */
     m_begin(&m, 1, 1); m_u32(&m, 2); m_send(&srv, &m); /* registry=2 */
-    n = scan_events(evs, 64);
-    CHECK("registry-globals", count_ev(evs, n, 2, 0) == 4);
+    n = scan_events(evs, 256);
+    CHECK("registry-globals", count_ev(evs, n, 2, 0) == 7);
     const event_t *g = find_ev(evs, n, 2, 0);
     CHECK("registry-first", g && arg_u32(g, 0) == 1);
 
@@ -149,7 +209,7 @@ int main(void)
         m_send(&srv, &m);
     }
     CHECK("bind-ok", !wl_server_dead(&srv));
-    n = scan_events(evs, 64);
+    n = scan_events(evs, 256);
     CHECK("shm-formats", count_ev(evs, n, 4, 0) == 2);
     CHECK("seat-caps", find_ev(evs, n, 6, 0) &&
           arg_u32(find_ev(evs, n, 6, 0), 0) == 3);
@@ -157,7 +217,7 @@ int main(void)
 
     /* sync -> callback done + delete_id */
     m_begin(&m, 1, 0); m_u32(&m, 7); m_send(&srv, &m);
-    n = scan_events(evs, 64);
+    n = scan_events(evs, 256);
     CHECK("sync-done", find_ev(evs, n, 7, 0) != NULL);
     CHECK("sync-delete-id", find_ev(evs, n, 1, 1) != NULL);
 
@@ -165,7 +225,7 @@ int main(void)
     m_begin(&m, 3, 0); m_u32(&m, 8); m_send(&srv, &m);
     m_begin(&m, 5, 1); m_u32(&m, 9); m_u32(&m, 8); m_send(&srv, &m);
     m_begin(&m, 9, 1); m_u32(&m, 10); m_send(&srv, &m);
-    n = scan_events(evs, 64);
+    n = scan_events(evs, 256);
     const event_t *tc = find_ev(evs, n, 10, 0);
     CHECK("toplevel-configure", tc && arg_u32(tc, 0) == 480 &&
           arg_u32(tc, 1) == 320);
@@ -244,7 +304,7 @@ int main(void)
 
     /* presented -> buffer release + frame done */
     wl_server_presented(&srv, 1234);
-    n = scan_events(evs, 64);
+    n = scan_events(evs, 256);
     CHECK("buffer-release", find_ev(evs, n, 12, 0) != NULL);
     const event_t *fd = find_ev(evs, n, 13, 0);
     CHECK("frame-done", fd && arg_u32(fd, 0) == 1234);
@@ -258,7 +318,7 @@ int main(void)
     wl_server_pointer_enter(&srv, 10, 20, 2003);
     wl_server_pointer_motion(&srv, 11, 21, 2004);
     wl_server_pointer_button(&srv, 0x110, 1, 2005); /* BTN_LEFT */
-    n = scan_events(evs, 64);
+    n = scan_events(evs, 256);
     const event_t *key = find_ev(evs, n, 15, 3);
     CHECK("keyboard-key", key && arg_u32(key, 2) == 30 &&
           arg_u32(key, 3) == 1);
@@ -271,13 +331,13 @@ int main(void)
     /* ping/pong */
     m_begin(&m, 5, 2); m_u32(&m, 999); m_send(&srv, &m);
     wl_server_ping(&srv);
-    n = scan_events(evs, 64);
+    n = scan_events(evs, 256);
     CHECK("ping", find_ev(evs, n, 5, 0) != NULL);
     CHECK("pong-ok", !wl_server_dead(&srv));
 
     /* resize configure -> ack -> new buffer commit -> PRESENT */
     wl_server_configure(&srv, 320, 240);
-    n = scan_events(evs, 64);
+    n = scan_events(evs, 256);
     /* last xdg configure */
     const event_t *xc2 = NULL;
     for (int i = 0; i < n; i++)
@@ -302,9 +362,166 @@ int main(void)
           g_actions[g_n_actions - 1].shm_id == 43);
     wl_server_presented(&srv, 3000);
 
+    /* ---- WAYLAND2: output, subsurface, clipboard, keymap ---- */
+    /* keymap was sent at get_keyboard (15) via host fd token;
+     * seat bound v2: no repeat_info, no pointer frame (v5). */
+    n = scan_events(evs, 256);
+    const event_t *km = find_ev(evs, n, 15, 0);
+    CHECK("keymap-event", km && arg_u32(km, 0) == 1 &&
+          arg_u32(km, 1) > 1000);
+    CHECK("keymap-fd-token", g_n_send_fds >= 1 &&
+          g_send_fds[0].kind == WL_FD_SHM &&
+          g_send_fds[0].token == 777 && g_send_fds[0].id == 15);
+    CHECK("no-repeat-info-v2", find_ev(evs, n, 15, 5) == NULL);
+    CHECK("no-pointer-frame-v2", count_ev(evs, n, 14, 5) == 0);
+
+    /* bind wl_output(20) v4: geometry/mode/scale/name/done +
+     * surface enter (window is mapped). */
+    m_begin(&m, 2, 0); m_u32(&m, 5);
+    m_string(&m, "wl_output"); m_u32(&m, 4); m_u32(&m, 20);
+    m_send(&srv, &m);
+    n = scan_events(evs, 256);
+    const event_t *mode = find_ev(evs, n, 20, 1);
+    CHECK("output-mode", mode && arg_u32(mode, 1) == 1280 &&
+          arg_u32(mode, 2) == 800);
+    CHECK("output-geometry-name-done",
+          find_ev(evs, n, 20, 0) && find_ev(evs, n, 20, 4) &&
+          find_ev(evs, n, 20, 2));
+    const event_t *enter = find_ev(evs, n, 8, 0);
+    CHECK("surface-enter", enter && arg_u32(enter, 0) == 20);
+
+    /* subsurface: bind subcompositor(21), surface(22),
+     * subsurface(23) of parent 8, desync commit presents. */
+    m_begin(&m, 2, 0); m_u32(&m, 6);
+    m_string(&m, "wl_subcompositor"); m_u32(&m, 1); m_u32(&m, 21);
+    m_send(&srv, &m);
+    m_begin(&m, 3, 0); m_u32(&m, 22); m_send(&srv, &m);
+    m_begin(&m, 21, 1); m_u32(&m, 23); m_u32(&m, 22);
+    m_u32(&m, 8); m_send(&srv, &m);
+    m_begin(&m, 23, 1); m_u32(&m, 10); m_u32(&m, 20);
+    m_send(&srv, &m); /* set_position */
+    m_begin(&m, 23, 5); m_send(&srv, &m); /* set_desync */
+    wl_server_feed_fd(&srv, 44);
+    m_begin(&m, 4, 0); m_u32(&m, 24); m_u32(&m, 64 * 48 * 4);
+    m_send(&srv, &m);
+    m_begin(&m, 24, 0);
+    m_u32(&m, 25); m_u32(&m, 0); m_u32(&m, 64); m_u32(&m, 48);
+    m_u32(&m, 64 * 4); m_u32(&m, 1); m_send(&srv, &m);
+    m_begin(&m, 22, 1); m_u32(&m, 25); m_u32(&m, 0); m_u32(&m, 0);
+    m_send(&srv, &m);
+    m_begin(&m, 22, 3); m_u32(&m, 26); m_send(&srv, &m);
+    acts_before = g_n_actions;
+    m_begin(&m, 22, 6); m_send(&srv, &m); /* sub commit */
+    CHECK("subsurface-present", g_n_actions == acts_before + 1 &&
+          g_actions[g_n_actions - 1].type == WL_ACT_PRESENT &&
+          g_actions[g_n_actions - 1].has_sub &&
+          g_actions[g_n_actions - 1].sub_x == 10 &&
+          g_actions[g_n_actions - 1].sub_y == 20 &&
+          g_actions[g_n_actions - 1].sub_w == 64 &&
+          g_actions[g_n_actions - 1].sub_shm_id == 44 &&
+          g_actions[g_n_actions - 1].w == 320);
+    wl_server_presented(&srv, 3100);
+    n = scan_events(evs, 256);
+    CHECK("subsurface-release-frame",
+          find_ev(evs, n, 25, 0) && find_ev(evs, n, 26, 0));
+
+    /* sync subsurface: commit alone does not present, parent
+     * commit applies it. */
+    m_begin(&m, 23, 4); m_send(&srv, &m); /* set_sync */
+    m_begin(&m, 22, 1); m_u32(&m, 25); m_u32(&m, 0); m_u32(&m, 0);
+    m_send(&srv, &m);
+    acts_before = g_n_actions;
+    m_begin(&m, 22, 6); m_send(&srv, &m);
+    CHECK("sync-sub-no-present", g_n_actions == acts_before);
+    m_begin(&m, 8, 6); m_send(&srv, &m); /* parent commit */
+    CHECK("sync-sub-parent-present",
+          g_n_actions == acts_before + 1 &&
+          g_actions[g_n_actions - 1].has_sub);
+    wl_server_presented(&srv, 3200);
+
+    /* clipboard: manager(27), source(28), device(29). */
+    m_begin(&m, 2, 0); m_u32(&m, 7);
+    m_string(&m, "wl_data_device_manager"); m_u32(&m, 3);
+    m_u32(&m, 27); m_send(&srv, &m);
+    m_begin(&m, 27, 0); m_u32(&m, 28); m_send(&srv, &m);
+    m_begin(&m, 28, 0); m_string(&m, "text/plain");
+    m_send(&srv, &m);
+    m_begin(&m, 27, 1); m_u32(&m, 29); m_u32(&m, 6);
+    m_send(&srv, &m);
+    m_begin(&m, 29, 1); m_u32(&m, 28); m_u32(&m, 1);
+    m_send(&srv, &m); /* set_selection */
+    n = scan_events(evs, 256);
+    const event_t *dof = find_ev(evs, n, 29, 0);
+    uint32_t offer_id = dof ? arg_u32(dof, 0) : 0;
+    CHECK("data-offer-server-id", offer_id >= 0xff000000u);
+    const event_t *sel_ev = NULL;
+    for (int i = 0; i < n; i++)
+        if (evs[i].id == 29 && evs[i].opcode == 5)
+            sel_ev = &evs[i];
+    CHECK("selection-event", sel_ev &&
+          arg_u32(sel_ev, 0) == offer_id);
+    CHECK("selection-changed-host", g_sel_changed_n == 1 &&
+          strcmp(g_sel_changed_mime, "text/plain") == 0);
+    int fds_before = g_n_send_fds;
+    wl_server_feed_fd_kind(&srv, -1001, WL_FD_PIPE);
+    m_begin(&m, offer_id, 1); m_string(&m, "text/plain");
+    m_send(&srv, &m); /* receive(mime, fd) */
+    CHECK("clipboard-self-send", g_n_send_fds == fds_before + 1 &&
+          g_send_fds[fds_before].id == 28 &&
+          g_send_fds[fds_before].op == 1 &&
+          g_send_fds[fds_before].kind == WL_FD_PIPE &&
+          g_send_fds[fds_before].token == -1001);
+    /* clear own, then remote selection + receive routing */
+    m_begin(&m, 29, 1); m_u32(&m, 0); m_u32(&m, 2);
+    m_send(&srv, &m);
+    n = scan_events(evs, 256);
+    CHECK("source-cancelled", find_ev(evs, n, 28, 2) != NULL);
+    const char *remote_mimes[] = {"text/plain"};
+    wl_server_remote_selection(&srv, remote_mimes, 1);
+    n = scan_events(evs, 256);
+    const event_t *dof2 = NULL;
+    for (int i = 0; i < n; i++)
+        if (evs[i].id == 29 && evs[i].opcode == 0)
+            dof2 = &evs[i];
+    uint32_t offer2 = dof2 ? arg_u32(dof2, 0) : 0;
+    CHECK("remote-offer", offer2 >= 0xff000000u &&
+          offer2 != offer_id);
+    wl_server_feed_fd_kind(&srv, -1002, WL_FD_PIPE);
+    m_begin(&m, offer2, 1); m_string(&m, "text/plain");
+    m_send(&srv, &m);
+    CHECK("clipboard-remote-receive", g_sel_recv_calls == 1 &&
+          g_sel_recv_token == -1002 &&
+          strcmp(g_sel_recv_mime, "text/plain") == 0);
+    CHECK("clipboard-ok", !wl_server_dead(&srv));
+
+    /* maximize request -> host action; configure states. */
+    acts_before = g_n_actions;
+    m_begin(&m, 10, 9); m_send(&srv, &m); /* set_maximized */
+    m_begin(&m, 10, 10); m_send(&srv, &m); /* unset */
+    CHECK("maximize-actions", g_n_actions == acts_before + 2 &&
+          g_actions[acts_before].type == WL_ACT_MAXIMIZE &&
+          g_actions[acts_before].w == 1 &&
+          g_actions[acts_before + 1].w == 0);
+    wl_server_configure_states(&srv, 640, 400,
+                               (1u << 4) | (1u << 1));
+    n = scan_events(evs, 256);
+    const event_t *mc = NULL;
+    const event_t *mx = NULL;
+    for (int i = 0; i < n; i++) {
+        if (evs[i].id == 10 && evs[i].opcode == 0)
+            mc = &evs[i];
+        if (evs[i].id == 9 && evs[i].opcode == 0)
+            mx = &evs[i];
+    }
+    CHECK("maximize-configure", mc && arg_u32(mc, 0) == 640 &&
+          arg_u32(mc, 1) == 400 && arg_u32(mc, 2) == 8 &&
+          arg_u32(mc, 3) == 1 && arg_u32(mc, 4) == 4);
+    m_begin(&m, 9, 4); m_u32(&m, mx ? arg_u32(mx, 0) : 0);
+    m_send(&srv, &m); /* ack */
+
     /* close request + null attach unmap */
     wl_server_close_request(&srv);
-    n = scan_events(evs, 64);
+    n = scan_events(evs, 256);
     CHECK("toplevel-close", find_ev(evs, n, 10, 1) != NULL);
     m_begin(&m, 8, 1); m_u32(&m, 0); m_u32(&m, 0); m_u32(&m, 0);
     m_send(&srv, &m);
