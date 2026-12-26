@@ -333,7 +333,8 @@ MUSL_CFLAGS := -O2 -Wall -Wextra -Werror
 MUSL_STATIC := musl-hello musl-fileio musl-stress \
     musl-time-signal musl-proc musl-pthread musl-syscall \
     musl-review musl-epoll musl-unix musl-inet musl-userspace \
-    musl-wayland musl-wayland-real musl-jobctl musl-net
+    musl-wayland musl-wayland-real musl-jobctl musl-net \
+    musl-timestamps
 MUSL_DYN := musl-dyn-hello musl-dyn-lib musl-dlopen musl-dyn-tls \
     musl-static-pie musl-dyn-loadmin
 MUSL_BADINTERP := musl-badinterp-foreign musl-badinterp-malformed \
@@ -378,6 +379,7 @@ $(eval $(call MUSL_STATIC_RULE,musl-net,musl_net))
 $(eval $(call MUSL_STATIC_RULE,musl-userspace,musl_userspace))
 $(eval $(call MUSL_STATIC_RULE,musl-wayland,musl_wayland))
 $(eval $(call MUSL_STATIC_RULE,musl-jobctl,musl_jobctl))
+$(eval $(call MUSL_STATIC_RULE,musl-timestamps,musl_timestamps))
 
 # WAYLAND2: real libwayland-client (vendored upstream 1.22.0 +
 # libffi 3.4.4, tests/compat/linux/wayland-client/README.md)
@@ -1034,6 +1036,7 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(BUILD)/compat/musl-wayland:/bin/musl-wayland \
     $(BUILD)/compat/musl-wayland-real:/bin/musl-wayland-real \
     $(BUILD)/compat/musl-jobctl:/bin/musl-jobctl \
+    $(BUILD)/compat/musl-timestamps:/bin/musl-timestamps \
     $(BUILD)/compat/musl-dyn-loadmin:/bin/musl-dyn-loadmin \
     $(BUILD)/compat/interp-loadmin.so.1:/lib/interp-loadmin.so.1 \
     $(BUILD)/compat/musl-dyn-hello:/bin/musl-dyn-hello \

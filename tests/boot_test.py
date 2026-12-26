@@ -1142,6 +1142,12 @@ def main():
               "COMPAT-MUSL-USERSPACE-OK"])
           and "MUSL-FAIL" not in serial,
           serial.strip()[-300:])
+    check("timestamps: musl utimensat/statx markers",
+          all(m in serial for m in ["MUSL-TIMESTAMPS-OK",
+              "COMPAT-MUSL-TIMESTAMPS-OK"])
+          and "MUSL-FAIL" not in serial
+          and "M6-SELFTEST-FAIL" not in serial,
+          serial.strip()[-300:])
     check("m16 processi: job control/groups/tty/shm musl markers",
           all(m in serial for m in ["MUSL-JOBCTL-OK",
               "COMPAT-MUSL-JOBCTL-OK"])
