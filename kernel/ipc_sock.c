@@ -777,7 +777,10 @@ static int64_t parse_addr(const uint8_t *addr, uint32_t addrlen,
         if (addrlen < 3)
             return -LX_EINVAL; /* unnamed: not bindable/connectable */
         uint32_t n = addrlen - 2;
-        if (n > PATH_KEY_MAX - 1)
+        /* sizeof(struct sockaddr_un) is a legal addrlen: the
+         * path is NUL-terminated inside sun_path[108], padding
+         * after the NUL is ignored like Linux. */
+        if (n > PATH_KEY_MAX)
             return -LX_ENAMETOOLONG;
         if (addr[2] == 0) {
             out->abstract = 1;
@@ -785,18 +788,25 @@ static int64_t parse_addr(const uint8_t *addr, uint32_t addrlen,
              * contain anything except we store it NUL-terminated;
              * embedded NULs truncate the key (declared). */
             uint32_t i = 0;
-            for (; i + 1 < n && addr[3 + i]; i++)
+            for (; i + 1 < n && i < PATH_KEY_MAX - 1 &&
+                   addr[3 + i]; i++)
                 out->path[i] = (char)addr[3 + i];
             out->path[i] = '\0';
             if (i == 0)
                 return -LX_EINVAL;
+            if (i == PATH_KEY_MAX - 1 && i + 1 < n &&
+                addr[3 + i])
+                return -LX_ENAMETOOLONG;
         } else {
             uint32_t i = 0;
-            for (; i < n && addr[2 + i]; i++)
+            for (; i < n && i < PATH_KEY_MAX - 1 &&
+                   addr[2 + i]; i++)
                 out->path[i] = (char)addr[2 + i];
             out->path[i] = '\0';
             if (i == 0)
                 return -LX_EINVAL;
+            if (i == PATH_KEY_MAX - 1 && i < n && addr[2 + i])
+                return -LX_ENAMETOOLONG;
         }
         return 0;
     }
@@ -996,6 +1006,8 @@ int64_t ipc_socket_create(task_t *t, int domain, int type,
     ipc_obj_t *o = socket_obj_new(domain, type);
     if (!o)
         return -LX_ENOMEM;
+    o->owner_tgid = t->tgid; /* creator snapshot (peer_owner) */
+    o->owner_proc = t->proc;
     int64_t fd = obj_install(t, o, fd_flags);
     if (fd < 0)
         ipc_unref(FD_IPC_ENCODE(obj_index(o)));
@@ -1321,6 +1333,26 @@ int64_t ipc_connect(task_t *t, int encoded, int fd_flags,
     return rc;
 }
 
+/* Pop one queued connection: queue link ref becomes the holder
+ * ref. Returns the child object index, or -1 when empty. */
+static int accept_pop(ipc_obj_t *o)
+{
+    uint64_t fl = hal_read_rflags();
+    hal_cli();
+    int idx = -1;
+    if (o->accept_len > 0) {
+        idx = o->accept_queue[o->accept_head];
+        o->accept_head = (o->accept_head + 1) % ACCEPT_MAX;
+        o->accept_len--;
+        ipc_obj_t *child = &g_objs[idx];
+        child->link_refs--;
+        child->refs++;
+    }
+    if (fl & (1ULL << 9))
+        hal_sti();
+    return idx;
+}
+
 int64_t ipc_accept(task_t *t, int encoded, int fd_flags,
                    int accept_flags, uint8_t *addr_out,
                    uint32_t addr_cap, uint32_t *addrlen_out)
@@ -1331,18 +1363,9 @@ int64_t ipc_accept(task_t *t, int encoded, int fd_flags,
     if (!o->listening)
         return -LX_EINVAL;
     for (;;) {
-        uint64_t fl = hal_read_rflags();
-        hal_cli();
-        if (o->accept_len > 0) {
-            int idx = o->accept_queue[o->accept_head];
-            o->accept_head = (o->accept_head + 1) % ACCEPT_MAX;
-            o->accept_len--;
+        int idx = accept_pop(o);
+        if (idx >= 0) {
             ipc_obj_t *child = &g_objs[idx];
-            /* Queue link ref becomes the fd ref. */
-            child->link_refs--;
-            child->refs++;
-            if (fl & (1ULL << 9))
-                hal_sti();
             int64_t fd = obj_install(t, child, accept_flags);
             if (fd < 0) {
                 ipc_unref(FD_IPC_ENCODE(idx));
@@ -1355,8 +1378,6 @@ int64_t ipc_accept(task_t *t, int encoded, int fd_flags,
             }
             return fd;
         }
-        if (fl & (1ULL << 9))
-            hal_sti();
         if (fd_flags & FD_FLAG_NONBLOCK)
             return -LX_EAGAIN;
         if (signal_deliverable(t))
@@ -2252,4 +2273,99 @@ int64_t ipc_epoll_wait(task_t *t, int ep_encoded, uint8_t *out,
             return -LX_EINTR;
         task_sleep(1);
     }
+}
+
+/* ---------------- kernel-owned endpoints ----------------
+ * See ipc_sock.h. Used by the Wayland display bridge: the client
+ * side is an ordinary AF_UNIX socket in the client's fd table;
+ * the listener and the accepted server endpoint are held here. */
+
+int64_t ipc_kernel_unix_listen(task_t *t, const char *path,
+                               int backlog)
+{
+    ipc_obj_t *o = socket_obj_new(AF_UNIX_, SOCK_STREAM_);
+    if (!o)
+        return -LX_ENOMEM;
+    o->owner_tgid = t->tgid;
+    o->owner_proc = t->proc;
+    int encoded = FD_IPC_ENCODE(obj_index(o));
+    uint8_t addr[2 + PATH_KEY_MAX];
+    memset(addr, 0, sizeof(addr));
+    addr[0] = AF_UNIX_;
+    uint32_t n = 0;
+    while (path[n] && n < PATH_KEY_MAX - 1) {
+        addr[2 + n] = (uint8_t)path[n];
+        n++;
+    }
+    int64_t rc = ipc_bind(t, encoded, addr, 2 + n + 1);
+    if (rc == 0)
+        rc = ipc_listen(t, encoded, backlog);
+    if (rc != 0) {
+        ipc_unref(encoded);
+        return rc;
+    }
+    return encoded;
+}
+
+int64_t ipc_kernel_accept(int listener_encoded)
+{
+    ipc_obj_t *o = obj_of(listener_encoded);
+    if (!o || o->kind != KIND_SOCKET || !o->listening)
+        return -LX_EINVAL;
+    int idx = accept_pop(o);
+    if (idx < 0)
+        return -LX_EAGAIN;
+    return FD_IPC_ENCODE(idx);
+}
+
+int64_t ipc_kernel_send(int encoded, const uint8_t *buf,
+                        uint64_t len)
+{
+    ipc_obj_t *o = obj_of(encoded);
+    if (!o || o->kind != KIND_SOCKET || o->type != SOCK_STREAM_)
+        return -LX_EBADF;
+    /* All-or-nothing: the bridge retries a whole fragment on
+     * EAGAIN, a partial copy would duplicate bytes. */
+    uint64_t fl = hal_read_rflags();
+    hal_cli();
+    ipc_obj_t *peer = peer_of(o);
+    int full = peer && !peer->rd_shutdown &&
+               len > STREAM_CAP - peer->slen;
+    if (fl & (1ULL << 9))
+        hal_sti();
+    if (full)
+        return -LX_EAGAIN;
+    return stream_send(task_current(), o, 1, 0, buf, len,
+                       MSG_NOSIGNAL_);
+}
+
+int64_t ipc_kernel_recv(int encoded, uint8_t *buf, uint64_t len)
+{
+    ipc_obj_t *o = obj_of(encoded);
+    if (!o || o->kind != KIND_SOCKET || o->type != SOCK_STREAM_)
+        return -LX_EBADF;
+    return stream_recv(task_current(), o, 1, 0, buf, len, 0);
+}
+
+void ipc_kernel_close(int encoded)
+{
+    ipc_unref(encoded);
+}
+
+int ipc_peer_owner(int encoded, int *tgid, void **proc)
+{
+    ipc_obj_t *o = obj_of(encoded);
+    ipc_obj_t *p = o ? peer_of(o) : NULL;
+    if (!p)
+        return -1;
+    *tgid = p->owner_tgid;
+    *proc = p->owner_proc;
+    return 0;
+}
+
+int ipc_peer_encoded(int encoded)
+{
+    ipc_obj_t *o = obj_of(encoded);
+    ipc_obj_t *p = o ? peer_of(o) : NULL;
+    return p ? FD_IPC_ENCODE(obj_index(p)) : 0;
 }

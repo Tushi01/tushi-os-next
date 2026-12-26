@@ -33,6 +33,7 @@ typedef unsigned long lx_ulong;
 #define LX_MAP_ANONYMOUS 0x20
 #define LX_CLOCK_MONOTONIC 1
 #define LX_ENOSYS 38
+#define LX_EAFNOSUPPORT 97
 #define LX_EINTR  4
 
 static inline lx_long lx_sys6(lx_long n, lx_long a1, lx_long a2,

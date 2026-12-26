@@ -6,7 +6,8 @@
  *
  * Create mode truncates/creates <image> (default 16 MiB), formats
  * it as TushiFS, creates the FHS skeleton (/bin /usr/bin
- * /usr/lib /lib /etc /tmp sticky /var /dev /proc /home /root,
+ * /usr/lib /lib /etc /tmp sticky /var /dev /proc /run/user
+ * /home /root,
  * /etc/passwd+group+resolv.conf, mtab/sh/libc symlinks, M14),
  * writes /etc/motd and
  * /etc/shell-script, then copies each src:dst pair into the image
@@ -391,6 +392,10 @@ int main(int argc, char **argv)
         die("chmod /var/tmp sticky", -1);
     make_parents(&fs, "/dev", 1);
     make_parents(&fs, "/proc", 1);
+    /* /run/user: parent of the per-user runtime dir; the
+     * kernel creates /run/user/1000 (0700) for the Wayland
+     * display socket, logind-style. */
+    make_parents(&fs, "/run/user", 1);
     make_parents(&fs, "/root", 1);
     if (tushifs_chmod(&fs, "/root", 0700) != 0)
         die("chmod /root", -1);

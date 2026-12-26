@@ -29,6 +29,12 @@ Checkpoint integrazione track C glibc su main M14
 - Baseline integrate su main (fuzz+Lua/SQLite+BusyBox+IPC+M14)
   + track C glibc: host 996 PASS, boot 168/0/0 (166+2 check
   glibc), 16 suite host.
+- Wayland track F integrato sopra main (M14+glibc): server wl_*
+  nel desktop nativo, client musl-wayland exit 39 su AF_UNIX
+  generico `/run/user/1000/wayland-0` (/run+/run/user nello
+  skeleton FHS, 1000 0700 creato dal kernel), memfd+SCM_RIGHTS.
+  Baseline union finale: host 1026 PASS (996+30), boot 170/0/0
+  (168+2), 17 suite host. Dettaglio: docs/WAYLAND.md.
   CI installa musl-tools + pacchetti host glibc (libc6/sed/
   grep/libpcre2-8-0/libacl1/libselinux1) in tutti i job;
   assenza toolchain/file host = failure rumoroso, mai skip.

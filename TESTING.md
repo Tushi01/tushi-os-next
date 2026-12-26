@@ -3,17 +3,18 @@
 Regole: ogni feature ha una strategia di test; SKIP non e' mai PASS;
 un test non eseguito si dichiara NOT TESTED.
 
-## Suite (stato attuale M14 + track C glibc)
+## Suite (stato attuale M14 + track C glibc + Wayland)
 
-1. **Host unit test** (`make test-host`, 16 suite in `tests/host/`,
+1. **Host unit test** (`make test-host`, 17 suite in `tests/host/`,
    ASan/UBSan): logica pura condivisa — ELF64/PE32+ ostili, PMM/VMM/
    heap/GDT/IDT, PCI/VirtIO decode, TushiFS, FAT32+SHA256/legacy
    pkg rifiutato, GPT, ACPI, net parser, gfx/scancode,
    AHCI/UHCI/AC97/NVMe decode, **security** (cred/capability,
    SHA-512 FIPS, Ed25519 RFC 8032 + negativi, pacchetto v2).
-   Baseline: **996 PASS / 0 FAIL** totali (979 su main con
+   Baseline: **1026 PASS / 0 FAIL** totali (979 su main con
    fuzz track G + Lua/SQLite/BusyBox/IPC, +17 check M14
-   TushiFS symlink/perms; fuzz: 620k input mutati deterministici
+   TushiFS symlink/perms, +30 check server Wayland track F
+   `WAYLAND-HOST PASS=30`; fuzz: 620k input mutati deterministici
    su ELF64/PE32+/TushiFS/path_resolve, `tools/fuzz.sh [scale]`
    per run piu' lunghi; vedi SECURITY.md).
 2. **Boot test QEMU** (`make test-boot`, `tests/boot_test.py` +
@@ -34,11 +35,12 @@ un test non eseguito si dichiara NOT TESTED.
    `-smp 4` SMP-OK cpus=4 (contatori/IPI/job), fallback `\NOAPIC`
    PIC+PIT, GOP 1024x768 e 1920x1080 via `\video.cfg`
    (screendump dimensioni+pixel, click dock scalato).
-   Baseline: **BOOT-TESTS PASS=168 FAIL=0 SKIP=0**
+   Baseline: **BOOT-TESTS PASS=170 FAIL=0 SKIP=0**
    (165 su main con fuzz hardening + Lua/SQLite + BusyBox +
    IPC epoll/unix/inet, +1 check M14 musl-userspace exit 46,
    +2 check track C glibc: app ld-linux exit 51-53 con uname
-   0.14.0 assertito + sed/grep di sistema non modificati exit 0)
+   0.14.0 assertito + sed/grep di sistema non modificati exit 0,
+   +2 check Wayland finestra/input/screendump)
    (M12 159 + 3 check musl static/dynamic/interp-negativi;
    app linux-posix/linux-dynamic/linux-m12/win-posix e musl
    nominate in self-test M6 con exit code assertiti e leak
@@ -51,8 +53,9 @@ un test non eseguito si dichiara NOT TESTED.
    4 FAIL update slot A/B (second update/trial/rollback/
    reboot) riprodotti su main `435cef1` senza glibc
    (155/11/0, totale 166, +7 FAIL m9 rete): preesistenti/
-   contesa, non regressione track C. Baseline 168/0/0 resta
-   il gate atteso a macchina scarica/CI.
+   contesa, non regressione track C. Baseline 168/0/0 era
+   il gate atteso a macchina scarica/CI; con Wayland il gate
+   finale e' 170/0/0 (168+2 check Wayland).
    Senza QEMU/OVMF la suite esce 1: uno skip non e' un pass.
    Performance compositor misurata in QEMU/TCG (frame full-screen,
    `GFX-OK frame_ticks_x10`, decimi di tick da 10 ms): 1280x800
@@ -307,8 +310,8 @@ trigger push/pull_request/workflow_dispatch, log come artifact
    (file host track C glibc copiati a build time, `make
    glibc-verify` prerequisito immagine: assenza/divergenza =
    failure rumoroso, mai skip),
-   `make` completa, `make test-host` con assert conteggi: 16 suite,
-   PASS totale >= 996, FAIL = 0.
+   `make` completa, `make test-host` con assert conteggi: 17 suite,
+   PASS totale >= 1026, FAIL = 0.
 2. **boot** (timeout job 60m, step 50m): apt come sopra +
    qemu-system-x86/ovmf/python3-pil/sbsigntool + pacchetti glibc
    host come sopra (PIL apposta: niente
@@ -318,7 +321,7 @@ trigger push/pull_request/workflow_dispatch, log come artifact
    failure), `make test-boot` — QEMU UEFI M1-M10 inclusi compat
    Linux/Windows, installer e update A/B/rollback/recovery, che
    stanno dentro la suite boot — con assert
-   `BOOT-TESTS PASS>=168 FAIL=0 SKIP=0`. Artifact: log, seriali,
+   `BOOT-TESTS PASS>=170 FAIL=0 SKIP=0`. Artifact: log, seriali,
    screendump PPM, WAV.
 3. **release** (timeout 20m): apt come host (inclusi pacchetti
    glibc track C), `make release`, `sha256sum -c
