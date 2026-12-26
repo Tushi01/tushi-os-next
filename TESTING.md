@@ -38,17 +38,23 @@ un test non eseguito si dichiara NOT TESTED.
    `-smp 4` SMP-OK cpus=4 (contatori/IPI/job), fallback `\NOAPIC`
    PIC+PIT, GOP 1024x768 e 1920x1080 via `\video.cfg`
    (screendump dimensioni+pixel, click dock scalato).
-   Baseline: **BOOT-TESTS PASS=189 FAIL=0 SKIP=0** (188
-   base timestamp su main 6859b6f: 187 WAYLAND2 su main 24cfd08
-   +1 check SWARM3 track A timestamps musl-timestamps
-   exit 55/touch/make-mtime/tar-mtime; +1 check SWARM2
-   track E hardening: musl-hardening exit 56, marker
-   RANDOM source=/HARDENING smap=on smep=on/ASLR addr
+   Baseline: **BOOT-TESTS PASS=194 FAIL=0 SKIP=0** (189
+   base hardening su 350b7e3/main 6859b6f: 188 timestamp
+   su main 6859b6f = 187 WAYLAND2 su main 24cfd08 +1 check
+   SWARM3 track A timestamps musl-timestamps exit 55/
+   touch/make-mtime/tar-mtime, +1 check SWARM2 track E
+   hardening: musl-hardening exit 56, marker RANDOM
+   source=/HARDENING smap=on smep=on/ASLR addr
    parent!=child, CPU qemu64,+rdrand,+rdseed,+smap,+smep;
-   182 tools su M17, +2 check SWARM2 track E glibc2, +1
-   check SWARM2 track C CPython 3.12.12 musl statico
-   COMPAT-PYTHON-OK, track D tools COMPAT-TOOLS-OK; M17
-   peer socket-netdev porta host effimera: DNS
+   +5 check SWARM3 track F curl-https: curl 8.11.1+mbedTLS
+   3.6.2, CA bundle Mozilla pinnato, /etc/curl-https-test.sh
+   exit 55 vs peer TLS locale — GET verificato, wrong-host/
+   CA non fidata/bundle default rifiutati exit 60; Internet
+   reale NOT TESTED; 182 tools su M17, +2 check SWARM2
+   track E glibc2, +1 check SWARM2 track C CPython 3.12.12
+   musl statico COMPAT-PYTHON-OK, track D tools
+   COMPAT-TOOLS-OK, /etc/tools-test.sh exit 54; M17 peer
+   socket-netdev porta host effimera: DNS
    getaddrinfo/TCP/UDP musl-net exit 53, TLS 1.3 Mbed TLS
    musl-tls exit 54 + wrong-host rifiutato, resolv.conf
    da lease DHCP; Internet reale/slirp egress NOT TESTED)
@@ -81,8 +87,9 @@ un test non eseguito si dichiara NOT TESTED.
    185/0/0; con WAYLAND2 (libwayland vero, +2 check) era
    187/0/0; con SWARM3 track A timestamp (+1 check) il
    gate era 188/0/0; con SWARM2 track E hardening (+1
-   check) il gate corrente e' 189/0/0 a macchina
-   scarica/CI.
+   check) il gate era 189/0/0; con SWARM3 track F curl
+   HTTPS integrato su 350b7e3 (+5 check) il gate corrente
+   e' 194/0/0 a macchina scarica/CI.
    Prova integrazione hardening su main 6859b6f in worktree:
    host completa 1103/0 18 suite, build rc=0, boot mirato
    disco M6 completo (marker hardening/random/ASLR +
@@ -90,6 +97,19 @@ un test non eseguito si dichiara NOT TESTED.
    tools/busybox, nessun MUSL-FAIL/M6-SELFTEST-FAIL/
    PANIC); suite boot completa 189 NOT TESTED in locale,
    gate CI.
+   Prova integrazione curl-https su 350b7e3 in worktree:
+   host completa 1103/0 18 suite (parser CI), build
+   esp+disk rc=0, boot mirato scenario M17 completo
+   15/15 PASS/0 FAIL/0 SKIP (10 check M17 preesistenti
+   musl-net exit 53/musl-tls exit 54 + 5 check curl-https:
+   CURL-HTTPS-VERSION-OK, CURL-CA-BUNDLE-OK,
+   CURL-HTTPS-GET-OK 200/body esatto,
+   CURL-HTTPS-WRONGHOST-REJECTED,
+   CURL-HTTPS-UNTRUSTED-REJECTED,
+   CURL-HTTPS-DEFAULT-BUNDLE-REJECTS-TESTCA, script
+   [exit 55], nessun CURL-HTTPS-FAIL/PANIC); suite boot
+   completa 194 NOT TESTED in locale, gate CI. Internet
+   reale NOT TESTED.
    Senza QEMU/OVMF la suite esce 1: uno skip non e' un pass.
    Performance compositor misurata in QEMU/TCG (frame full-screen,
    `GFX-OK frame_ticks_x10`, decimi di tick da 10 ms): 1280x800
@@ -341,8 +361,9 @@ trigger push/pull_request/workflow_dispatch, log come artifact
 
 1. **host** (timeout 20m): apt clang/lld/gcc/make/python3/mtools/
    musl-tools + curl/openssl/bzip2 (M17 Mbed TLS) +
-   xz-utils/binutils (track D: fetch+build sorgenti pinnate
-   make/tar/gzip/curl, readelf static proof) +
+   xz-utils/binutils (track D/F: fetch+build sorgenti pinnate
+   make/tar/gzip/curl + CA bundle Mozilla cacert pinnato,
+   curl --with-mbedtls lib M17, readelf static proof) +
    libc6/sed/grep/libpcre2-8-0/libacl1/libselinux1 +
    coreutils/mawk/libattr1 (file host track C+E glibc
    copiati a build time, `make
@@ -359,7 +380,7 @@ trigger push/pull_request/workflow_dispatch, log come artifact
    failure), `make test-boot` — QEMU UEFI M1-M10 inclusi compat
    Linux/Windows, installer e update A/B/rollback/recovery, che
    stanno dentro la suite boot — con assert
-   `BOOT-TESTS PASS>=189 FAIL=0 SKIP=0` (peer M17 su porta
+   `BOOT-TESTS PASS>=194 FAIL=0 SKIP=0` (peer M17 su porta
    host effimera). Artifact: log, seriali,
    screendump PPM, WAV.
 3. **release** (timeout 20m): apt come host (inclusi pacchetti

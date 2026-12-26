@@ -265,12 +265,16 @@ class NetPeer(threading.Thread):
     Services (gateway 10.0.2.2): TCP 18080 legacy PING/PONG (M9),
     18081 echo, 18082 64 KiB pattern source + FIN, 18083/18084
     TLS (valid / wrong-host cert, ssl.MemoryBIO over this TCP),
-    18085 RST after first data; other TCP ports RST (refused).
+    18085 RST after first data, 18086/18087/18088 HTTPS for the
+    real curl proof (valid test-CA cert / wrong-host cert /
+    untrusted rogue-CA cert, HTTP 200 exact body on GET);
+    other TCP ports RST (refused).
     UDP 18053 echo, other UDP ports ICMP port-unreachable.
     DNS at 10.0.2.3:53: peer.test A=10.0.2.2, example.com A,
     AAAA no-data, nx.test NXDOMAIN."""
 
-    TCP_SERVICES = (18080, 18081, 18082, 18083, 18084, 18085)
+    TCP_SERVICES = (18080, 18081, 18082, 18083, 18084, 18085,
+                    18086, 18087, 18088)
 
     def __init__(self, port, tls_contexts=None):
         super().__init__(daemon=True)
@@ -538,6 +542,21 @@ class NetPeer(threading.Thread):
                     c.tls_obj.write(b"TUSHI-TLS-PONG")
                 except _ssl.SSLError:
                     pass
+            if b"GET " in c.tls_plain and \
+                    b"\r\n\r\n" in c.tls_plain:
+                # Real curl HTTPS proof: HTTP/1.1 200, exact
+                # body asserted in-guest (curl-https-test.sh).
+                c.tls_plain = bytearray()
+                body = b"CURL-HTTPS-BODY-42\n"
+                try:
+                    c.tls_obj.write(
+                        b"HTTP/1.1 200 OK\r\n"
+                        b"Content-Type: text/plain\r\n"
+                        b"Content-Length: " +
+                        str(len(body)).encode() + b"\r\n"
+                        b"Connection: close\r\n\r\n" + body)
+                except _ssl.SSLError:
+                    pass
         while True:
             out = c.tls_out.read()
             if not out:
@@ -600,7 +619,7 @@ class NetPeer(threading.Thread):
                     c.snd += b"TUSHI-TCP-PONG"
             elif c.dport == 18081:
                 c.snd += data
-            elif c.dport in (18083, 18084):
+            elif c.dport in (18083, 18084, 18086, 18087, 18088):
                 self._tls_feed(c, data)
             elif c.dport == 18085:
                 out = self._tcp_seg(dport, sport, c.seq, c.ack,
@@ -616,7 +635,7 @@ class NetPeer(threading.Thread):
         if flags & FIN and seq + len(data) == c.ack:
             c.ack += 1
             c.peer_fin = True
-            if c.dport in (18083, 18084):
+            if c.dport in (18083, 18084, 18086, 18087, 18088):
                 self._tls_feed(c, b"")
             if not c.snd and not c.fin_sent:
                 self._tcp_send(c, FIN | ACK)
@@ -724,7 +743,8 @@ def m9_boot(check, build, find_ovmf, esp, disk, ahci_img, wav_path,
 def _m17_tls_contexts(check, build):
     """Server certs for the TLS peer, signed by the build-time
     test CA (build/m17-tls/ca.{crt,key}, Makefile): peer.test
-    (valid) and other.test (wrong host for the client's SNI)."""
+    (valid) and other.test (wrong host for the client's SNI),
+    plus a rogue-CA peer.test cert for the curl proof."""
     import ssl
     ca_crt = os.path.join(build, "m17-tls", "ca.crt")
     ca_key = os.path.join(build, "m17-tls", "ca.key")
@@ -733,6 +753,7 @@ def _m17_tls_contexts(check, build):
               False, ca_crt)
         return {}
     contexts = {}
+    by_host = {}
     for port, host in ((18083, "peer.test"), (18084, "other.test")):
         key = os.path.join(build, "m17-tls", f"{host}.key")
         csr = os.path.join(build, "m17-tls", f"{host}.csr")
@@ -757,6 +778,39 @@ def _m17_tls_contexts(check, build):
         ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         ctx.load_cert_chain(crt, key)
         contexts[port] = ctx
+        by_host[host] = ctx
+    # SWARM3 track F: real curl HTTPS ports reuse the same
+    # test-CA certs (18086 valid peer.test, 18087 wrong-host
+    # other.test); 18088 serves a peer.test cert signed by a
+    # rogue CA the guest must not trust.
+    contexts[18086] = by_host["peer.test"]
+    contexts[18087] = by_host["other.test"]
+    rogue_crt = os.path.join(build, "m17-tls", "rogue-ca.crt")
+    rogue_key = os.path.join(build, "m17-tls", "rogue-ca.key")
+    subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "rsa:2048",
+         "-nodes", "-keyout", rogue_key, "-out", rogue_crt,
+         "-days", "3650", "-subj", "/CN=Rogue Test CA",
+         "-addext", "basicConstraints=critical,CA:TRUE",
+         "-addext", "keyUsage=critical,keyCertSign,cRLSign"],
+        check=True, capture_output=True)
+    key = os.path.join(build, "m17-tls", "rogue-peer.key")
+    csr = os.path.join(build, "m17-tls", "rogue-peer.csr")
+    crt = os.path.join(build, "m17-tls", "rogue-peer.crt")
+    ext = os.path.join(build, "m17-tls", "peer.test.ext")
+    subprocess.run(
+        ["openssl", "req", "-newkey", "rsa:2048", "-nodes",
+         "-keyout", key, "-out", csr, "-subj", "/CN=peer.test"],
+        check=True, capture_output=True)
+    subprocess.run(
+        ["openssl", "x509", "-req", "-in", csr, "-CA", rogue_crt,
+         "-CAkey", rogue_key, "-CAcreateserial", "-out", crt,
+         "-days", "3650", "-extfile", ext],
+        check=True, capture_output=True)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(crt, key)
+    contexts[18088] = ctx
     return contexts
 
 
@@ -783,8 +837,10 @@ def run_m17_net(check, build, find_ovmf, esp, disk):
     try:
         q.shell_commands(["run /bin/musl-net",
                           "run /bin/musl-tls",
+                          "run /bin/busybox sh "
+                          "/etc/curl-https-test.sh",
                           "cat /etc/resolv.conf"], 600)
-        q.wait("MUSL-TLS-BADCERT-REJECTED", 180)
+        q.wait("CURL-HTTPS-ALL-OK", 300)
         # resolv.conf cat comes after; give it a moment.
         q.wait("nameserver 10.0.2.3", 30)
         serial = q.serial()
@@ -810,6 +866,27 @@ def run_m17_net(check, build, find_ovmf, esp, disk):
               "MUSL-TLS-BADCERT-REJECTED" in serial
               and "[exit 54]" in serial
               and "MUSL-FAIL musl-tls" not in serial,
+              serial[-800:])
+        check("curl-https: verified GET 200 exact body "
+              "(mbedTLS, test CA via --cacert)",
+              "CURL-HTTPS-VERSION-OK" in serial
+              and "CURL-CA-BUNDLE-OK" in serial
+              and "CURL-HTTPS-GET-OK" in serial,
+              serial[-800:])
+        check("curl-https: wrong-host cert rejected (exit 60)",
+              "CURL-HTTPS-WRONGHOST-REJECTED" in serial,
+              serial[-800:])
+        check("curl-https: untrusted-CA cert rejected (exit 60)",
+              "CURL-HTTPS-UNTRUSTED-REJECTED" in serial,
+              serial[-800:])
+        check("curl-https: default Mozilla bundle rejects "
+              "test CA (exit 60)",
+              "CURL-HTTPS-DEFAULT-BUNDLE-REJECTS-TESTCA"
+              in serial, serial[-800:])
+        check("curl-https: script exit 55, no failure marker",
+              "CURL-HTTPS-ALL-OK" in serial
+              and "[exit 55]" in serial
+              and "CURL-HTTPS-FAIL" not in serial,
               serial[-800:])
         check("m17: resolv.conf from DHCP lease",
               "nameserver 10.0.2.3" in serial, serial[-800:])

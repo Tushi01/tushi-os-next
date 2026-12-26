@@ -153,7 +153,7 @@ check 62-81 (dgram perm, bind dangling symlink, file socket
 sostituito, connect via symlink), musl-wayland SCM queue leak +
 memfd nome NULL, musl-userspace /proc/self tgid da thread non-leader.
 
-## Tool upstream reali (SWARM2 track D, statici musl)
+## Tool upstream reali (SWARM2 track D + SWARM3 track F, statici musl)
 
 GNU make/tar/gzip + curl non modificati, sorgenti ufficiali
 pinnate + SHA-256 verificato a ogni build da
@@ -172,7 +172,7 @@ in `/home/tooltest`, output ed exit assertiti in-script, exit
 | make (`/bin/make`, 315024 B) | GNU Make 4.4.1, GPL-3.0-or-later | `--version` esatta; Makefile vero (variabili, `$(wildcard)`/`$(sort)`, pattern rule `%.o: %.c`, automatic vars `$@`/`$<`, `.PHONY`) con ricette eseguite da BusyBox ash (`SHELL=/bin/busybox`, `.SHELLFLAGS=sh -c`): build completa, output esatto, secondo run up-to-date senza rieseguire ricette, rebuild da mtime reale: `sleep 0.05` + BusyBox `touch hello.c` (utimensat su timestamp TushiFS veri) ricostruisce solo `hello.o`+`app.txt` (`main.o` no), run successivo up-to-date, build parallelo `-j2` (jobserver), ricetta fallita propagata come exit != 0 | 54 |
 | tar (`/bin/tar`, 771664 B) | GNU tar 1.35, GPL-3.0-or-later | `--version`; crea archivio di albero con file binario (`--sort=name`), listing esatto, estrae in dir fresca (`-C out`, niente `-m`: restore mtime archiviato via utimensat, assertito `test -ot arc.tar`), `--diff` byte-exact contro l'archivio originale, contenuti/dimensioni assertiti | 54 |
 | gzip (`/bin/gzip`, 142256 B) | GNU gzip 1.13, GPL-3.0-or-later | `--version`; `gzip -n -c` + `-t` + `-dc` roundtrip byte-exact (dimensione identica), pipe `gzip -dc \| tar -tf -`, archivio compresso via pipe `tar -cf - \| gzip` (verificato `gzip -t`), estrazione via pipe `gzip -dc \| tar -xf -`, input corrotto rifiutato da `-t` | 54 |
-| curl (`/bin/curl`, 700272 B) | curl 8.11.1, licenza curl (MIT/X-derivate), **HTTP-only senza TLS** (`--without-ssl`, niente zlib/brotli/zstd/psl/idn2/nghttp2, IPv6 off) | `--version` (Protocols: http); GET `http://127.0.0.1:18080/tools-proof` dal server one-shot nostro `/bin/tools-httpd` (harness musl statico, `tools_httpd.c`): HTTP 200, body esatto, server exit 0; `https://` rifiutato (protocollo non supportato) | 54 |
+| curl (`/bin/curl`, 1511792 B) | curl 8.11.1, licenza curl (MIT/X-derivate), **TLS mbedTLS 3.6.2** (pin M17, `--with-mbedtls`; niente zlib/brotli/zstd/psl/idn2/nghttp2, IPv6 off, HTTP/1.1), CA bundle Mozilla `cacert-2026-12-03.pem` pinnato+SHA-256 in `/etc/ssl/certs/ca-certificates.crt`, default compilato `--with-ca-bundle` | `--version` (mbedTLS/3.6.2, Protocols: http https); GET `http://127.0.0.1:18080/tools-proof` dal server one-shot nostro `/bin/tools-httpd`: HTTP 200, body esatto, server exit 0 (M6); **HTTPS verificato** vs peer harness locale M17 (`/etc/curl-https-test.sh`, exit 55): GET `https://peer.test:18086` con `--cacert` CA di test build-time: 200 + body esatto, verifica catena+hostname; wrong-host (cert other.test, :18087) rifiutato exit 60; cert CA non fidata (rogue CA, :18088) rifiutato exit 60; bundle Mozilla default rifiuta la CA di test exit 60 (test CA non in default trust). Verifica mai disattivata (niente `-k`) | 54 + 55 |
 
 Fix syscall guidato: `O_PATH`/`O_SEARCH` era ENOSYS e
 `tar -C` falliva (`Cannot open: Function not implemented`);
@@ -182,10 +182,16 @@ preserva; semplificazione dichiarata: l'open sottostante
 applica ancora i permessi di lettura). Anche dup ora
 preserva NONBLOCK/PATH (status flag condivisi).
 
-Limiti dichiarati: curl **TLS/HTTPS NOT TESTED** (nessuna
-libreria TLS linkata, per scelta: prima HTTP locale); DNS
-esterno, HTTP esterno/slirp, redirect/auth/cookie/proxy curl
-NOT TESTED; make senza guile/loadable module (dlopen statico),
+Limiti dichiarati: curl HTTPS provato **solo vs peer TLS
+locale harness** (CA di test via `--cacert` esplicito);
+**Internet reale/slirp egress NOT TESTED**, nessun claim di
+raggiungibilita' pubblica; bundle Mozilla provato come
+default caricato (rifiuta CA di test), non contro un server
+pubblico; redirect/auth/cookie/proxy/HTTP2/compressione curl
+NOT TESTED; CA di test (solo cert pubblico) in immagine a
+`/etc/ssl/certs/tushi-test-ca.crt` per l'harness, fuori dal
+bundle default; DNS esterno oltre peer.test, HTTP
+esterno/slirp NOT TESTED; make senza guile/loadable module (dlopen statico),
 jobserver provato solo `-j2` su 2 oggetti; tar senza
 ACL/xattr/sparse/remote (rsh); gzip
 solo formato gzip (niente unzip/zcat alias); `tar -I

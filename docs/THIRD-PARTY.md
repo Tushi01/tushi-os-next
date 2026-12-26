@@ -102,14 +102,16 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
   build script above).
 ## GNU make/tar/gzip + curl (userspace test binaries, build-time fetch)
 
-- What (SWARM2 track D): unmodified upstream GNU make 4.4.1,
-  GNU tar 1.35, GNU gzip 1.13 and curl 8.11.1, built static
-  with musl-gcc and installed in the disk image as `/bin/make`,
-  `/bin/tar`, `/bin/gzip`, `/bin/curl` for the
+- What (SWARM2 track D + SWARM3 track F): unmodified upstream
+  GNU make 4.4.1, GNU tar 1.35, GNU gzip 1.13 and curl 8.11.1,
+  built static with musl-gcc and installed in the disk image
+  as `/bin/make`, `/bin/tar`, `/bin/gzip`, `/bin/curl` for the
   Linux-compatibility tools proof (`/etc/tools-test.sh`, M6
-  self-test, exit 54). curl is HTTP-only: built
-  `--without-ssl` and without zlib/brotli/zstd/libpsl/
-  libidn2/nghttp2, so no TLS library is redistributed.
+  self-test, exit 54) and the verified-HTTPS proof
+  (`/etc/curl-https-test.sh`, M17 boot scenario, exit 55).
+  curl is built `--with-mbedtls` against Mbed TLS 3.6.2 (the
+  M17 pin, next section) and without zlib/brotli/zstd/
+  libpsl/libidn2/nghttp2 (HTTP/1.1 only).
 - Provenance: official tarballs
   `https://ftp.gnu.org/gnu/make/make-4.4.1.tar.gz` (SHA-256
   `dd16fb1d67bfab79a72f5e8390735c49e3e8e70b4945a15ab1f81ddb78658fb3`),
@@ -123,6 +125,15 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
   every build by `tests/linux-compat/tools/build-tools.sh`.
   `TOOLS_TARBALL_DIR=/path` supplies pre-fetched tarballs for
   offline/CI caches; the checksums are still enforced.
+- CA bundle: Mozilla root certificates via curl.se caextract,
+  `https://curl.se/ca/cacert-2026-12-03.pem` (113 certs,
+  SHA-256
+  `e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12`,
+  pinned from the official `.sha256` sidecar, verified on
+  every build), shipped as `/etc/ssl/certs/ca-certificates.crt`
+  and compiled into curl as its default `--with-ca-bundle`.
+  The certificate data is Mozilla's, MPL-2.0; not committed,
+  fetched into `build/tools-cache/` like the tarballs.
 - Not committed: no make/tar/gzip/curl source or binary is in
   this repository; fetch, extraction and build happen in
   `build/tools-cache/` at build time. Corresponding source is
@@ -217,7 +228,8 @@ repository LICENSE (GPL-3.0).
 ## Mbed TLS 3.6.2 (TLS test application, build-time fetch)
 
 - What: the TLS client library statically linked into
-  `/bin/musl-tls` in the disk image (M17), built musl-static
+  `/bin/musl-tls` (M17) and `/bin/curl` (SWARM3 track F) in
+  the disk image, built musl-static
   from the official tarball
   `https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.2/mbedtls-3.6.2.tar.bz2`,
   sha256
@@ -230,11 +242,13 @@ repository LICENSE (GPL-3.0).
   the fetched tarball (`LICENSE`); this notice covers the
   statically linked binary in the disk image.
 - Test CA: generated at build time in `build/m17-tls/` by the
-  Makefile (openssl), certificate embedded in `musl-tls`, key
-  used by the boot harness to sign the peer's server
-  certificates. It is a test fixture only, never a production
-  trust anchor, and is not committed.
-
+  Makefile (openssl), certificate embedded in `musl-tls` and
+  shipped in the image as `/etc/ssl/certs/tushi-test-ca.crt`
+  (public cert only, NOT in the default Mozilla bundle; curl
+  trusts it only via explicit `--cacert` in the harness
+  proof), key used by the boot harness to sign the peer's
+  server certificates. It is a test fixture only, never a
+  production trust anchor, and is not committed.
 ## libwayland-client + libffi (vendored, test client only)
 
 - What: upstream wayland 1.22.0 client library sources and

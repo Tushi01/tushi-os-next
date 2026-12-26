@@ -292,6 +292,12 @@ WAYLAND2 libwayland vero integrato sopra main 24cfd08
 SWARM3 track A timestamp FS veri integrato sopra
 442e894 (WAYLAND2): host 1081 (1061+20), boot 188/0/0
 (187+1).
+SWARM2 track E hardening (DRBG/ASLR/SMAP-SMEP) integrato
+sopra 1a91b65: host 1100 (1081+19), boot 189/0/0 (188+1).
+SWARM3 track F curl HTTPS (mbedTLS 3.6.2 pin M17 + CA
+bundle Mozilla pinnato, prova vs peer TLS locale, Internet
+reale NOT TESTED) integrato sopra 350b7e3 (hardening su
+main 6859b6f): boot 194/0/0 (189+5), host 1103.
 
 ## Oltre M20 (non fatto, dichiarato)
 Hardware reale con Tushi (boot su ASUS/Acer, HCL vera),

@@ -5,8 +5,10 @@
 # GNU make 4.4.1 builds a real Makefile (recipes executed by
 # BusyBox ash via SHELL/.SHELLFLAGS), GNU tar 1.35 + gzip 1.13
 # create/list/extract an archive with byte-exact verification,
-# curl 8.11.1 (HTTP-only, no TLS) fetches from the one-shot
-# loopback server /bin/tools-httpd. All four are unmodified
+# curl 8.11.1 + mbedTLS 3.6.2 fetches HTTP from the one-shot
+# loopback server /bin/tools-httpd (verified HTTPS vs the
+# local TLS peer is curl-https-test.sh in the M17 scenario).
+# All four are unmodified
 # upstream static-musl binaries from build-tools.sh.
 # Prints TOOLS-<X>-OK markers, exits 54 only if all passed;
 # any failure prints TOOLS-FAIL <what> and exits 1. Cleans up
@@ -50,7 +52,7 @@ case "$out" in
 esac
 out=$(/bin/curl --version) || fail curl-version-exit
 case "$out" in
-    "curl 8.11.1"*"Protocols: http"*)
+    "curl 8.11.1"*"mbedTLS/3.6.2"*"Protocols: http https"*)
         echo "TOOLS-CURL-VERSION-OK" ;;
     *) fail "curl-version got=[$out]" ;;
 esac
@@ -219,7 +221,7 @@ eq tar-extract-c "deep" "$($BB cat out/tree/sub/c.txt)"
 echo "TOOLS-TAR-EXTRACT-OK"
 echo "TOOLS-TAR-GZIP-OK"
 
-# ---- curl: loopback HTTP fetch (no TLS build) ----
+# ---- curl: loopback HTTP fetch ----
 /bin/tools-httpd "$DIR/httpd.ready" > httpd.log 2>&1 &
 httpd_pid=$!
 n=0
@@ -237,11 +239,12 @@ case "$($BB cat httpd.log)" in
     *TOOLS-HTTPD-OK*) echo "TOOLS-CURL-HTTP-OK" ;;
     *) fail "httpd-log=[$($BB cat httpd.log)]" ;;
 esac
-# HTTPS is honestly unsupported in this build (no TLS linked):
-# curl must refuse the protocol, never fake a fetch.
-/bin/curl -sS https://127.0.0.1:18080/tools-proof \
-    >/dev/null 2>&1 && fail curl-https-accepted
-echo "TOOLS-CURL-NO-TLS-OK"
+# Default Mozilla CA bundle present at the compiled-in path
+# (verified HTTPS itself is proven in the M17 scenario, which
+# has the TLS peer; M6 has no network peer).
+$BB grep -q "BEGIN CERTIFICATE" \
+    /etc/ssl/certs/ca-certificates.crt || fail ca-bundle
+echo "TOOLS-CURL-CA-BUNDLE-OK"
 
 cd /home || fail cd-back-2
 $BB rm -rf "$DIR" || fail rm-rf
