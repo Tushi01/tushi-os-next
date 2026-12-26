@@ -10,6 +10,7 @@
 #include "process.h"
 #include "kernel.h"
 #include "hal.h"
+#include "idt.h"
 #include "log.h"
 #include "serial.h"
 #include "pit.h"
@@ -2580,12 +2581,21 @@ static int copy_user_chunked(uint64_t user, void *kern, uint64_t len,
             return -TUSHI_EFAULT;
         uint64_t flags = hal_read_rflags();
         hal_cli();
+        /* The one sanctioned ring-0 access to user pages:
+         * open the SMAP window for exactly this validated,
+         * interrupt-masked chunk, then close it. Some
+         * callers pass a user VA as the "kernel" side too
+         * (memfd map_addr); AC covers both. */
+        if (g_smap_enabled)
+            hal_stac();
         if (to_user)
             memcpy((void *)(uintptr_t)cur,
                    (const uint8_t *)kern + done, (size_t)chunk);
         else
             memcpy((uint8_t *)kern + done,
                    (const void *)(uintptr_t)cur, (size_t)chunk);
+        if (g_smap_enabled)
+            hal_clac();
         if (flags & (1ULL << 9))
             hal_sti();
         done += chunk;

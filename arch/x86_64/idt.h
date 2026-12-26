@@ -28,6 +28,12 @@ _Static_assert(offsetof(regs_t, int_no) == 15 * 8, "regs_t: int_no offset");
 _Static_assert(offsetof(regs_t, rip) == 17 * 8, "regs_t: rip offset");
 _Static_assert(sizeof(regs_t) == 22 * 8, "regs_t size");
 
+/* Set by cpu_enable_protections when CR4.SMAP is live.
+ * Gates every stac/clac: the instructions #UD without SMAP
+ * support in CPUID. Defined in idt.c so host tests linking
+ * idt.c need no kernel random module. */
+extern int g_smap_enabled;
+
 /* One 16-byte IDT gate descriptor. */
 typedef struct __attribute__((packed)) {
     uint16_t offset_low;

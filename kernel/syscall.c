@@ -60,7 +60,7 @@ void syscall_init(uint64_t init_kernel_rsp)
     hal_wrmsr(MSR_FS_BASE, 0);
     hal_wrmsr(MSR_STAR, (0x10ULL << 48) | (0x08ULL << 32));
     hal_wrmsr(MSR_LSTAR, (uint64_t)(uintptr_t)syscall_entry);
-    hal_wrmsr(MSR_SFMASK, 0x700);
+    hal_wrmsr(MSR_SFMASK, 0x700 | HAL_RFLAGS_AC); /* TF|IF|DF|AC: syscall entry closes the SMAP window */
     hal_wrmsr(HAL_MSR_EFER, hal_rdmsr(HAL_MSR_EFER) | EFER_SCE);
     /* Serial RX for stdin (M5): IRQ4 into the ring buffer. */
     irq_register(4, serial_irq);
