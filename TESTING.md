@@ -33,7 +33,9 @@ un test non eseguito si dichiara NOT TESTED.
    `-smp 4` SMP-OK cpus=4 (contatori/IPI/job), fallback `\NOAPIC`
    PIC+PIT, GOP 1024x768 e 1920x1080 via `\video.cfg`
    (screendump dimensioni+pixel, click dock scalato).
-   Baseline M13: **BOOT-TESTS PASS=164 FAIL=0 SKIP=0**
+   Baseline: **BOOT-TESTS PASS=165 FAIL=0 SKIP=0**
+   (164 su main con fuzz hardening + check Lua/SQLite,
+   +1 check BusyBox applet exit 48)
    (M12 159 + 3 check musl static/dynamic/interp-negativi;
    app linux-posix/linux-dynamic/linux-m12/win-posix e musl
    nominate in self-test M6 con exit code assertiti e leak
@@ -298,7 +300,7 @@ trigger push/pull_request/workflow_dispatch, log come artifact
    failure), `make test-boot` — QEMU UEFI M1-M10 inclusi compat
    Linux/Windows, installer e update A/B/rollback/recovery, che
    stanno dentro la suite boot — con assert
-   `BOOT-TESTS PASS>=162 FAIL=0 SKIP=0`. Artifact: log, seriali,
+   `BOOT-TESTS PASS>=165 FAIL=0 SKIP=0`. Artifact: log, seriali,
    screendump PPM, WAV.
 3. **release** (timeout 20m): `make release`, `sha256sum -c
    SHA256SUMS`, artifact con immagini+note+log. Artefatto CI interno,

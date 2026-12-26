@@ -8,7 +8,7 @@ name: CI
 # se QEMU/OVMF mancano il boot test esce 1 da solo e lo step di
 # verifica dipendenze fallisce prima ancora.
 # Baseline conteggi (run locale M13, TESTING.md): host 979 PASS totali
-# nelle 16 suite, boot BOOT-TESTS PASS=164 FAIL=0 SKIP=0.
+# nelle 16 suite, boot BOOT-TESTS PASS=165 FAIL=0 SKIP=0.
 # Alzare le baseline quando si aggiungono test, mai abbassarle in
 # silenzio: una baseline che scende e' una regressione di copertura.
 
@@ -99,7 +99,7 @@ jobs:
           test -f /usr/share/OVMF/OVMF_CODE_4M.fd
           test -f /usr/share/OVMF/OVMF_VARS_4M.fd
           python3 -c "import PIL; print('PIL', PIL.__version__)"
-      - name: QEMU boot tests M1-M10 incl. compat/installer/update (baseline PASS=164 FAIL=0 SKIP=0)
+      - name: QEMU boot tests M1-M10 incl. compat/installer/update (baseline PASS=165 FAIL=0 SKIP=0)
         timeout-minutes: 50
         run: |
           mkdir -p ci-logs
@@ -115,8 +115,8 @@ jobs:
           print(f"boot: PASS={passed} FAIL={failed} SKIP={skipped}")
           if failed != 0 or skipped != 0:
               sys.exit("boot FAIL/SKIP > 0 (SKIP non e' un PASS)")
-          if passed < 164:
-              sys.exit(f"boot PASS {passed} < baseline 164: "
+          if passed < 165:
+              sys.exit(f"boot PASS {passed} < baseline 165: "
                        "copertura persa o suite parziale")
           EOF
       - name: Upload logs + seriali + screendump

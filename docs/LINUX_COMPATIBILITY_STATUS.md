@@ -86,6 +86,18 @@ App nominate: `docs/LINUX_APPLICATION_MATRIX.md`.
   repo (copia da toolchain a build time con prerequisiti
   anti-stale + `make musl-verify`, MIT completa in
   THIRD-PARTY.md e in release). Baseline host 969, boot 162.
+- **BusyBox 1.37.0 reale** (tarball ufficiale pinnato
+  SHA-256, GPL-2.0 in THIRD-PARTY.md, statico musl 247600 B,
+  ash + applet, 26 nomi `--list`): dispatch argv[0] e script
+  applet su file veri
+  nel self-test M6, exit 48, `COMPAT-BUSYBOX-OK`, zero ENOSYS
+  da BusyBox. Matrice per-applet in
+  LINUX_APPLICATION_MATRIX.md. Fix guidato: fd chiusi
+  all'exit non al reap (deadlock command substitution ash);
+  exit_group multithread chiude all'ultimo reap, dichiarato.
+  Integrazione su main (fuzz hardening + Lua/SQLite,
+  boot 164, host 979): baseline finale boot 165 con il
+  check BusyBox (gate CI `>=165`).
 
 ## Limiti dichiarati (non fake)
 

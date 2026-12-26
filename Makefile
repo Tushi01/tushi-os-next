@@ -494,6 +494,22 @@ $(BUILD)/compat/sqlite3: $(APPS_SRC)/.fetched \
 .PHONY: apps
 apps: $(APPS_BINS)
 
+# --- BusyBox (real upstream, static musl) ---
+# Pinned tarball fetched + sha256-verified into the build cache
+# by tests/linux-compat/busybox/build-busybox.sh; no BusyBox
+# source/binary committed (GPL-2.0, docs/THIRD-PARTY.md).
+# BUSYBOX_TARBALL=/path overrides the download for offline/CI
+# caches (checksum still pinned). Applet proof:
+# tests/linux-compat/busybox/busybox-test.sh, run by the M6
+# self-test as /bin/busybox sh /etc/busybox-test.sh (exit 48).
+BUSYBOX_DIR := tests/linux-compat/busybox
+$(BUILD)/compat/busybox: $(BUSYBOX_DIR)/build-busybox.sh \
+    $(BUSYBOX_DIR)/busybox.config.fragment \
+    $(MUSL_TOOLCHAIN_DEPS) | musl-toolchain-check $(BUILD)
+	mkdir -p $(dir $@)
+	MUSL_CC="$(MUSL_CC)" $(BUSYBOX_DIR)/build-busybox.sh \
+	    $@ $(BUILD)/busybox-cache
+
 $(BUILD)/compat/user32.obj: compat/windows/user32.c \
     compat/windows/user32.h compat/windows/win32.h | $(BUILD)
 	mkdir -p $(dir $@)
@@ -611,7 +627,9 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(BUILD)/compat/ld-musl-x86_64.so.1 \
     $(BUILD)/compat/libc.so $(BUILD)/compat/libmusltest.so \
     $(BUILD)/compat/interp-loadmin.so.1 musl-verify \
-    $(APPS_BINS) tests/linux-compat/apps/lua_selftest.lua
+    $(APPS_BINS) tests/linux-compat/apps/lua_selftest.lua \
+    $(BUILD)/compat/busybox \
+    tests/linux-compat/busybox/busybox-test.sh
 	./$(BUILD)/mkimage $@ \
 	    $(BUILD)/apps/hello:/bin/hello \
 	    $(BUILD)/apps/sh:/bin/sh \
@@ -658,6 +676,8 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(BUILD)/compat/sqlite3:/bin/sqlite3 \
     $(BUILD)/compat/sqlite-test:/bin/sqlite-test \
     tests/linux-compat/apps/lua_selftest.lua:/usr/share/lua/selftest.lua \
+    $(BUILD)/compat/busybox:/bin/busybox \
+    tests/linux-compat/busybox/busybox-test.sh:/etc/busybox-test.sh \
     $(BUILD)/apps/desktop:/bin/desktop \
     $(BUILD)/apps/welcome:/bin/welcome \
     $(BUILD)/apps/demo:/bin/demo \

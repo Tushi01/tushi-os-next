@@ -81,6 +81,61 @@ loadable omesse a compile-time. Python: NOT TESTED, non
 tentato (stretch condizionato a chiusura rapida; il lavoro
 lock fcntl lo ha escluso).
 
+## BusyBox reale (upstream, statico musl)
+
+BusyBox **1.37.0** ufficiale
+(`https://busybox.net/downloads/busybox-1.37.0.tar.bz2`,
+SHA-256 `3311dff3…043a4` pinnato e verificato a ogni build,
+GPL-2.0-only: `docs/THIRD-PARTY.md`), build statico con
+musl-gcc (musl-tools 1.2.4) da
+`tests/linux-compat/busybox/build-busybox.sh` +
+`busybox.config.fragment` (allnoconfig + ash e gli applet
+sotto; niente rete/init/suid, niente prefer-applets/standalone:
+ogni applet e' un execve reale di `/bin/busybox`). Nessun
+sorgente/binario BusyBox nel repo: fetch+checksum in
+`build/busybox-cache/` (`BUSYBOX_TARBALL=` per cache offline,
+checksum sempre imposto). Prova: self-test M6, uid/gid 1000,
+dispatch argv[0] (`echo BUSYBOX-ARGV0-OK`, exit 0) e
+`busybox sh /etc/busybox-test.sh` su file veri in
+`/home/bbtest`, output ed exit assertiti per applet in-script,
+exit **48**, marker `COMPAT-BUSYBOX-OK`, cleanup completo
+(leak frame esatto a fine M6). Nessun ENOSYS da BusyBox nel
+log seriale.
+
+| Applet | Prova | Esito |
+|---|---|---|
+| sh (ash) | `sh -c` aritmetica `$((6*7))`, pipe in `sh -c`, command substitution, redirect, builtin echo/printf/test | PASS |
+| echo, printf | output esatto, formati `%d`/`%s` | PASS |
+| mkdir, pwd, cd | crea dir+subdir, pwd esatta | PASS |
+| cat, head, tail, wc | file 3 righe, head -n2, tail -n1, wc -l=3 | PASS |
+| grep | match esatto, `-q` no-match exit 1 | PASS |
+| sed | `s/beta/BETA/` esatta | PASS |
+| cp, mv | contenuto copiato, rename + sorgente sparita | PASS |
+| ls | nomi presenti, `ls -l` su file | PASS |
+| test, true, false | `-f`/`-d`/`-e`, numerico, stringa, exit 0/1 | PASS |
+| env | `env BBVAR=xyz42 sh -c 'echo $BBVAR'` | PASS |
+| id | `id -u`=1000, `id` uid=1000 (numerico: niente /etc/passwd) | PASS |
+| uname | `-s`=TushiOS, `-m`=x86_64, `-r`=0.13.0 | PASS |
+| date | `+%Y-%m-%d` forma ISO (RTC reale), `+%s` > 1e9 | PASS |
+| tr, rm, rm -rf | pipe `tr a-z A-Z`, rimozione file e albero | PASS |
+
+Fix kernel guidato da BusyBox: gli fd si chiudono all'exit,
+non al reap (`process_close_fds_on_exit`: syscall exit/
+exit_group/native + idle per zombie da segnale/fault, solo
+ultimo thread). Prima, la command substitution ash deadlockava:
+il padre legge la pipe fino a EOF prima di wait4, lo zombie
+teneva aperto il write-end fino al reap. Secondo fix da
+churn fork/exec: `proc_start` cattura pid/log prima di
+`task_start` (il figlio poteva uscire ed essere reapato prima
+del ritorno, `p->task` NULL, panic). Limite residuo
+dichiarato: exit_group con thread fratelli vivi chiude gli fd
+all'ultimo reap, non subito. L'installer non copia
+`/bin/busybox` nel sistema installato (lista file fissa):
+e' un binario di prova sul disco live/test, non ancora
+userspace di sistema. Applet non in config (rete, init,
+mount, vi, tar, touch — `utimensat` ENOSYS, niente timestamp
+TushiFS) = NOT TESTED, nessuna claim.
+
 Limitazioni per app: vedi limiti dichiarati in
 LINUX_RUNTIME.md (MAP_SHARED, robust owner-death, /proc,
 socket, glibc NOT TESTED). Superficie syscall esercitata:

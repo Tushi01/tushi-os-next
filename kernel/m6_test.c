@@ -57,6 +57,26 @@ static int spawn_wait(const char *path, const char *argv0,
     return 0;
 }
 
+/* Spawn with a full argv (BusyBox applet dispatch + sh script). */
+static int spawn_argv(const char *path, const char *const *argv,
+                      int argc, int *code_out)
+{
+    spawn_opts_t opts;
+    memset(&opts, 0, sizeof(opts));
+    opts.path = path;
+    opts.argc = argc;
+    opts.argv = argv;
+    opts.uid = 1000;
+    opts.gid = 1000;
+    opts.parent_pid = task_current()->id;
+    int pid = process_spawn(&opts);
+    if (pid < 0)
+        return pid;
+    if (task_wait(pid, code_out) != 0)
+        return -TUSHI_ESRCH;
+    return 0;
+}
+
 int m6_selftest(int level)
 {
     if (level < 5) {
@@ -267,6 +287,30 @@ int m6_selftest(int level)
         return level;
     }
     serial_puts("COMPAT-APPS-OK\n");
+    /* BusyBox 1.37.0 (real upstream, static musl): argv[0]
+     * applet dispatch, then the applet proof script (each
+     * applet a real execve, output/exit asserted in-script,
+     * exit 48 = all pass). See docs/LINUX_APPLICATION_MATRIX.md. */
+    {
+        const char *echo_argv[] = {"echo", "BUSYBOX-ARGV0-OK"};
+        if (spawn_argv("/bin/busybox", echo_argv, 2, &code) != 0 ||
+            code != 0) {
+            klog(LOG_ERROR, "m6", "busybox argv0 failed code=%d",
+                 (int64_t)code);
+            serial_puts("M6-SELFTEST-FAIL\n");
+            return level;
+        }
+        const char *sh_argv[] = {"busybox", "sh",
+                                 "/etc/busybox-test.sh"};
+        if (spawn_argv("/bin/busybox", sh_argv, 3, &code) != 0 ||
+            code != 48) {
+            klog(LOG_ERROR, "m6", "busybox script failed code=%d",
+                 (int64_t)code);
+            serial_puts("M6-SELFTEST-FAIL\n");
+            return level;
+        }
+    }
+    serial_puts("COMPAT-BUSYBOX-OK\n");
     task_sleep(2);
 
     /* LoadLibrary/TLS/CreateThread app. */
