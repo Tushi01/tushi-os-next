@@ -14,6 +14,7 @@
 #include "pit.h"
 #include "net.h"
 #include "vfs.h"
+#include "tushifs.h"
 #include "tushi/syscall.h"
 
 #define POLLIN_ 1
@@ -124,6 +125,15 @@ typedef struct ipc_obj {
     int conn_error;  /* SO_ERROR pending */
     int reuseaddr, keepalive, nodelay;
     int rcvbuf, sndbuf;
+    /* M17 external AF_INET: net_handle is a kernel/net.c
+     * persistent endpoint (0 = none/local). ext_kind: 1 TCP,
+     * 2 UDP. connect_pending: nonblocking connect in flight. */
+    int net_handle, ext_kind, connect_pending;
+    int broadcast, priority, rcvlowat, sndlowat;
+    int linger_on, linger_sec;
+    int ttl, tos;         /* IP_TTL/IP_TOS, applied on the wire */
+    int keepidle, keepintvl, keepcnt; /* stored; no probes sent
+                                       * (declared, docs) */
     uint64_t rcv_timeout_ticks, snd_timeout_ticks; /* 0 = forever */
     uint32_t peer_ip;   /* inet connected peer (dgram filter) */
     uint16_t peer_port;
@@ -188,6 +198,10 @@ static ipc_obj_t *obj_alloc(int kind)
         o->peer = -1;
         o->rcvbuf = STREAM_CAP;
         o->sndbuf = STREAM_CAP;
+        o->ttl = 64;
+        o->keepidle = 7200;
+        o->keepintvl = 75;
+        o->keepcnt = 9;
     }
     if (fl & (1ULL << 9))
         hal_sti();
@@ -252,6 +266,19 @@ static void obj_teardown_locked(ipc_obj_t *o)
     if (o->kind != KIND_SOCKET)
         return;
     o->listening = 0;
+    if (o->net_handle) {
+        /* External endpoint: FIN (or RST when SO_LINGER is 0)
+         * goes out now; the net.c slot frees itself when the
+         * close completes. Bounded TX spins only, safe here. */
+        if (o->ext_kind == 1)
+            net_tcp_close(o->net_handle,
+                          o->linger_on && o->linger_sec == 0);
+        else if (o->ext_kind == 2)
+            net_udp_close(o->net_handle);
+        o->net_handle = 0;
+        o->ext_kind = 0;
+        o->connect_pending = 0;
+    }
     while (o->accept_len > 0) {
         int idx = o->accept_queue[o->accept_head];
         o->accept_head = (o->accept_head + 1) % ACCEPT_MAX;
@@ -348,7 +375,90 @@ uint32_t ipc_data_gen(int encoded)
     }
     if (o->kind == KIND_TIMERFD)
         timerfd_update(o);
+    if (o->kind == KIND_SOCKET && o->net_handle) {
+        /* Edge source for external sockets: state + queue depth
+         * change as frames land during net_service(). */
+        net_service();
+        uint32_t h = o->data_gen;
+        if (o->ext_kind == 2)
+            h ^= (uint32_t)net_udp_readable(o->net_handle) * 2654435761u;
+        else
+            h ^= (uint32_t)net_tcp_state(o->net_handle) * 40503u;
+        return h;
+    }
     return o->data_gen;
+}
+
+/* ---- M17 external networking helpers ---- */
+
+/* DHCP lease hook (kernel/net.c): rewrite /etc/resolv.conf with
+ * the lease's DNS server so musl getaddrinfo resolves through
+ * real UDP. Kernel context, root-owned file; failures are
+ * silent (no disk mounted yet at early DHCP is possible, the
+ * seeded default nameserver then stays). */
+void net_lease_hook(uint32_t dns_ip)
+{
+    if (!dns_ip)
+        return;
+    tushifs_t *fs = vfs_root_fs();
+    if (!fs)
+        return;
+    char buf[96];
+    const char *pre = "# Tushi OS NEXT: DHCP lease\nnameserver ";
+    int n = 0;
+    while (pre[n] && n < (int)sizeof(buf) - 24) {
+        buf[n] = pre[n];
+        n++;
+    }
+    for (int part = 3; part >= 0; part--) {
+        uint32_t v = (dns_ip >> (part * 8)) & 0xFFu;
+        char tmp[4];
+        int ti = 0;
+        if (v == 0)
+            tmp[ti++] = '0';
+        while (v) {
+            tmp[ti++] = (char)('0' + v % 10);
+            v /= 10;
+        }
+        while (ti)
+            buf[n++] = tmp[--ti];
+        if (part)
+            buf[n++] = '.';
+    }
+    buf[n++] = '\n';
+    vfs_lock();
+    if (tushifs_stat(fs, "/etc/resolv.conf",
+                     &(tushifs_stat_t){ 0 }) != 0)
+        (void)tushifs_create(fs, "/etc/resolv.conf", 0);
+    uint64_t wrote = 0;
+    (void)tushifs_truncate(fs, "/etc/resolv.conf", 0);
+    (void)tushifs_write(fs, "/etc/resolv.conf", 0, buf,
+                        (uint64_t)n, &wrote);
+    vfs_unlock();
+}
+
+/* Map a negative NET_ERR_* to a negative Linux errno. */
+static int64_t net_to_lx(int rc)
+{
+    switch (rc) {
+    case NET_ERR_INVAL: return -LX_EINVAL;
+    case NET_ERR_NODEV: return -LX_ENETUNREACH;
+    case NET_ERR_TIMEOUT: return -LX_ETIMEDOUT;
+    case NET_ERR_NOADDR: return -LX_ENETUNREACH;
+    case NET_ERR_RESET: return -LX_ECONNRESET;
+    case NET_ERR_REFUSED: return -LX_ECONNREFUSED;
+    case NET_ERR_WOULD_BLOCK: return -LX_EAGAIN;
+    case NET_ERR_PROTO: return -LX_ECONNRESET;
+    default: return -LX_EIO;
+    }
+}
+
+/* External traffic needs an address: bring the NIC up + DHCP on
+ * first use (production init usually did already). */
+static int64_t ensure_net(void)
+{
+    int rc = net_ensure();
+    return rc == NET_OK ? 0 : net_to_lx(rc);
 }
 
 /* ---------------- constructors ---------------- */
@@ -519,6 +629,42 @@ static int signalfd_pick(ipc_obj_t *o, int consume)
 static int socket_poll_bits(ipc_obj_t *o)
 {
     int r = 0;
+    if (o->net_handle) {
+        /* External endpoint: polling drives the stack (no RX
+         * interrupt in this kernel, declared in net.h). */
+        net_service();
+        if (o->ext_kind == 2) {
+            if (net_udp_readable(o->net_handle) > 0)
+                r |= POLLIN_;
+            r |= POLLOUT_;
+            if (o->conn_error)
+                r |= POLLERR_;
+            return r;
+        }
+        int st = net_tcp_state(o->net_handle);
+        if (st < 0)
+            return POLLERR_ | POLLHUP_;
+        if (st & (NET_TCP_F_RX_READY | NET_TCP_F_EOF))
+            r |= POLLIN_;
+        if (st & NET_TCP_F_EOF)
+            r |= POLLHUP_;
+        if (st & (NET_TCP_F_RESET | NET_TCP_F_REFUSED))
+            r |= POLLERR_ | POLLHUP_;
+        if (o->connect_pending &&
+            (st & (NET_TCP_F_CONNECTED | NET_TCP_F_RESET |
+                   NET_TCP_F_REFUSED))) {
+            r |= POLLOUT_;
+            if (st & NET_TCP_F_REFUSED)
+                o->conn_error = LX_ECONNREFUSED;
+            else if (st & NET_TCP_F_RESET)
+                o->conn_error = LX_ETIMEDOUT;
+        } else if (st & NET_TCP_F_TX_READY) {
+            r |= POLLOUT_;
+        }
+        if (o->conn_error)
+            r |= POLLERR_;
+        return r;
+    }
     if (o->listening) {
         if (o->accept_len > 0)
             r |= POLLIN_;
@@ -611,6 +757,20 @@ int64_t ipc_readable(task_t *t, int encoded)
     case KIND_SIGNALFD:
         return signalfd_pick(o, 0) ? 128 : 0;
     case KIND_SOCKET:
+        if (o->net_handle) {
+            net_service();
+            if (o->ext_kind == 2) {
+                uint32_t full = 0;
+                uint8_t one;
+                int n = net_udp_recv(o->net_handle, &one, 1, 1,
+                                     NULL, NULL, &full);
+                return n >= 0 ? (int64_t)full : 0;
+            }
+            return (net_tcp_state(o->net_handle) &
+                    NET_TCP_F_RX_READY)
+                       ? 1
+                       : 0;
+        }
         if (o->type == SOCK_DGRAM_)
             return o->dgram_len > 0
                        ? o->dgrams[o->dgram_head].len
@@ -1109,6 +1269,24 @@ int64_t ipc_bind(task_t *t, int encoded, const uint8_t *addr,
     o->bound = 1;
     if (fl & (1ULL << 9))
         hal_sti();
+    /* Bound to our external address, UDP: open the wire endpoint
+     * now so unsolicited datagrams queue. Wildcard/loopback
+     * binds stay local; an external endpoint joins lazily on
+     * first external send/connect (same port). */
+    const net_info_t *ni = net_info();
+    if (o->type == SOCK_DGRAM_ && ni && ni->ip && a.ip == ni->ip) {
+        int handle = 0;
+        uint16_t local = 0;
+        int nrc = net_udp_open(a.port, &handle, &local);
+        if (nrc != NET_OK) {
+            o->bound = 0;
+            o->bind_port = 0;
+            return nrc == NET_ERR_INVAL ? -LX_EADDRINUSE
+                                        : net_to_lx(nrc);
+        }
+        o->net_handle = handle;
+        o->ext_kind = 2;
+    }
     return 0;
 }
 
@@ -1122,6 +1300,14 @@ int64_t ipc_listen(task_t *t, int encoded, int backlog)
         return -LX_EOPNOTSUPP;
     if (!o->bound)
         return -LX_EINVAL;
+    /* External TCP listen/accept is not implemented (client
+     * only, declared): refuse honestly instead of faking a
+     * listener the wire never reaches. Loopback/wildcard
+     * listeners are local and work. */
+    const net_info_t *ni = net_info();
+    if (o->domain == AF_INET_ && ni && ni->ip &&
+        o->bind_ip == ni->ip)
+        return -LX_EOPNOTSUPP;
     if (backlog < 1)
         backlog = 1;
     if (backlog > ACCEPT_MAX)
@@ -1251,23 +1437,109 @@ int64_t ipc_connect(task_t *t, int encoded, int fd_flags,
     /* AF_INET */
     if (a.port == 0)
         return -LX_EINVAL;
-    if (!is_local_ip(a.ip)) {
-        /* The M9 stack has no persistent TCP session and no
-         * listen: external TCP connect is honestly unreachable
-         * here (declared, slirp/Internet NOT TESTED). External
-         * UDP works through net_udp_exchange on sendto. */
-        if (o->type == SOCK_STREAM_)
-            return -LX_EHOSTUNREACH;
-        /* UDP connect just records the peer. */
-        if (!o->bound) {
-            o->bind_ip = 0;
-            o->bind_port = alloc_ephemeral(SOCK_DGRAM_);
-            o->bound = 1;
+    if (o->connect_pending) {
+        /* Second connect while a nonblocking one is in flight:
+         * EALREADY, or completion (Linux semantics). */
+        net_service();
+        int st = net_tcp_state(o->net_handle);
+        if (st & NET_TCP_F_CONNECTED) {
+            o->connect_pending = 0;
+            o->connected = 1;
+            return 0;
         }
-        o->peer_ip = a.ip;
-        o->peer_port = a.port;
-        o->connected = 1;
-        return 0;
+        if (st & NET_TCP_F_REFUSED) {
+            o->connect_pending = 0;
+            return -LX_ECONNREFUSED;
+        }
+        if (st & NET_TCP_F_RESET) {
+            o->connect_pending = 0;
+            return -LX_ETIMEDOUT;
+        }
+        return -LX_EALREADY;
+    }
+    if (!is_local_ip(a.ip)) {
+        int64_t erc = ensure_net();
+        if (erc != 0)
+            return erc;
+        if (o->type == SOCK_DGRAM_) {
+            /* UDP connect records the peer and opens the wire
+             * endpoint (autobind ephemeral when unbound). */
+            if (!o->net_handle) {
+                int handle = 0;
+                uint16_t local = 0;
+                int nrc = net_udp_open(
+                    o->bound ? o->bind_port : 0, &handle, &local);
+                if (nrc != NET_OK)
+                    return nrc == NET_ERR_INVAL
+                               ? -LX_EADDRINUSE
+                               : net_to_lx(nrc);
+                o->net_handle = handle;
+                o->ext_kind = 2;
+                if (!o->bound) {
+                    o->bind_ip = 0;
+                    o->bind_port = local;
+                    o->bound = 1;
+                }
+            }
+            o->peer_ip = a.ip;
+            o->peer_port = a.port;
+            o->connected = 1;
+            return 0;
+        }
+        /* External TCP client over the persistent endpoint. */
+        if (o->net_handle)
+            return -LX_EISCONN;
+        {
+            int handle = 0;
+            uint16_t local = 0;
+            int nrc = net_tcp_connect_start(
+                a.ip, a.port, o->bound ? o->bind_port : 0,
+                &handle, &local);
+            if (nrc != NET_OK)
+                return nrc == NET_ERR_INVAL ? -LX_EADDRINUSE
+                                            : net_to_lx(nrc);
+            o->net_handle = handle;
+            o->ext_kind = 1;
+            if (!o->bound) {
+                const net_info_t *ni = net_info();
+                o->bind_ip = ni ? ni->ip : 0;
+                o->bind_port = local;
+                o->bound = 1;
+            }
+            o->peer_ip = a.ip;
+            o->peer_port = a.port;
+            (void)net_tcp_set_ttl_tos(handle, (uint8_t)o->ttl,
+                                      (uint8_t)o->tos);
+            if (fd_flags & FD_FLAG_NONBLOCK) {
+                o->connect_pending = 1;
+                return -LX_EINPROGRESS;
+            }
+            /* Blocking connect: bounded (SO_SNDTIMEO when set,
+             * else 15 s), signal-interruptible, driving the
+             * stack each tick. */
+            uint64_t deadline = pit_ticks() +
+                (o->snd_timeout_ticks ? o->snd_timeout_ticks
+                                      : 1500);
+            for (;;) {
+                net_service();
+                int st = net_tcp_state(handle);
+                if (st & NET_TCP_F_CONNECTED) {
+                    o->connected = 1;
+                    return 0;
+                }
+                if (st & NET_TCP_F_REFUSED)
+                    return -LX_ECONNREFUSED;
+                if (st & NET_TCP_F_RESET)
+                    return -LX_ETIMEDOUT;
+                if (pit_ticks() >= deadline)
+                    return -LX_ETIMEDOUT;
+                if (signal_deliverable(t)) {
+                    o->connect_pending = 1;
+                    return -LX_EINTR;
+                }
+                task_sleep(1);
+            }
+        }
     }
     if (!o->bound) {
         o->bind_ip = a.ip == 0x7f000001u ? 0x7f000001u : 0;
@@ -1358,8 +1630,27 @@ int64_t ipc_shutdown(task_t *t, int encoded, int how)
         return -LX_EBADF;
     if (how < 0 || how > 2)
         return -LX_EINVAL;
-    if (!o->connected && o->type == SOCK_STREAM_)
+    if (!o->connected && !o->connect_pending &&
+        o->type == SOCK_STREAM_)
         return -LX_ENOTCONN;
+    if (o->net_handle && o->ext_kind == 1) {
+        if (how == 0 || how == 2) {
+            o->rd_shutdown = 1;
+            (void)net_tcp_shutdown_rd(o->net_handle);
+        }
+        if (how == 1 || how == 2) {
+            o->wr_shutdown = 1;
+            (void)net_tcp_shutdown_wr(o->net_handle);
+        }
+        return 0;
+    }
+    if (o->net_handle && o->ext_kind == 2) {
+        if (how == 0 || how == 2)
+            o->rd_shutdown = 1;
+        if (how == 1 || how == 2)
+            o->wr_shutdown = 1;
+        return 0;
+    }
     uint64_t fl = hal_read_rflags();
     hal_cli();
     if (how == 0 || how == 2) { /* RD */
@@ -1381,6 +1672,108 @@ int64_t ipc_shutdown(task_t *t, int encoded, int how)
 }
 
 /* ---------------- send/recv ---------------- */
+
+/* External TCP send: stop-and-wait segments under the hood;
+ * blocking callers wait for ACKs (driving net_service), with
+ * SO_SNDTIMEO / nonblock / signal semantics like the local path. */
+static int ext_stream_send(task_t *t, ipc_obj_t *o, int nonblock,
+                           uint64_t user_buf, const uint8_t *kbuf,
+                           uint64_t len, int msg_flags)
+{
+    if (!o->connected && !o->connect_pending)
+        return -LX_ENOTCONN;
+    if (o->wr_shutdown)
+        return -LX_EPIPE;
+    uint64_t done = 0;
+    uint64_t deadline = o->snd_timeout_ticks
+                            ? pit_ticks() + o->snd_timeout_ticks
+                            : UINT64_MAX;
+    while (done < len) {
+        uint8_t buf[1460];
+        uint64_t chunk = len - done;
+        if (chunk > sizeof(buf))
+            chunk = sizeof(buf);
+        if (kbuf)
+            memcpy(buf, kbuf + done, chunk);
+        else if (copy_from_user(buf, user_buf + done, chunk) != 0)
+            return done ? (int)done : -LX_EFAULT;
+        int nrc = net_tcp_send(o->net_handle, buf, (uint32_t)chunk);
+        if (nrc > 0) {
+            done += (uint64_t)nrc;
+            continue;
+        }
+        if (nrc == NET_ERR_WOULD_BLOCK) {
+            if (done && nonblock)
+                return (int)done;
+            if (nonblock || pit_ticks() >= deadline)
+                return done ? (int)done : -LX_EAGAIN;
+            if (signal_deliverable(t))
+                return done ? (int)done : -LX_EINTR;
+            net_service();
+            task_sleep(1);
+            continue;
+        }
+        if (done)
+            return (int)done;
+        if (!(msg_flags & MSG_NOSIGNAL_))
+            signal_send(t, 13); /* SIGPIPE */
+        return nrc == NET_ERR_REFUSED ? -LX_ECONNREFUSED
+                                      : -LX_EPIPE;
+    }
+    return (int)done;
+}
+
+static int ext_stream_recv(task_t *t, ipc_obj_t *o, int nonblock,
+                           uint64_t user_buf, uint8_t *kbuf,
+                           uint64_t len, int msg_flags)
+{
+    if (len == 0)
+        return 0;
+    if (!kbuf && !user_range_writable(user_buf, len))
+        return -LX_EFAULT;
+    if (o->rd_shutdown)
+        return 0;
+    uint64_t done = 0;
+    uint64_t deadline = o->rcv_timeout_ticks
+                            ? pit_ticks() + o->rcv_timeout_ticks
+                            : UINT64_MAX;
+    for (;;) {
+        uint8_t buf[1460];
+        uint64_t want = len - done;
+        if (want > sizeof(buf))
+            want = sizeof(buf);
+        int nrc = net_tcp_recv(o->net_handle, buf, (uint32_t)want,
+                               (msg_flags & MSG_PEEK_) != 0);
+        if (nrc > 0) {
+            if (kbuf)
+                memcpy(kbuf + done, buf, (uint64_t)nrc);
+            else if (copy_to_user(user_buf + done, buf,
+                                  (uint64_t)nrc) != 0)
+                return done ? (int)done : -LX_EFAULT;
+            done += (uint64_t)nrc;
+            if (msg_flags & MSG_PEEK_)
+                return (int)done;
+            if (done >= len || !(msg_flags & MSG_WAITALL_))
+                return (int)done;
+            continue;
+        }
+        if (nrc == 0)
+            return (int)done; /* EOF */
+        if (nrc != NET_ERR_WOULD_BLOCK) {
+            if (done)
+                return (int)done;
+            return (int)net_to_lx(nrc);
+        }
+        if (done > 0 && !(msg_flags & MSG_WAITALL_))
+            return (int)done;
+        if (nonblock || pit_ticks() >= deadline)
+            return done ? (int)done : -LX_EAGAIN;
+        if (signal_deliverable(t))
+            return done ? (int)done : -LX_EINTR;
+        net_service();
+        task_sleep(1);
+    }
+}
 
 static int stream_send(task_t *t, ipc_obj_t *o, int nonblock,
                        uint64_t user_buf, const uint8_t *kbuf,
@@ -1565,9 +1958,12 @@ static int dgram_send(task_t *t, ipc_obj_t *o, int nonblock,
                       const uint8_t *addr, uint32_t addrlen)
 {
     (void)msg_flags;
-    if (len > DGRAM_MAX)
+    /* AF_INET external datagrams may use the full MTU payload;
+     * local/unix queues keep DGRAM_MAX (declared). */
+    if (len > (o->domain == AF_INET_ ? NET_UDP_MAX_PAYLOAD
+                                     : DGRAM_MAX))
         return -LX_EMSGSIZE;
-    static uint8_t data[DGRAM_MAX];
+    static uint8_t data[NET_UDP_MAX_PAYLOAD];
     static mutex_t data_mutex;
     /* Bounce buffer serialised: datagrams are copied whole. */
     mutex_lock(&data_mutex);
@@ -1662,12 +2058,17 @@ static int dgram_send(task_t *t, ipc_obj_t *o, int nonblock,
         mutex_unlock(&data_mutex);
         return -LX_EINVAL;
     }
+    int was_bound = o->bound;
     if (!o->bound) {
         o->bind_ip = 0;
         o->bind_port = alloc_ephemeral(SOCK_DGRAM_);
         o->bound = 1;
     }
     if (is_local_ip(a.ip)) {
+        if (len > DGRAM_MAX) {
+            mutex_unlock(&data_mutex);
+            return -LX_EMSGSIZE; /* local queue cap, declared */
+        }
         ipc_obj_t *target = find_inet_bound(a.ip, a.port,
                                             SOCK_DGRAM_);
         if (!target) {
@@ -1693,39 +2094,66 @@ static int dgram_send(task_t *t, ipc_obj_t *o, int nonblock,
         mutex_unlock(&data_mutex);
         return rc;
     }
-    /* External UDP over the M9 stack: one request/response
-     * exchange; a reply, if it arrives within the exchange
-     * window, is queued as an incoming datagram from the peer.
-     * No reply is still a successful send (UDP semantics). */
-    {
-        static uint8_t reply[DGRAM_MAX];
-        uint32_t reply_len = 0;
-        int nrc = net_udp_exchange(a.ip, a.port, data, (uint32_t)len,
-                                   reply, sizeof(reply), &reply_len,
-                                   0);
-        if (nrc == NET_OK && reply_len <= DGRAM_MAX) {
-            uint64_t fl = hal_read_rflags();
-            hal_cli();
-            if (o->dgram_len < DGRAM_SLOTS) {
-                int tail = (o->dgram_head + o->dgram_len) %
-                           DGRAM_SLOTS;
-                dgram_t *d = &o->dgrams[tail];
-                d->len = (uint16_t)reply_len;
-                d->family = AF_INET_;
-                d->port = a.port;
-                d->ip = a.ip;
-                d->path[0] = '\0';
-                memcpy(d->data, reply, reply_len);
-                o->dgram_len++;
-                o->data_gen++;
-            }
-            if (fl & (1ULL << 9))
-                hal_sti();
-        }
+    /* External UDP over the persistent endpoint (M17): real
+     * datagrams on the wire; replies queue in net.c until recv.
+     * Broadcast needs SO_BROADCAST, like Linux. */
+    if (a.ip == 0xFFFFFFFFu && !o->broadcast) {
         mutex_unlock(&data_mutex);
-        if (nrc == NET_ERR_NODEV || nrc == NET_ERR_NOADDR)
-            return -LX_ENETUNREACH;
-        return (int)len;
+        return -LX_EACCES;
+    }
+    {
+        int64_t erc = ensure_net();
+        if (erc != 0) {
+            mutex_unlock(&data_mutex);
+            return (int)erc;
+        }
+        if (!o->net_handle) {
+            int handle = 0;
+            uint16_t local = 0;
+            int nrc = net_udp_open(o->bind_port, &handle, &local);
+            if (nrc == NET_ERR_INVAL && !was_bound) {
+                /* Autobound port collides with a lingering
+                 * endpoint: pick another ephemeral. */
+                o->bind_port = alloc_ephemeral(SOCK_DGRAM_);
+                nrc = net_udp_open(o->bind_port, &handle, &local);
+            }
+            if (nrc != NET_OK) {
+                mutex_unlock(&data_mutex);
+                return nrc == NET_ERR_INVAL ? -LX_EADDRINUSE
+                                            : (int)net_to_lx(nrc);
+            }
+            o->net_handle = handle;
+            o->ext_kind = 2;
+        }
+        uint64_t deadline = o->snd_timeout_ticks
+                                ? pit_ticks() + o->snd_timeout_ticks
+                                : pit_ticks() + 500;
+        for (;;) {
+            int nrc = net_udp_send(o->net_handle, a.ip, a.port,
+                                   data, (uint32_t)len,
+                                   (uint8_t)o->ttl,
+                                   (uint8_t)o->tos);
+            if (nrc >= 0) {
+                mutex_unlock(&data_mutex);
+                return (int)len;
+            }
+            if (nrc != NET_ERR_WOULD_BLOCK) {
+                mutex_unlock(&data_mutex);
+                return (int)net_to_lx(nrc);
+            }
+            /* Next-hop ARP unresolved: blocking senders wait
+             * (bounded), nonblocking gets EAGAIN (declared). */
+            if (nonblock || pit_ticks() >= deadline) {
+                mutex_unlock(&data_mutex);
+                return -LX_EAGAIN;
+            }
+            if (signal_deliverable(t)) {
+                mutex_unlock(&data_mutex);
+                return -LX_EINTR;
+            }
+            net_service();
+            task_sleep(1);
+        }
     }
 }
 
@@ -1741,6 +2169,56 @@ static int dgram_recv(task_t *t, ipc_obj_t *o, int nonblock,
                             ? pit_ticks() + o->rcv_timeout_ticks
                             : UINT64_MAX;
     for (;;) {
+        if (o->net_handle && o->ext_kind == 2) {
+            net_service();
+            /* External queue first when it has data; connected
+             * sockets filter to their peer (others discarded). */
+            for (;;) {
+                uint8_t bounce[NET_UDP_MAX_PAYLOAD];
+                uint32_t src_ip = 0, full = 0;
+                uint16_t src_port = 0;
+                uint32_t cap = len < sizeof(bounce)
+                                   ? (uint32_t)len
+                                   : (uint32_t)sizeof(bounce);
+                int nrc = net_udp_recv(o->net_handle, bounce, cap,
+                                       (msg_flags & MSG_PEEK_) != 0,
+                                       &src_ip, &src_port, &full);
+                if (nrc < 0)
+                    break;
+                if (o->connected &&
+                    (src_ip != o->peer_ip ||
+                     src_port != o->peer_port)) {
+                    if (msg_flags & MSG_PEEK_) {
+                        /* Cannot discard without consuming:
+                         * consume and keep looking. */
+                        (void)net_udp_recv(o->net_handle, bounce,
+                                           0, 0, NULL, NULL,
+                                           NULL);
+                    }
+                    continue;
+                }
+                if (kbuf && nrc)
+                    memcpy(kbuf, bounce, (uint64_t)nrc);
+                else if (nrc &&
+                         copy_to_user(user_buf, bounce,
+                                      (uint64_t)nrc) != 0)
+                    return -LX_EFAULT;
+                if (addr_out && addrlen_out) {
+                    sockaddr_parsed_t a;
+                    memset(&a, 0, sizeof(a));
+                    a.family = AF_INET_;
+                    a.ip = src_ip;
+                    a.port = src_port;
+                    *addrlen_out = format_addr(&a, addr_out,
+                                               addr_cap);
+                }
+                return (msg_flags & MSG_TRUNC_) ? (int)full : nrc;
+            }
+            if (o->connected && !o->conn_error &&
+                net_udp_take_error(o->net_handle) ==
+                    NET_ERR_REFUSED)
+                o->conn_error = LX_ECONNREFUSED;
+        }
         uint64_t fl = hal_read_rflags();
         hal_cli();
         if (o->dgram_len > 0) {
@@ -1808,6 +2286,9 @@ static int64_t ipc_send_common(task_t *t, int encoded, int fd_flags,
     if (o->type == SOCK_STREAM_) {
         if (addr)
             return -LX_EISCONN;
+        if (o->net_handle && o->ext_kind == 1)
+            return ext_stream_send(t, o, nonblock, user_buf, kbuf,
+                                   len, msg_flags);
         return stream_send(t, o, nonblock, user_buf, kbuf, len,
                            msg_flags);
     }
@@ -1848,8 +2329,11 @@ static int64_t ipc_recv_common(task_t *t, int encoded, int fd_flags,
     int nonblock = (fd_flags & FD_FLAG_NONBLOCK) ||
                    (msg_flags & MSG_DONTWAIT_);
     if (o->type == SOCK_STREAM_) {
-        int rc = stream_recv(t, o, nonblock, user_buf, kbuf, len,
-                             msg_flags);
+        int rc = (o->net_handle && o->ext_kind == 1)
+                     ? ext_stream_recv(t, o, nonblock, user_buf,
+                                       kbuf, len, msg_flags)
+                     : stream_recv(t, o, nonblock, user_buf, kbuf,
+                                   len, msg_flags);
         if (rc >= 0 && addr_out && addrlen_out) {
             ipc_sockaddr_t a;
             obj_peer_addr(o, &a);
@@ -1949,7 +2433,7 @@ int64_t ipc_getpeername(task_t *t, int encoded, uint8_t *addr_out,
     ipc_obj_t *o = obj_of(encoded);
     if (!o || o->kind != KIND_SOCKET)
         return -LX_EBADF;
-    if (!o->connected)
+    if (!o->connected && !o->connect_pending)
         return -LX_ENOTCONN;
     ipc_sockaddr_t a;
     obj_peer_addr(o, &a);
@@ -1958,17 +2442,34 @@ int64_t ipc_getpeername(task_t *t, int encoded, uint8_t *addr_out,
 }
 
 #define SOL_SOCKET_ 1
+#define SO_DEBUG_ 1
 #define SO_REUSEADDR_ 2
 #define SO_TYPE_ 3
 #define SO_ERROR_ 4
+#define SO_DONTROUTE_ 5
+#define SO_BROADCAST_ 6
 #define SO_SNDBUF_ 7
 #define SO_RCVBUF_ 8
 #define SO_KEEPALIVE_ 9
+#define SO_OOBINLINE_ 10
+#define SO_PRIORITY_ 12
+#define SO_LINGER_ 13
+#define SO_REUSEPORT_ 15
+#define SO_RCVLOWAT_ 18
+#define SO_SNDLOWAT_ 19
 #define SO_RCVTIMEO_ 20
 #define SO_SNDTIMEO_ 21
 #define SO_DOMAIN_ 39
+#define SO_PROTOCOL_ 38
+#define IPPROTO_IP_ 0
+#define IP_TOS_ 1
+#define IP_TTL_ 2
 #define IPPROTO_TCP_ 6
 #define TCP_NODELAY_ 1
+#define TCP_MAXSEG_ 2
+#define TCP_KEEPIDLE_ 4
+#define TCP_KEEPINTVL_ 5
+#define TCP_KEEPCNT_ 6
 
 int64_t ipc_setsockopt(task_t *t, int encoded, int level,
                        int optname, const uint8_t *optval,
@@ -1978,29 +2479,107 @@ int64_t ipc_setsockopt(task_t *t, int encoded, int level,
     ipc_obj_t *o = obj_of(encoded);
     if (!o || o->kind != KIND_SOCKET)
         return -LX_EBADF;
-    if (level == IPPROTO_TCP_ && optname == TCP_NODELAY_) {
+    if (level == IPPROTO_TCP_) {
         if (o->domain != AF_INET_ || o->type != SOCK_STREAM_)
             return -LX_ENOPROTOOPT;
         if (optlen < 4)
             return -LX_EINVAL;
         int32_t v;
         memcpy(&v, optval, 4);
-        o->nodelay = v != 0;
+        switch (optname) {
+        case TCP_NODELAY_: o->nodelay = v != 0; return 0;
+        /* Keepalive timings stored/reported; this stack sends
+         * no probes (declared in docs/LINUX_SYSCALL_STATUS.md). */
+        case TCP_KEEPIDLE_:
+            if (v < 1) return -LX_EINVAL;
+            o->keepidle = v; return 0;
+        case TCP_KEEPINTVL_:
+            if (v < 1) return -LX_EINVAL;
+            o->keepintvl = v; return 0;
+        case TCP_KEEPCNT_:
+            if (v < 1) return -LX_EINVAL;
+            o->keepcnt = v; return 0;
+        default: return -LX_ENOPROTOOPT;
+        }
+    }
+    if (level == IPPROTO_IP_) {
+        if (o->domain != AF_INET_)
+            return -LX_ENOPROTOOPT;
+        if (optlen < 4)
+            return -LX_EINVAL;
+        int32_t v;
+        memcpy(&v, optval, 4);
+        switch (optname) {
+        case IP_TTL_:
+            if (v < 1 || v > 255)
+                return -LX_EINVAL;
+            o->ttl = v;
+            break;
+        case IP_TOS_:
+            if (v < 0 || v > 255)
+                return -LX_EINVAL;
+            o->tos = v;
+            break;
+        default: return -LX_ENOPROTOOPT;
+        }
+        if (o->net_handle && o->ext_kind == 1)
+            (void)net_tcp_set_ttl_tos(o->net_handle,
+                                      (uint8_t)o->ttl,
+                                      (uint8_t)o->tos);
         return 0;
     }
     if (level != SOL_SOCKET_)
         return -LX_ENOPROTOOPT;
     switch (optname) {
     case SO_REUSEADDR_:
-    case SO_KEEPALIVE_: {
+    case SO_KEEPALIVE_:
+    case SO_BROADCAST_:
+    case SO_DONTROUTE_:
+    case SO_OOBINLINE_:
+    case SO_DEBUG_:
+    case SO_REUSEPORT_: {
         if (optlen < 4)
             return -LX_EINVAL;
         int32_t v;
         memcpy(&v, optval, 4);
         if (optname == SO_REUSEADDR_)
             o->reuseaddr = v != 0;
-        else
+        else if (optname == SO_KEEPALIVE_)
             o->keepalive = v != 0;
+        else if (optname == SO_BROADCAST_)
+            o->broadcast = v != 0;
+        /* DONTROUTE/OOBINLINE/DEBUG/REUSEPORT: accepted and
+         * reported as set only via the flags above where they
+         * have an effect; routing is single-homed anyway. */
+        return 0;
+    }
+    case SO_PRIORITY_:
+    case SO_RCVLOWAT_:
+    case SO_SNDLOWAT_: {
+        if (optlen < 4)
+            return -LX_EINVAL;
+        int32_t v;
+        memcpy(&v, optval, 4);
+        if (v < 0)
+            return -LX_EINVAL;
+        if (optname == SO_PRIORITY_)
+            o->priority = v;
+        else if (optname == SO_RCVLOWAT_)
+            o->rcvlowat = v ? v : 1;
+        else
+            o->sndlowat = v ? v : 1;
+        return 0;
+    }
+    case SO_LINGER_: {
+        if (optlen < 8)
+            return -LX_EINVAL;
+        int32_t on, sec;
+        memcpy(&on, optval, 4);
+        memcpy(&sec, optval + 4, 4);
+        if (sec < 0)
+            return -LX_EINVAL;
+        o->linger_on = on != 0;
+        o->linger_sec = sec;
         return 0;
     }
     case SO_RCVBUF_:
@@ -2011,10 +2590,10 @@ int64_t ipc_setsockopt(task_t *t, int encoded, int level,
         memcpy(&v, optval, 4);
         if (v < 256)
             v = 256;
-        if (v > STREAM_CAP)
-            v = STREAM_CAP;
-        /* Stored/reported; the ring capacity itself is fixed
-         * (declared). */
+        if (v > NET_TCP_RX_CAP)
+            v = NET_TCP_RX_CAP;
+        /* Stored/reported; ring capacities are fixed (local
+         * STREAM_CAP, external NET_TCP_RX_CAP; declared). */
         if (optname == SO_RCVBUF_)
             o->rcvbuf = v;
         else
@@ -2052,19 +2631,72 @@ int64_t ipc_getsockopt(task_t *t, int encoded, int level,
     if (!o || o->kind != KIND_SOCKET)
         return -LX_EBADF;
     int32_t v;
-    if (level == IPPROTO_TCP_ && optname == TCP_NODELAY_) {
+    if (level == IPPROTO_TCP_) {
         if (o->domain != AF_INET_ || o->type != SOCK_STREAM_)
             return -LX_ENOPROTOOPT;
-        v = o->nodelay;
+        switch (optname) {
+        case TCP_NODELAY_: v = o->nodelay; break;
+        case TCP_MAXSEG_:
+            v = (o->net_handle && o->ext_kind == 1)
+                    ? net_tcp_mss(o->net_handle)
+                    : 1460;
+            if (!v)
+                v = 536;
+            break;
+        case TCP_KEEPIDLE_: v = o->keepidle; break;
+        case TCP_KEEPINTVL_: v = o->keepintvl; break;
+        case TCP_KEEPCNT_: v = o->keepcnt; break;
+        default: return -LX_ENOPROTOOPT;
+        }
+    } else if (level == IPPROTO_IP_) {
+        if (o->domain != AF_INET_)
+            return -LX_ENOPROTOOPT;
+        switch (optname) {
+        case IP_TTL_: v = o->ttl; break;
+        case IP_TOS_: v = o->tos; break;
+        default: return -LX_ENOPROTOOPT;
+        }
     } else if (level == SOL_SOCKET_) {
         switch (optname) {
         case SO_REUSEADDR_: v = o->reuseaddr; break;
         case SO_KEEPALIVE_: v = o->keepalive; break;
+        case SO_BROADCAST_: v = o->broadcast; break;
+        case SO_PRIORITY_: v = o->priority; break;
+        case SO_RCVLOWAT_: v = o->rcvlowat ? o->rcvlowat : 1; break;
+        case SO_SNDLOWAT_: v = o->sndlowat ? o->sndlowat : 1; break;
+        case SO_LINGER_: {
+            if (*optlen < 8)
+                return -LX_EINVAL;
+            int32_t on = o->linger_on, sec = o->linger_sec;
+            memcpy(optval, &on, 4);
+            memcpy(optval + 4, &sec, 4);
+            *optlen = 8;
+            return 0;
+        }
         case SO_TYPE_: v = o->type; break;
         case SO_DOMAIN_: v = o->domain; break;
+        case SO_PROTOCOL_:
+            v = o->domain == AF_INET_
+                    ? (o->type == SOCK_STREAM_ ? 6 : 17)
+                    : 0;
+            break;
         case SO_RCVBUF_: v = o->rcvbuf; break;
         case SO_SNDBUF_: v = o->sndbuf; break;
         case SO_ERROR_:
+            if (o->connect_pending && o->net_handle) {
+                net_service();
+                int st = net_tcp_state(o->net_handle);
+                if (st & NET_TCP_F_CONNECTED) {
+                    o->connect_pending = 0;
+                    o->connected = 1;
+                } else if (st & NET_TCP_F_REFUSED) {
+                    o->connect_pending = 0;
+                    o->conn_error = LX_ECONNREFUSED;
+                } else if (st & NET_TCP_F_RESET) {
+                    o->connect_pending = 0;
+                    o->conn_error = LX_ETIMEDOUT;
+                }
+            }
             v = o->conn_error;
             o->conn_error = 0;
             break;

@@ -293,20 +293,24 @@ typedef struct {
     uint32_t payload_len; /* total_len - hdr_len */
 } netp_ipv4_t;
 
-/* Build a 20-byte header (no options, DF set, TTL 64) + payload. */
-static inline int netp_ipv4_build(uint8_t *buf, uint32_t cap, uint32_t src,
-                                  uint32_t dst, uint8_t proto, uint16_t id,
-                                  const uint8_t *payload, uint32_t payload_len)
+/* Build a 20-byte header (no options, DF set) + payload.
+ * _ex carries the socket's IP_TTL/IP_TOS; plain build is 64/0. */
+static inline int netp_ipv4_build_ex(uint8_t *buf, uint32_t cap,
+                                     uint32_t src, uint32_t dst,
+                                     uint8_t proto, uint16_t id,
+                                     const uint8_t *payload,
+                                     uint32_t payload_len, uint8_t ttl,
+                                     uint8_t tos)
 {
     uint32_t total = NETP_IPV4_HDR_LEN + payload_len;
     if (!buf || (payload_len && !payload) || total > 0xFFFFu || cap < total)
         return -1;
     buf[0] = 0x45; /* version 4, IHL 5 */
-    buf[1] = 0;    /* TOS */
+    buf[1] = tos;
     netp_wr16(buf + 2, (uint16_t)total);
     netp_wr16(buf + 4, id);
     netp_wr16(buf + 6, 0x4000); /* DF, fragment offset 0 */
-    buf[8] = 64;                /* TTL */
+    buf[8] = ttl ? ttl : 64;
     buf[9] = proto;
     netp_wr16(buf + 10, 0);
     netp_wr32(buf + 12, src);
@@ -315,6 +319,13 @@ static inline int netp_ipv4_build(uint8_t *buf, uint32_t cap, uint32_t src,
     if (payload_len)
         netp_copy(buf + NETP_IPV4_HDR_LEN, payload, payload_len);
     return (int)total;
+}
+static inline int netp_ipv4_build(uint8_t *buf, uint32_t cap, uint32_t src,
+                                  uint32_t dst, uint8_t proto, uint16_t id,
+                                  const uint8_t *payload, uint32_t payload_len)
+{
+    return netp_ipv4_build_ex(buf, cap, src, dst, proto, id, payload,
+                              payload_len, 64, 0);
 }
 /* Validate version/IHL/lengths/checksum. Trailing bytes beyond
  * total_len (Ethernet padding) are allowed and ignored. Returns -2
@@ -387,6 +398,68 @@ static inline int netp_icmp_parse(const uint8_t *buf, uint32_t len,
     out->seq = netp_rd16(buf + 6);
     out->payload_off = 8;
     out->payload_len = len - 8u;
+    return 0;
+}
+
+/* ICMP destination-unreachable (type 3): build with the original
+ * IPv4 header + first 8 payload bytes quoted (RFC 792), and parse
+ * the quoted header back out (proto + L4 ports) so a connected
+ * UDP/TCP endpoint can learn ECONNREFUSED. */
+#define NETP_ICMP_DEST_UNREACH 3u
+#define NETP_ICMP_PORT_UNREACH 3u
+static inline int netp_icmp_unreach_build(uint8_t *buf, uint32_t cap,
+                                          uint8_t code,
+                                          const uint8_t *orig_ip,
+                                          uint32_t orig_len)
+{
+    if (!buf || !orig_ip || orig_len < NETP_IPV4_HDR_LEN)
+        return -1;
+    uint32_t ihl = (uint32_t)(orig_ip[0] & 0x0Fu) * 4u;
+    if (ihl < NETP_IPV4_HDR_LEN || orig_len < ihl)
+        return -1;
+    uint32_t quote = ihl + 8u;
+    if (quote > orig_len)
+        quote = orig_len;
+    uint32_t total = 8u + quote;
+    if (cap < total)
+        return -1;
+    buf[0] = NETP_ICMP_DEST_UNREACH;
+    buf[1] = code;
+    netp_wr16(buf + 2, 0);
+    netp_wr32(buf + 4, 0);
+    netp_copy(buf + 8, orig_ip, quote);
+    netp_wr16(buf + 2, netp_checksum(buf, total));
+    return (int)total;
+}
+typedef struct {
+    uint8_t code;
+    uint8_t proto;      /* quoted IPv4 protocol */
+    uint32_t src, dst;  /* quoted addresses */
+    uint16_t src_port, dst_port; /* quoted L4 ports, 0 if absent */
+} netp_icmp_unreach_t;
+static inline int netp_icmp_unreach_parse(const uint8_t *buf,
+                                          uint32_t len,
+                                          netp_icmp_unreach_t *out)
+{
+    if (!buf || !out || len < 8u + NETP_IPV4_HDR_LEN)
+        return -1;
+    if (netp_checksum(buf, len) != 0 || buf[0] != NETP_ICMP_DEST_UNREACH)
+        return -1;
+    const uint8_t *ip = buf + 8;
+    if ((ip[0] >> 4) != 4)
+        return -1;
+    uint32_t ihl = (uint32_t)(ip[0] & 0x0Fu) * 4u;
+    if (ihl < NETP_IPV4_HDR_LEN || 8u + ihl > len)
+        return -1;
+    out->code = buf[1];
+    out->proto = ip[9];
+    out->src = netp_rd32(ip + 12);
+    out->dst = netp_rd32(ip + 16);
+    out->src_port = out->dst_port = 0;
+    if (8u + ihl + 4u <= len) {
+        out->src_port = netp_rd16(ip + ihl);
+        out->dst_port = netp_rd16(ip + ihl + 2);
+    }
     return 0;
 }
 

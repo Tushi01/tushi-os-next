@@ -90,6 +90,81 @@ typedef struct tcp_conn {
 } tcp_conn_t;
 static tcp_conn_t *g_tcp;
 
+/* ---- M17 persistent endpoints (see net.h) ---- */
+enum ptcp_state { PTCP_SYN_SENT, PTCP_ESTAB, PTCP_CLOSE_WAIT,
+                  PTCP_CLOSED };
+typedef struct {
+    int used;
+    uint32_t gen;
+    uint32_t peer_ip;
+    uint16_t peer_port, local_port;
+    uint8_t next_hop_mac[6];
+    int mac_valid;
+    uint32_t snd_una, snd_nxt, rcv_nxt;
+    uint16_t peer_window, peer_mss;
+    int state;
+    int peer_fin, reset, refused, timed_out;
+    int wr_shutdown, rd_shutdown, closing;
+    int fin_sent, fin_acked;
+    uint32_t fin_seq;
+    uint8_t rx[NET_TCP_RX_CAP];
+    uint32_t rx_head, rx_len;
+    int window_closed; /* last advertised window was 0 */
+    uint8_t tx[TCP_MSS];
+    uint32_t tx_len, tx_seq;
+    int tx_unacked;
+    int tx_retries;
+    uint64_t tx_deadline;
+    int syn_sent, syn_retries;
+    uint64_t syn_deadline; /* SYN or ARP retransmit */
+    uint64_t close_deadline;
+    uint8_t ttl, tos;
+} ptcp_t;
+static ptcp_t g_ptcp[NET_TCP_MAX_CONN];
+static uint32_t g_ptcp_gen = 1;
+
+typedef struct {
+    uint16_t len;
+    uint32_t src_ip;
+    uint16_t src_port;
+    uint8_t data[NET_UDP_MAX_PAYLOAD];
+} pudp_dgram_t;
+typedef struct {
+    int used;
+    uint32_t gen;
+    uint16_t local_port;
+    int error; /* NET_ERR_REFUSED pending (ICMP unreachable) */
+    pudp_dgram_t q[4];
+    int head, len;
+} pudp_t;
+static pudp_t g_pudp[NET_UDP_MAX_EP];
+static uint32_t g_pudp_gen = 1;
+
+static ptcp_t *ptcp_of(int handle)
+{
+    if (handle <= 0)
+        return NULL;
+    int idx = (handle - 1) % NET_TCP_MAX_CONN;
+    uint32_t gen = (uint32_t)(handle - 1) / NET_TCP_MAX_CONN;
+    ptcp_t *c = &g_ptcp[idx];
+    return c->used && c->gen == gen ? c : NULL;
+}
+static pudp_t *pudp_of(int handle)
+{
+    if (handle <= 0)
+        return NULL;
+    int idx = (handle - 1) % NET_UDP_MAX_EP;
+    uint32_t gen = (uint32_t)(handle - 1) / NET_UDP_MAX_EP;
+    pudp_t *e = &g_pudp[idx];
+    return e->used && e->gen == gen ? e : NULL;
+}
+static void ptcp_on_segment(ptcp_t *c, const uint8_t src_mac[6],
+                            const netp_tcp_t *seg,
+                            const uint8_t *payload);
+static int ptcp_send_segment(ptcp_t *c, uint8_t flags, uint32_t seq,
+                             const uint8_t *payload, uint32_t len);
+static void ptcp_maybe_fin(ptcp_t *c);
+
 /* ---- time ---- */
 static uint32_t ticks_per_sec(void)
 {
@@ -128,15 +203,31 @@ static int check_ready(int need_addr)
     return NET_OK;
 }
 
+static int local_port_taken(uint16_t port)
+{
+    for (int i = 0; i < NET_TCP_MAX_CONN; i++)
+        if (g_ptcp[i].used && g_ptcp[i].local_port == port)
+            return 1;
+    for (int i = 0; i < NET_UDP_MAX_EP; i++)
+        if (g_pudp[i].used && g_pudp[i].local_port == port)
+            return 1;
+    if (g_tcp && g_tcp->local_port == port)
+        return 1;
+    return 0;
+}
 static uint16_t ephemeral_port(void)
 {
     if (g_eph_port == 0)
         g_eph_port = (uint16_t)(49152u + (pit_ticks() & 0x3FFu));
-    uint16_t p = g_eph_port;
-    g_eph_port = (uint16_t)(g_eph_port + 1u);
-    if (g_eph_port < 49152u)
-        g_eph_port = 49152u;
-    return p;
+    for (int tries = 0; tries < 8192; tries++) {
+        uint16_t p = g_eph_port;
+        g_eph_port = (uint16_t)(g_eph_port + 1u);
+        if (g_eph_port < 49152u)
+            g_eph_port = 49152u;
+        if (!local_port_taken(p))
+            return p;
+    }
+    return 0;
 }
 
 /* ---- ARP cache ---- */
@@ -197,14 +288,21 @@ static int send_eth(const uint8_t dst[6], uint16_t type,
 }
 /* Send an IPv4 packet to a known next-hop MAC. Never waits: safe
  * from process_frame(). Payload must not live in g_ip/g_tx. */
-static int send_ipv4_mac(uint32_t dst, const uint8_t mac[6], uint8_t proto,
-                         const uint8_t *payload, uint32_t len)
+static int send_ipv4_mac_ttl(uint32_t dst, const uint8_t mac[6],
+                             uint8_t proto, const uint8_t *payload,
+                             uint32_t len, uint8_t ttl, uint8_t tos)
 {
-    int total = netp_ipv4_build(g_ip, sizeof(g_ip), g_info.ip, dst, proto,
-                                g_ip_id++, payload, len);
+    int total = netp_ipv4_build_ex(g_ip, sizeof(g_ip), g_info.ip, dst,
+                                   proto, g_ip_id++, payload, len,
+                                   ttl, tos);
     if (total < 0)
         return NET_ERR_INVAL;
     return send_eth(mac, NETP_ETHERTYPE_IPV4, g_ip, (uint32_t)total);
+}
+static int send_ipv4_mac(uint32_t dst, const uint8_t mac[6], uint8_t proto,
+                         const uint8_t *payload, uint32_t len)
+{
+    return send_ipv4_mac_ttl(dst, mac, proto, payload, len, 64, 0);
 }
 
 static void process_frame(const uint8_t *frame, uint32_t len);
@@ -440,9 +538,16 @@ static void process_frame(const uint8_t *frame, uint32_t len)
          * source) and either solicited (reply we are waiting for)
          * or addressed to us: unsolicited poisoning is ignored
          * (review M9/M10). */
+        int arp_wanted = 0;
+        if (arp.op == NETP_ARP_REPLY)
+            for (int i = 0; i < NET_TCP_MAX_CONN; i++)
+                if (g_ptcp[i].used && !g_ptcp[i].mac_valid &&
+                    next_hop(g_ptcp[i].peer_ip) == arp.spa)
+                    arp_wanted = 1;
         if (arp.spa != 0 && netp_mac_eq(arp.sha, eth.src) &&
             ((arp.op == NETP_ARP_REPLY && g_wait &&
               g_wait->kind == W_ARP && arp.spa == g_wait->ip) ||
+             arp_wanted ||
              (arp.op == NETP_ARP_REQUEST && arp.tpa == g_info.ip)))
             cache_add(arp.spa, arp.sha);
         if (arp.op == NETP_ARP_REQUEST && g_info.ip != 0
@@ -494,6 +599,30 @@ static void process_frame(const uint8_t *frame, uint32_t len)
                    && g_wait->kind == W_ICMP && ip.src == g_wait->ip
                    && icmp.id == g_wait->id && icmp.seq == g_wait->seq) {
             g_wait->done = 1;
+        } else if (icmp.type == NETP_ICMP_DEST_UNREACH) {
+            /* Port/host unreachable quoting one of our packets:
+             * the matching persistent endpoint learns refused. */
+            netp_icmp_unreach_t un;
+            if (netp_icmp_unreach_parse(payload, plen, &un) == 0 &&
+                un.src == g_info.ip) {
+                if (un.proto == NETP_IP_PROTO_UDP) {
+                    for (int i = 0; i < NET_UDP_MAX_EP; i++)
+                        if (g_pudp[i].used &&
+                            g_pudp[i].local_port == un.src_port)
+                            g_pudp[i].error = NET_ERR_REFUSED;
+                } else if (un.proto == NETP_IP_PROTO_TCP) {
+                    for (int i = 0; i < NET_TCP_MAX_CONN; i++) {
+                        ptcp_t *c = &g_ptcp[i];
+                        if (c->used && c->local_port == un.src_port &&
+                            c->peer_ip == un.dst &&
+                            c->peer_port == un.dst_port &&
+                            c->state == PTCP_SYN_SENT) {
+                            c->refused = 1;
+                            c->state = PTCP_CLOSED;
+                        }
+                    }
+                }
+            }
         }
         return;
     }
@@ -501,6 +630,25 @@ static void process_frame(const uint8_t *frame, uint32_t len)
         netp_udp_t udp;
         if (netp_udp_parse(payload, plen, ip.src, ip.dst, &udp) != 0)
             return;
+        /* Persistent UDP endpoint bound to this port wins over a
+         * synchronous waiter (they never share a port: ephemeral
+         * allocation skips endpoint ports). */
+        for (int i = 0; i < NET_UDP_MAX_EP; i++) {
+            pudp_t *e = &g_pudp[i];
+            if (!e->used || e->local_port != udp.dst_port)
+                continue;
+            if (udp.payload_len <= NET_UDP_MAX_PAYLOAD &&
+                e->len < 4) {
+                int tail = (e->head + e->len) % 4;
+                e->q[tail].len = (uint16_t)udp.payload_len;
+                e->q[tail].src_ip = ip.src;
+                e->q[tail].src_port = udp.src_port;
+                memcpy(e->q[tail].data, payload + udp.payload_off,
+                       udp.payload_len);
+                e->len++;
+            } /* oversize/full queue: dropped, like Linux */
+            return;
+        }
         if (g_wait && g_wait->kind == W_UDP
             && udp.dst_port == g_wait->local_port
             && (g_wait->ip == 0 || ip.src == g_wait->ip)
@@ -516,6 +664,19 @@ static void process_frame(const uint8_t *frame, uint32_t len)
             g_wait->src_ip = ip.src;
             g_wait->src_port = udp.src_port;
             g_wait->done = 1;
+            return;
+        }
+        /* Closed UDP port: ICMP port-unreachable (never for
+         * broadcast or pre-DHCP traffic). */
+        if (g_info.ip != 0 && ip.dst == g_info.ip &&
+            udp.dst_port != 68) {
+            int total = netp_icmp_unreach_build(
+                g_reply_l4, sizeof(g_reply_l4),
+                NETP_ICMP_PORT_UNREACH, body, ip.total_len);
+            if (total > 0)
+                (void)send_ipv4_mac(ip.src, eth.src,
+                                    NETP_IP_PROTO_ICMP, g_reply_l4,
+                                    (uint32_t)total);
         }
         return;
     }
@@ -523,7 +684,21 @@ static void process_frame(const uint8_t *frame, uint32_t len)
         netp_tcp_t seg;
         if (netp_tcp_parse(payload, plen, ip.src, ip.dst, &seg) != 0)
             return;
-        if (g_tcp && ip.src == g_tcp->peer_ip
+        int delivered = 0;
+        for (int i = 0; i < NET_TCP_MAX_CONN; i++) {
+            ptcp_t *c = &g_ptcp[i];
+            if (c->used && ip.src == c->peer_ip &&
+                seg.src_port == c->peer_port &&
+                seg.dst_port == c->local_port) {
+                ptcp_on_segment(c, eth.src, &seg,
+                                payload + seg.payload_off);
+                delivered = 1;
+                break;
+            }
+        }
+        if (delivered) {
+            /* handled by the persistent connection */
+        } else if (g_tcp && ip.src == g_tcp->peer_ip
             && seg.src_port == g_tcp->peer_port
             && seg.dst_port == g_tcp->local_port) {
             tcp_on_segment(g_tcp, eth.src, &seg,
@@ -554,6 +729,604 @@ static void process_frame(const uint8_t *frame, uint32_t len)
         return;
     }
     /* other protocols: drop */
+}
+
+/* ---- M17 persistent endpoint implementation ---- */
+static int ptcp_send_segment(ptcp_t *c, uint8_t flags, uint32_t seq,
+                             const uint8_t *payload, uint32_t len)
+{
+    if (!c->mac_valid)
+        return NET_ERR_WOULD_BLOCK;
+    uint32_t window = c->rd_shutdown
+                          ? 0
+                          : NET_TCP_RX_CAP - c->rx_len;
+    if (window > 0xFFFFu)
+        window = 0xFFFFu;
+    c->window_closed = window == 0;
+    int total = netp_tcp_build(g_l4, sizeof(g_l4), g_info.ip,
+                               c->peer_ip, c->local_port,
+                               c->peer_port, seq,
+                               (flags & NETP_TCP_ACK) ? c->rcv_nxt : 0,
+                               flags, (uint16_t)window,
+                               (flags & NETP_TCP_SYN) ? TCP_MSS : 0,
+                               payload, len);
+    if (total < 0)
+        return NET_ERR_INVAL;
+    return send_ipv4_mac_ttl(c->peer_ip, c->next_hop_mac,
+                             NETP_IP_PROTO_TCP, g_l4,
+                             (uint32_t)total, c->ttl, c->tos);
+}
+
+static void ptcp_maybe_fin(ptcp_t *c)
+{
+    if (!c->wr_shutdown && !c->closing)
+        return;
+    if (c->fin_sent || c->reset || c->tx_unacked)
+        return;
+    if (c->state != PTCP_ESTAB && c->state != PTCP_CLOSE_WAIT)
+        return;
+    if (ptcp_send_segment(c, NETP_TCP_FIN | NETP_TCP_ACK,
+                          c->snd_nxt, NULL, 0) == NET_OK) {
+        c->fin_seq = c->snd_nxt;
+        c->snd_nxt += 1u;
+        c->fin_sent = 1;
+        c->close_deadline = deadline_in_ms(2000);
+    }
+}
+
+static void ptcp_on_segment(ptcp_t *c, const uint8_t src_mac[6],
+                            const netp_tcp_t *seg,
+                            const uint8_t *payload)
+{
+    memcpy(c->next_hop_mac, src_mac, 6);
+    c->mac_valid = 1;
+    if (seg->flags & NETP_TCP_RST) {
+        int acceptable = (c->state == PTCP_SYN_SENT)
+            ? ((seg->flags & NETP_TCP_ACK) && seg->ack == c->snd_nxt)
+            : (seg->seq == c->rcv_nxt);
+        if (acceptable && !c->closing) {
+            if (c->state == PTCP_SYN_SENT)
+                c->refused = 1;
+            else
+                c->reset = 1;
+            c->state = PTCP_CLOSED;
+            c->tx_unacked = 0;
+        } else if (acceptable && c->closing) {
+            c->used = 0; /* peer aborted our close: slot done */
+        }
+        return;
+    }
+    if (c->state == PTCP_SYN_SENT) {
+        if ((seg->flags & (NETP_TCP_SYN | NETP_TCP_ACK)) ==
+                (NETP_TCP_SYN | NETP_TCP_ACK) &&
+            seg->ack == c->snd_nxt) {
+            c->rcv_nxt = seg->seq + 1u;
+            c->snd_una = seg->ack;
+            c->peer_window = seg->window;
+            c->peer_mss = seg->mss ? seg->mss : 536u;
+            c->state = PTCP_ESTAB;
+            (void)ptcp_send_segment(c, NETP_TCP_ACK, c->snd_nxt,
+                                    NULL, 0);
+            ptcp_maybe_fin(c);
+        }
+        return;
+    }
+    if (c->state != PTCP_ESTAB && c->state != PTCP_CLOSE_WAIT)
+        return;
+    if (seg->flags & NETP_TCP_SYN) {
+        if (seg->seq + 1u == c->rcv_nxt)
+            (void)ptcp_send_segment(c, NETP_TCP_ACK, c->snd_nxt,
+                                    NULL, 0);
+        return;
+    }
+    c->peer_window = seg->window;
+    if ((seg->flags & NETP_TCP_ACK) && seq_gt(seg->ack, c->snd_una) &&
+        seq_leq(seg->ack, c->snd_nxt)) {
+        c->snd_una = seg->ack;
+        if (c->tx_unacked &&
+            seq_leq(c->tx_seq + c->tx_len, c->snd_una))
+            c->tx_unacked = 0;
+        if (c->fin_sent && seq_gt(c->snd_una, c->fin_seq))
+            c->fin_acked = 1;
+    }
+    if (seg->payload_len > 0 && c->state == PTCP_ESTAB &&
+        !c->closing) {
+        uint32_t seq = seg->seq;
+        const uint8_t *data = payload;
+        uint32_t dlen = seg->payload_len;
+        if (seq_lt(seq, c->rcv_nxt)) {
+            uint32_t overlap = c->rcv_nxt - seq;
+            if (overlap >= dlen) {
+                dlen = 0;
+            } else {
+                seq += overlap;
+                data += overlap;
+                dlen -= overlap;
+            }
+        }
+        if (dlen > 0 && seq == c->rcv_nxt && !c->rd_shutdown) {
+            uint32_t room = NET_TCP_RX_CAP - c->rx_len;
+            uint32_t n = dlen < room ? dlen : room;
+            for (uint32_t i = 0; i < n; i++)
+                c->rx[(c->rx_head + c->rx_len + i) %
+                      NET_TCP_RX_CAP] = data[i];
+            c->rx_len += n;
+            c->rcv_nxt += n; /* uncopied tail stays unacked */
+        }
+        (void)ptcp_send_segment(c, NETP_TCP_ACK, c->snd_nxt,
+                                NULL, 0);
+    }
+    if (seg->flags & NETP_TCP_FIN) {
+        uint32_t fin_seq = seg->seq + seg->payload_len;
+        if (fin_seq == c->rcv_nxt && !c->peer_fin) {
+            c->rcv_nxt += 1u;
+            c->peer_fin = 1;
+            if (c->state == PTCP_ESTAB)
+                c->state = PTCP_CLOSE_WAIT;
+        }
+        if (seq_leq(fin_seq, c->rcv_nxt))
+            (void)ptcp_send_segment(c, NETP_TCP_ACK, c->snd_nxt,
+                                    NULL, 0);
+    }
+    ptcp_maybe_fin(c);
+    if (c->closing && c->fin_acked && c->peer_fin)
+        c->used = 0;
+}
+
+/* One timer pass over the persistent tables. Caller holds g_busy
+ * (net_service) or is in a synchronous operation's pump, where
+ * only RX delivery happens, not this. */
+static void ptcp_timers(void)
+{
+    uint64_t now = pit_ticks();
+    for (int i = 0; i < NET_TCP_MAX_CONN; i++) {
+        ptcp_t *c = &g_ptcp[i];
+        if (!c->used)
+            continue;
+        if (c->closing &&
+            (c->reset || c->refused ||
+             (c->fin_acked && c->peer_fin) ||
+             (c->fin_sent && past(c->close_deadline)))) {
+            c->used = 0;
+            continue;
+        }
+        if (c->state == PTCP_SYN_SENT) {
+            if (!c->mac_valid) {
+                uint8_t mac[6];
+                if (cache_lookup(next_hop(c->peer_ip), mac)) {
+                    memcpy(c->next_hop_mac, mac, 6);
+                    c->mac_valid = 1;
+                    c->syn_deadline = 0; /* SYN goes out below */
+                } else if ((int64_t)(now - c->syn_deadline) >= 0) {
+                    static const uint8_t bcast[6] = {
+                        0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
+                    };
+                    static const uint8_t zero[6] = { 0 };
+                    uint8_t req[NETP_ARP_LEN];
+                    if (netp_arp_build(req, sizeof(req),
+                                       NETP_ARP_REQUEST, g_info.mac,
+                                       g_info.ip, zero,
+                                       next_hop(c->peer_ip)) > 0)
+                        (void)send_eth(bcast, NETP_ETHERTYPE_ARP,
+                                       req, sizeof(req));
+                    c->syn_deadline = deadline_in_ms(250);
+                }
+            }
+            if (c->mac_valid &&
+                (!c->syn_sent ||
+                 (int64_t)(now - c->syn_deadline) >= 0)) {
+                if (c->syn_retries >= 6) {
+                    c->timed_out = 1;
+                    c->state = PTCP_CLOSED;
+                    continue;
+                }
+                if (ptcp_send_segment(c, NETP_TCP_SYN,
+                                      c->snd_una, NULL,
+                                      0) == NET_OK) {
+                    c->syn_sent = 1;
+                    c->syn_retries++;
+                    c->syn_deadline = deadline_in_ms(
+                        500u << (c->syn_retries > 3
+                                     ? 3
+                                     : c->syn_retries - 1));
+                }
+            }
+            continue;
+        }
+        if (c->tx_unacked &&
+            (int64_t)(now - c->tx_deadline) >= 0) {
+            if (c->tx_retries >= 8) {
+                c->timed_out = 1;
+                c->reset = 1;
+                c->state = PTCP_CLOSED;
+                c->tx_unacked = 0;
+                continue;
+            }
+            if (ptcp_send_segment(c, NETP_TCP_PSH | NETP_TCP_ACK,
+                                  c->tx_seq, c->tx,
+                                  c->tx_len) == NET_OK) {
+                c->tx_retries++;
+                c->tx_deadline = deadline_in_ms(
+                    500u << (c->tx_retries > 3 ? 3
+                                               : c->tx_retries - 1));
+            }
+        }
+        ptcp_maybe_fin(c);
+        if (c->fin_sent && !c->fin_acked &&
+            (int64_t)(now - c->close_deadline) >= 0 &&
+            !c->closing) {
+            /* FIN retransmit once per close window. */
+            if (ptcp_send_segment(c, NETP_TCP_FIN | NETP_TCP_ACK,
+                                  c->fin_seq, NULL, 0) == NET_OK)
+                c->close_deadline = deadline_in_ms(2000);
+        }
+    }
+    (void)now;
+}
+
+int net_ensure(void)
+{
+    if (g_present && g_info.ip)
+        return NET_OK;
+    int rc = net_init();
+    if (rc != NET_OK)
+        return rc;
+    if (g_info.ip)
+        return NET_OK;
+    return net_dhcp();
+}
+
+void net_service(void)
+{
+    if (g_busy || !g_present)
+        return;
+    g_busy = 1;
+    for (int i = 0; i < 32; i++) {
+        if (!pump_once())
+            break;
+    }
+    if (g_info.ip)
+        ptcp_timers();
+    sync_info();
+    g_busy = 0;
+}
+
+int net_tcp_connect_start(uint32_t ip, uint16_t port,
+                          uint16_t local_port, int *handle_out,
+                          uint16_t *local_out)
+{
+    if (!handle_out || ip == 0 || ip == 0xFFFFFFFFu || port == 0)
+        return NET_ERR_INVAL;
+    int rc = check_ready(1);
+    if (rc != NET_OK)
+        return rc;
+    ptcp_t *c = NULL;
+    int idx = -1;
+    for (int i = 0; i < NET_TCP_MAX_CONN; i++)
+        if (!g_ptcp[i].used) {
+            c = &g_ptcp[i];
+            idx = i;
+            break;
+        }
+    if (!c)
+        return NET_ERR_IO; /* table full: ENOBUFS upstream */
+    if (local_port && local_port_taken(local_port))
+        return NET_ERR_INVAL;
+    uint32_t gen = g_ptcp_gen++;
+    if (!g_ptcp_gen)
+        g_ptcp_gen = 1;
+    memset(c, 0, sizeof(*c));
+    c->used = 1;
+    c->gen = gen;
+    c->peer_ip = ip;
+    c->peer_port = port;
+    c->local_port = local_port ? local_port : ephemeral_port();
+    if (!c->local_port) {
+        c->used = 0;
+        return NET_ERR_IO;
+    }
+    uint8_t mac[6];
+    if (cache_lookup(next_hop(ip), mac)) {
+        memcpy(c->next_hop_mac, mac, 6);
+        c->mac_valid = 1;
+    }
+    uint32_t isn = (uint32_t)pit_ticks() * 2654435761u ^
+                   ((uint32_t)c->local_port << 16) ^
+                   ((uint32_t)g_info.mac[4] << 8) ^ g_info.mac[5] ^
+                   (gen * 40503u);
+    c->snd_una = isn;
+    c->snd_nxt = isn + 1u; /* SYN consumes one */
+    c->peer_mss = 536;
+    c->peer_window = 0;
+    c->state = PTCP_SYN_SENT;
+    c->ttl = 64;
+    *handle_out = (int)(gen * NET_TCP_MAX_CONN + (uint32_t)idx) + 1;
+    if (local_out)
+        *local_out = c->local_port;
+    net_service(); /* ARP/SYN out immediately */
+    return NET_OK;
+}
+
+int net_tcp_state(int handle)
+{
+    ptcp_t *c = ptcp_of(handle);
+    if (!c)
+        return NET_ERR_INVAL;
+    int f = 0;
+    if (c->state == PTCP_SYN_SENT)
+        f |= NET_TCP_F_CONNECTING;
+    if (c->state == PTCP_ESTAB || c->state == PTCP_CLOSE_WAIT)
+        f |= NET_TCP_F_CONNECTED;
+    if (c->peer_fin && c->rx_len == 0)
+        f |= NET_TCP_F_EOF;
+    if (c->reset || c->timed_out)
+        f |= NET_TCP_F_RESET;
+    if (c->refused)
+        f |= NET_TCP_F_REFUSED;
+    if (c->rx_len > 0)
+        f |= NET_TCP_F_RX_READY;
+    if ((c->state == PTCP_ESTAB) && !c->tx_unacked &&
+        !c->wr_shutdown && c->peer_window > 0)
+        f |= NET_TCP_F_TX_READY;
+    return f;
+}
+
+int net_tcp_send(int handle, const uint8_t *buf, uint32_t len)
+{
+    ptcp_t *c = ptcp_of(handle);
+    if (!c || (!buf && len))
+        return NET_ERR_INVAL;
+    if (len == 0)
+        return 0;
+    if (c->refused)
+        return NET_ERR_REFUSED;
+    if (c->reset || c->timed_out)
+        return NET_ERR_RESET;
+    if (c->state == PTCP_SYN_SENT)
+        return NET_ERR_WOULD_BLOCK;
+    if (c->state != PTCP_ESTAB || c->wr_shutdown || c->closing)
+        return NET_ERR_RESET;
+    if (c->tx_unacked || c->peer_window == 0)
+        return NET_ERR_WOULD_BLOCK;
+    uint32_t chunk = len;
+    uint32_t mss = c->peer_mss < TCP_MSS ? c->peer_mss : TCP_MSS;
+    if (chunk > mss)
+        chunk = mss;
+    if (chunk > c->peer_window)
+        chunk = c->peer_window;
+    memcpy(c->tx, buf, chunk);
+    c->tx_len = chunk;
+    c->tx_seq = c->snd_nxt;
+    int rc = ptcp_send_segment(c, NETP_TCP_PSH | NETP_TCP_ACK,
+                               c->tx_seq, c->tx, chunk);
+    if (rc != NET_OK)
+        return rc;
+    c->snd_nxt += chunk;
+    c->tx_unacked = 1;
+    c->tx_retries = 0;
+    c->tx_deadline = deadline_in_ms(500);
+    return (int)chunk;
+}
+
+int net_tcp_recv(int handle, uint8_t *buf, uint32_t cap, int peek)
+{
+    ptcp_t *c = ptcp_of(handle);
+    if (!c || (!buf && cap))
+        return NET_ERR_INVAL;
+    if (cap == 0)
+        return 0;
+    if (c->rx_len > 0) {
+        uint32_t n = cap < c->rx_len ? cap : c->rx_len;
+        for (uint32_t i = 0; i < n; i++)
+            buf[i] = c->rx[(c->rx_head + i) % NET_TCP_RX_CAP];
+        if (!peek) {
+            int was_closed = c->window_closed;
+            c->rx_head = (c->rx_head + n) % NET_TCP_RX_CAP;
+            c->rx_len -= n;
+            /* Reopen a closed window promptly. */
+            if (was_closed && !c->rd_shutdown &&
+                (c->state == PTCP_ESTAB ||
+                 c->state == PTCP_CLOSE_WAIT))
+                (void)ptcp_send_segment(c, NETP_TCP_ACK,
+                                        c->snd_nxt, NULL, 0);
+        }
+        return (int)n;
+    }
+    if (c->reset || c->timed_out)
+        return NET_ERR_RESET;
+    if (c->refused)
+        return NET_ERR_REFUSED;
+    if (c->peer_fin || c->rd_shutdown)
+        return 0;
+    return NET_ERR_WOULD_BLOCK;
+}
+
+int net_tcp_shutdown_wr(int handle)
+{
+    ptcp_t *c = ptcp_of(handle);
+    if (!c)
+        return NET_ERR_INVAL;
+    c->wr_shutdown = 1;
+    ptcp_maybe_fin(c);
+    return NET_OK;
+}
+
+int net_tcp_shutdown_rd(int handle)
+{
+    ptcp_t *c = ptcp_of(handle);
+    if (!c)
+        return NET_ERR_INVAL;
+    c->rd_shutdown = 1;
+    c->rx_len = 0;
+    c->rx_head = 0;
+    if (c->state == PTCP_ESTAB || c->state == PTCP_CLOSE_WAIT)
+        (void)ptcp_send_segment(c, NETP_TCP_ACK, c->snd_nxt,
+                                NULL, 0);
+    return NET_OK;
+}
+
+void net_tcp_close(int handle, int abort)
+{
+    ptcp_t *c = ptcp_of(handle);
+    if (!c)
+        return;
+    if (abort || c->state == PTCP_SYN_SENT || c->reset ||
+        c->refused) {
+        if (abort && c->mac_valid &&
+            (c->state == PTCP_ESTAB ||
+             c->state == PTCP_CLOSE_WAIT))
+            (void)ptcp_send_segment(c, NETP_TCP_RST | NETP_TCP_ACK,
+                                    c->snd_nxt, NULL, 0);
+        c->used = 0;
+        return;
+    }
+    c->closing = 1;
+    c->rx_len = 0;
+    c->rx_head = 0;
+    ptcp_maybe_fin(c);
+    if (!c->fin_sent)
+        c->close_deadline = deadline_in_ms(4000);
+    net_service();
+}
+
+int net_tcp_set_ttl_tos(int handle, uint8_t ttl, uint8_t tos)
+{
+    ptcp_t *c = ptcp_of(handle);
+    if (!c)
+        return NET_ERR_INVAL;
+    c->ttl = ttl;
+    c->tos = tos;
+    return NET_OK;
+}
+
+int net_tcp_mss(int handle)
+{
+    ptcp_t *c = ptcp_of(handle);
+    return c ? c->peer_mss : 0;
+}
+
+int net_udp_open(uint16_t local_port, int *handle_out,
+                 uint16_t *local_out)
+{
+    if (!handle_out)
+        return NET_ERR_INVAL;
+    int rc = check_ready(1);
+    if (rc != NET_OK)
+        return rc;
+    if (local_port && local_port_taken(local_port))
+        return NET_ERR_INVAL;
+    pudp_t *e = NULL;
+    int idx = -1;
+    for (int i = 0; i < NET_UDP_MAX_EP; i++)
+        if (!g_pudp[i].used) {
+            e = &g_pudp[i];
+            idx = i;
+            break;
+        }
+    if (!e)
+        return NET_ERR_IO;
+    uint32_t gen = g_pudp_gen++;
+    if (!g_pudp_gen)
+        g_pudp_gen = 1;
+    memset(e, 0, sizeof(*e));
+    e->used = 1;
+    e->gen = gen;
+    e->local_port = local_port ? local_port : ephemeral_port();
+    if (!e->local_port) {
+        e->used = 0;
+        return NET_ERR_IO;
+    }
+    *handle_out = (int)(gen * NET_UDP_MAX_EP + (uint32_t)idx) + 1;
+    if (local_out)
+        *local_out = e->local_port;
+    return NET_OK;
+}
+
+int net_udp_send(int handle, uint32_t ip, uint16_t port,
+                 const uint8_t *buf, uint32_t len, uint8_t ttl,
+                 uint8_t tos)
+{
+    pudp_t *e = pudp_of(handle);
+    if (!e || ip == 0 || port == 0 || (!buf && len) ||
+        len > NET_UDP_MAX_PAYLOAD)
+        return NET_ERR_INVAL;
+    int rc = check_ready(1);
+    if (rc != NET_OK)
+        return rc;
+    uint8_t mac[6];
+    if (ip == 0xFFFFFFFFu) {
+        memset(mac, 0xFF, 6);
+    } else if (!cache_lookup(next_hop(ip), mac)) {
+        /* Issue ARP and let the caller retry after net_service()
+         * learns the reply (blocking loops do; nonblocking gets
+         * WOULD_BLOCK, declared). */
+        static const uint8_t bcast[6] = { 0xFF, 0xFF, 0xFF,
+                                          0xFF, 0xFF, 0xFF };
+        static const uint8_t zero[6] = { 0 };
+        uint8_t req[NETP_ARP_LEN];
+        if (netp_arp_build(req, sizeof(req), NETP_ARP_REQUEST,
+                           g_info.mac, g_info.ip, zero,
+                           next_hop(ip)) > 0)
+            (void)send_eth(bcast, NETP_ETHERTYPE_ARP, req,
+                           sizeof(req));
+        return NET_ERR_WOULD_BLOCK;
+    }
+    int ulen = netp_udp_build(g_l4, sizeof(g_l4), g_info.ip, ip,
+                              e->local_port, port, buf, len);
+    if (ulen < 0)
+        return NET_ERR_INVAL;
+    rc = send_ipv4_mac_ttl(ip, mac, NETP_IP_PROTO_UDP, g_l4,
+                           (uint32_t)ulen, ttl, tos);
+    return rc == NET_OK ? (int)len : rc;
+}
+
+int net_udp_recv(int handle, uint8_t *buf, uint32_t cap, int peek,
+                uint32_t *src_ip_out, uint16_t *src_port_out,
+                uint32_t *full_len_out)
+{
+    pudp_t *e = pudp_of(handle);
+    if (!e || (!buf && cap))
+        return NET_ERR_INVAL;
+    if (e->len == 0)
+        return NET_ERR_WOULD_BLOCK;
+    pudp_dgram_t *d = &e->q[e->head];
+    uint32_t n = cap < d->len ? cap : d->len;
+    if (n)
+        memcpy(buf, d->data, n);
+    if (src_ip_out)
+        *src_ip_out = d->src_ip;
+    if (src_port_out)
+        *src_port_out = d->src_port;
+    if (full_len_out)
+        *full_len_out = d->len;
+    if (!peek) {
+        e->head = (e->head + 1) % 4;
+        e->len--;
+    }
+    return (int)n;
+}
+
+int net_udp_readable(int handle)
+{
+    pudp_t *e = pudp_of(handle);
+    return e ? e->len : 0;
+}
+
+int net_udp_take_error(int handle)
+{
+    pudp_t *e = pudp_of(handle);
+    if (!e)
+        return 0;
+    int err = e->error;
+    e->error = 0;
+    return err;
+}
+
+void net_udp_close(int handle)
+{
+    pudp_t *e = pudp_of(handle);
+    if (e)
+        e->used = 0;
 }
 
 /* ---- public API ---- */
@@ -740,6 +1513,7 @@ int net_dhcp(void)
         netp_format_ipv4(g_info.gateway, gw, sizeof(gw));
         netp_format_ipv4(g_info.dns, dns, sizeof(dns));
         klog(LOG_INFO, "net", "dhcp ip=%s gw=%s dns=%s", ip, gw, dns);
+        net_lease_hook(g_info.dns);
         /* Gratuitous ARP announcement (request form, spa == tpa). */
         static const uint8_t bcast[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
         uint8_t ann[NETP_ARP_LEN];
@@ -1126,15 +1900,7 @@ out:
 
 void net_poll(void)
 {
-    if (g_busy || !g_present)
-        return;
-    g_busy = 1;
-    for (int i = 0; i < 16; i++) {
-        if (!pump_once())
-            break;
-    }
-    sync_info();
-    g_busy = 0;
+    net_service();
 }
 
 const net_info_t *net_info(void)
