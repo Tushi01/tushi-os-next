@@ -398,6 +398,196 @@ static int64_t linux_err(int64_t native_ret)
     }
 }
 
+/* POSIX byte-range locks for fcntl F_GETLK/F_SETLK/F_SETLKW
+ * (swarm track E, guided by real SQLite: its unix VFS locks
+ * with fcntl and got ENOSYS, so no database could open).
+ * Owner is the thread-group id, key is the TushiFS inode.
+ * Declared simplifications vs Linux: locks are reaped lazily
+ * when the owner process is gone (closing an fd while staying
+ * alive does not release early; SQLite unlocks explicitly
+ * before close), overlapping own locks are replaced whole
+ * (no range splitting), no deadlock detection, F_SETLKW
+ * polls per tick and wakes on a pending unblocked signal.
+ * Inode reuse after unlink+recreate can alias a live owner's
+ * lock onto the new file (no generation in tushi_stat_t). */
+#define L_ENOLCK 37
+struct linux_flock {
+    int16_t l_type;
+    int16_t l_whence;
+    int32_t pad0;
+    int64_t l_start;
+    int64_t l_len;
+    int32_t l_pid;
+    int32_t pad1;
+};
+_Static_assert(sizeof(struct linux_flock) == 32, "flock size");
+#define FLOCK_MAX 64
+static struct {
+    uint64_t inode;
+    int owner; /* tgid, 0 = free slot */
+    int16_t type; /* 0=F_RDLCK 1=F_WRLCK */
+    uint64_t start, end; /* [start,end), end=~0 = to EOF+ */
+} g_flocks[FLOCK_MAX];
+static spinlock_t g_flock_lock;
+
+static int flock_overlap(uint64_t as, uint64_t ae,
+                         uint64_t bs, uint64_t be)
+{
+    return as < be && bs < ae;
+}
+
+/* Caller holds g_flock_lock. Drop locks of dead owners. */
+static void flock_reap_locked(void)
+{
+    for (int i = 0; i < FLOCK_MAX; i++) {
+        if (!g_flocks[i].owner)
+            continue;
+        task_t *o = task_by_pid(g_flocks[i].owner);
+        if (!o || o->state == TASK_ZOMBIE)
+            g_flocks[i].owner = 0;
+    }
+}
+
+/* One attempt. Returns 0, -L_EAGAIN (conflict, *conflict set
+ * when non-NULL), or -L_ENOLCK. */
+static int flock_try(int tgid, uint64_t inode, int16_t type,
+                     uint64_t start, uint64_t end,
+                     struct linux_flock *conflict, int apply)
+{
+    uint64_t fl = spin_lock_irqsave(&g_flock_lock);
+    flock_reap_locked();
+    for (int i = 0; i < FLOCK_MAX; i++) {
+        if (!g_flocks[i].owner || g_flocks[i].inode != inode ||
+            g_flocks[i].owner == tgid)
+            continue;
+        if ((type == 1 || g_flocks[i].type == 1) &&
+            flock_overlap(start, end, g_flocks[i].start,
+                          g_flocks[i].end)) {
+            if (conflict) {
+                memset(conflict, 0, sizeof(*conflict));
+                conflict->l_type = g_flocks[i].type;
+                conflict->l_whence = 0;
+                conflict->l_start = (int64_t)g_flocks[i].start;
+                conflict->l_len =
+                    g_flocks[i].end == ~(uint64_t)0
+                        ? 0
+                        : (int64_t)(g_flocks[i].end -
+                                    g_flocks[i].start);
+                conflict->l_pid = g_flocks[i].owner;
+            }
+            spin_unlock_irqrestore(&g_flock_lock, fl);
+            return -L_EAGAIN;
+        }
+    }
+    if (!apply) { /* F_GETLK probe: no state change */
+        spin_unlock_irqrestore(&g_flock_lock, fl);
+        return 0;
+    }
+    if (type == 2) { /* F_UNLCK: drop own overlapping */
+        for (int i = 0; i < FLOCK_MAX; i++)
+            if (g_flocks[i].owner == tgid &&
+                g_flocks[i].inode == inode &&
+                flock_overlap(start, end, g_flocks[i].start,
+                              g_flocks[i].end))
+                g_flocks[i].owner = 0;
+        spin_unlock_irqrestore(&g_flock_lock, fl);
+        return 0;
+    }
+    /* Replace own overlapping locks whole, then take a slot. */
+    int slot = -1;
+    for (int i = 0; i < FLOCK_MAX; i++) {
+        if (g_flocks[i].owner == tgid &&
+            g_flocks[i].inode == inode &&
+            flock_overlap(start, end, g_flocks[i].start,
+                          g_flocks[i].end))
+            g_flocks[i].owner = 0;
+        if (!g_flocks[i].owner && slot < 0)
+            slot = i;
+    }
+    if (slot < 0) {
+        spin_unlock_irqrestore(&g_flock_lock, fl);
+        return -L_ENOLCK;
+    }
+    g_flocks[slot].inode = inode;
+    g_flocks[slot].owner = tgid;
+    g_flocks[slot].type = type;
+    g_flocks[slot].start = start;
+    g_flocks[slot].end = end;
+    spin_unlock_irqrestore(&g_flock_lock, fl);
+    return 0;
+}
+
+static int64_t linux_fcntl_lock(task_t *t, int fd, int cmd,
+                                uint64_t user_flock)
+{
+    struct linux_flock lf;
+    if (copy_from_user(&lf, user_flock, sizeof(lf)) != 0)
+        return -L_EFAULT;
+    if (lf.l_type < 0 || lf.l_type > 2 || lf.l_whence < 0 ||
+        lf.l_whence > 2 || lf.l_len < 0)
+        return -L_EINVAL;
+    int v = fd_pin(t, fd, NULL);
+    if (v == FD_CLOSED)
+        return -L_EBADF;
+    if (v < 0) { /* pipe/console: no byte-range locks */
+        fd_unpin(v);
+        return -L_EINVAL;
+    }
+    int info = vfs_fd_info_idx(v);
+    tushi_stat_t st;
+    int src = vfs_fstat_idx(v, &st);
+    int64_t base = 0;
+    if (lf.l_whence == 1)
+        base = vfs_seek_idx(v, 0, 1); /* SEEK_CUR: offset */
+    else if (lf.l_whence == 2)
+        base = (int64_t)st.size;
+    fd_unpin(v);
+    if (info < 0 || src != 0)
+        return -L_EBADF;
+    if (st.is_dir)
+        return -L_EINVAL;
+    /* F_RDLCK needs a readable fd, F_WRLCK a writable one. */
+    if (lf.l_type == 0 && !(info & 1))
+        return -L_EBADF;
+    if (lf.l_type == 1 && !(info & 2))
+        return -L_EBADF;
+    int64_t start = base + lf.l_start;
+    if (start < 0)
+        return -L_EINVAL;
+    uint64_t end = lf.l_len == 0 ? ~(uint64_t)0
+                                 : (uint64_t)start +
+                                       (uint64_t)lf.l_len;
+    if (cmd == 5) { /* F_GETLK */
+        if (lf.l_type == 2)
+            return -L_EINVAL;
+        struct linux_flock conflict;
+        int rc = flock_try(t->tgid, st.inode, lf.l_type,
+                           (uint64_t)start, end, &conflict, 0);
+        if (rc == -L_EAGAIN) {
+            if (copy_to_user(user_flock, &conflict,
+                             sizeof(conflict)) != 0)
+                return -L_EFAULT;
+            return 0;
+        }
+        if (rc != 0)
+            return rc;
+        lf.l_type = 2; /* no conflict, like Linux */
+        if (copy_to_user(user_flock, &lf, sizeof(lf)) != 0)
+            return -L_EFAULT;
+        return 0;
+    }
+    for (;;) {
+        int rc = flock_try(t->tgid, st.inode, lf.l_type,
+                           (uint64_t)start, end, NULL, 1);
+        if (rc != -L_EAGAIN || cmd == 6) /* F_SETLK */
+            return rc;
+        /* F_SETLKW: poll; a pending unblocked signal is EINTR. */
+        if (t->pending_signals & ~t->blocked_signals)
+            return -L_EINTR;
+        task_sleep(1);
+    }
+}
+
 /* Validate a user-supplied fd from the full 64-bit register
  * BEFORE any t->fds[]/t->fd_flags[] indexing (review C1):
  * fd_is_valid takes an int, so 0x100000003 truncated to a valid
@@ -1784,6 +1974,10 @@ static int64_t linux_dispatch(syscall_frame_t *f)
             fd_unlock(t);
             return rc;
         }
+        case 5: /* F_GETLK */
+        case 6: /* F_SETLK */
+        case 7: /* F_SETLKW: POSIX byte-range locks (SQLite) */
+            return linux_fcntl_lock(t, fd, (int)a2, a3);
         default:
             return -L_ENOSYS;
         }

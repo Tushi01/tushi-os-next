@@ -450,6 +450,50 @@ musl-verify: $(MUSL_APPS) $(BUILD)/compat/ld-musl-x86_64.so.1 \
 	$(PYTHON) tools/verify_musl.py --build-dir $(BUILD)/compat \
 	    --musl-libc "$(MUSL_LIBC)"
 
+# --- Swarm track E: big third-party musl apps (Lua + SQLite) ---
+# Pinned official sources fetched + checksum-verified into
+# build/apps-src by tests/linux-compat/apps/fetch.sh (Lua
+# 5.4.8 MIT, SQLite 3.50.4 amalgamation public domain; see
+# docs/THIRD-PARTY.md). No third-party source is committed.
+# A blocked download fails the build loudly, never a skip;
+# a cached archive with a matching checksum needs no network.
+APPS_SRC := $(BUILD)/apps-src
+APPS_BINS := $(BUILD)/compat/lua $(BUILD)/compat/sqlite3 \
+    $(BUILD)/compat/sqlite-test
+$(APPS_SRC)/.fetched: tests/linux-compat/apps/fetch.sh \
+    | musl-toolchain-check $(BUILD)
+	sh tests/linux-compat/apps/fetch.sh $(APPS_SRC)
+	touch $@
+$(BUILD)/compat/lua: $(APPS_SRC)/.fetched \
+    $(MUSL_TOOLCHAIN_DEPS) | musl-toolchain-check $(BUILD)
+	mkdir -p $(dir $@)
+	srcs=""; for f in $(APPS_SRC)/lua-5.4.8/src/*.c; do \
+	    case $$f in */luac.c) ;; *) srcs="$$srcs $$f";; esac; \
+	done; \
+	$(MUSL_CC) -O2 -s -static -DLUA_USE_POSIX -o $@ $$srcs -lm
+SQLITE_DEFS := -DSQLITE_THREADSAFE=1 \
+    -DSQLITE_OMIT_LOAD_EXTENSION
+$(BUILD)/compat/sqlite-test: $(APPS_SRC)/.fetched \
+    tests/linux-compat/apps/sqlite_test.c \
+    $(MUSL_TOOLCHAIN_DEPS) | musl-toolchain-check $(BUILD)
+	mkdir -p $(dir $@)
+	$(MUSL_CC) -O2 -s -static $(SQLITE_DEFS) \
+	    -I$(APPS_SRC)/sqlite-amalgamation-3500400 -o $@ \
+	    tests/linux-compat/apps/sqlite_test.c \
+	    $(APPS_SRC)/sqlite-amalgamation-3500400/sqlite3.c \
+	    -lm -lpthread
+$(BUILD)/compat/sqlite3: $(APPS_SRC)/.fetched \
+    $(MUSL_TOOLCHAIN_DEPS) | musl-toolchain-check $(BUILD)
+	mkdir -p $(dir $@)
+	$(MUSL_CC) -O2 -s -static $(SQLITE_DEFS) \
+	    -DSQLITE_ENABLE_MATH_FUNCTIONS \
+	    -I$(APPS_SRC)/sqlite-amalgamation-3500400 -o $@ \
+	    $(APPS_SRC)/sqlite-amalgamation-3500400/shell.c \
+	    $(APPS_SRC)/sqlite-amalgamation-3500400/sqlite3.c \
+	    -lm -lpthread
+.PHONY: apps
+apps: $(APPS_BINS)
+
 $(BUILD)/compat/user32.obj: compat/windows/user32.c \
     compat/windows/user32.h compat/windows/win32.h | $(BUILD)
 	mkdir -p $(dir $@)
@@ -566,7 +610,8 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(BUILD)/compat/bad-elf $(MUSL_APPS) \
     $(BUILD)/compat/ld-musl-x86_64.so.1 \
     $(BUILD)/compat/libc.so $(BUILD)/compat/libmusltest.so \
-    $(BUILD)/compat/interp-loadmin.so.1 musl-verify
+    $(BUILD)/compat/interp-loadmin.so.1 musl-verify \
+    $(APPS_BINS) tests/linux-compat/apps/lua_selftest.lua
 	./$(BUILD)/mkimage $@ \
 	    $(BUILD)/apps/hello:/bin/hello \
 	    $(BUILD)/apps/sh:/bin/sh \
@@ -609,6 +654,10 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(BUILD)/compat/ld-musl-x86_64.so.1:/lib/ld-musl-x86_64.so.1 \
     $(BUILD)/compat/libc.so:/lib/libc.so \
     $(BUILD)/compat/libmusltest.so:/lib/libmusltest.so \
+    $(BUILD)/compat/lua:/bin/lua \
+    $(BUILD)/compat/sqlite3:/bin/sqlite3 \
+    $(BUILD)/compat/sqlite-test:/bin/sqlite-test \
+    tests/linux-compat/apps/lua_selftest.lua:/usr/share/lua/selftest.lua \
     $(BUILD)/apps/desktop:/bin/desktop \
     $(BUILD)/apps/welcome:/bin/welcome \
     $(BUILD)/apps/demo:/bin/demo \

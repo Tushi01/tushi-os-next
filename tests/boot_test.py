@@ -973,6 +973,14 @@ def main():
           "COMPAT-MUSL-INTERP-NEG-OK" in serial
           and "M6-SELFTEST-FAIL" not in serial,
           serial.strip()[-300:])
+    check("apps lua+sqlite: musl static third-party markers",
+          all(m in serial for m in ["Lua 5.4", "LUA-APP-OK",
+              "3.50.4", "SQLITE-INTEGRITY-OK",
+              "SQLITE-LOCK-OK", "SQLITE-APP-OK",
+              "COMPAT-APPS-OK"])
+          and "LUA-FAIL" not in serial
+          and "SQLITE-FAIL" not in serial,
+          serial.strip()[-300:])
     check("m11 fase5 compat: posix/dynamic/win32 markers",
           all(m in serial for m in ["LINUX-SIGNAL-OK",
               "LINUX-PIPE-OK", "LINUX-SIGPIPE-OK", "LINUX-FORK-OK",
@@ -998,6 +1006,11 @@ def main():
           "PERSIST-OK" in serial and "PERSIST-WROTE" not in serial
           and "TUSHI-NEXT-M4-OK" in serial
           and "TUSHI-NEXT-PANIC" not in serial,
+          serial.strip()[-300:])
+    check("disk boot2: sqlite db persisted across reboot",
+          "SQLITE-PERSIST-OK" in serial
+          and "SQLITE-APP-OK" in serial
+          and "SQLITE-FAIL" not in serial,
           serial.strip()[-300:])
     if os.path.exists(ppm4):
         w, h, px = read_ppm(ppm4)

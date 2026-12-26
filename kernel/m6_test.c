@@ -237,6 +237,38 @@ int m6_selftest(int level)
     serial_puts("COMPAT-MUSL-INTERP-NEG-OK\n");
     task_sleep(2);
 
+    /* Swarm track E: big third-party musl apps. Real Lua
+     * 5.4.8 interpreter runs /usr/share/lua/selftest.lua
+     * (exit 51), real SQLite 3.50.4 CLI prints --version
+     * (exit 0), amalgamation test creates/uses a database
+     * on TushiFS (exit 52; SQLITE-PERSIST-OK on later boots
+     * of the same disk). Sources pinned+fetched by
+     * tests/linux-compat/apps/fetch.sh. */
+    if (spawn_wait_caps("/bin/lua", "lua",
+                        "/usr/share/lua/selftest.lua", 0,
+                        &code) != 0 || code != 51) {
+        klog(LOG_ERROR, "m6", "lua failed code=%d",
+             (int64_t)code);
+        serial_puts("M6-SELFTEST-FAIL\n");
+        return level;
+    }
+    if (spawn_wait_caps("/bin/sqlite3", "sqlite3", "--version",
+                        0, &code) != 0 || code != 0) {
+        klog(LOG_ERROR, "m6", "sqlite3 cli failed code=%d",
+             (int64_t)code);
+        serial_puts("M6-SELFTEST-FAIL\n");
+        return level;
+    }
+    if (spawn_wait("/bin/sqlite-test", "sqlite-test", 0,
+                   &code) != 0 || code != 52) {
+        klog(LOG_ERROR, "m6", "sqlite-test failed code=%d",
+             (int64_t)code);
+        serial_puts("M6-SELFTEST-FAIL\n");
+        return level;
+    }
+    serial_puts("COMPAT-APPS-OK\n");
+    task_sleep(2);
+
     /* LoadLibrary/TLS/CreateThread app. */
     if (spawn_wait("/bin/win-posix.exe", "win-posix", 0, &code) != 0 ||
         code != 21) {
