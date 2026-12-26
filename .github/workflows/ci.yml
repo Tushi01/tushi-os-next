@@ -10,8 +10,9 @@ name: CI
 # Baseline conteggi (SWARM3 track A timestamp FS integrato
 # rebase union su 442e894 WAYLAND2 libwayland vero su main
 # 24cfd08 = SWARM2 track C CPython su glibc2 4aa7c5c su
-# tools/M17 30692cc, TESTING.md): host 1081 PASS totali
-# nelle 17 suite (1061 base + 20 check timestamp TushiFS),
+# tools/M17 30692cc, TESTING.md): host 1084 PASS totali
+# nelle 17 suite (1061 base + 23 check timestamp TushiFS:
+# 20 integrazione + 3 relatime atime==ctime round3 PR19),
 # boot BOOT-TESTS PASS=188 FAIL=0 SKIP=0 (187 base + 1
 # check timestamps musl-timestamps/touch/make-mtime/
 # tar-mtime; base: 185 main + 2 wayland2).
@@ -71,7 +72,7 @@ jobs:
           mkdir -p ci-logs
           set -o pipefail
           make 2>&1 | tee ci-logs/build.log
-      - name: Host unit tests (ASan/UBSan, baseline 1081 PASS, 0 FAIL)
+      - name: Host unit tests (ASan/UBSan, baseline 1084 PASS, 0 FAIL)
         run: |
           set -o pipefail
           make test-host 2>&1 | tee ci-logs/test-host.log
@@ -95,8 +96,8 @@ jobs:
                 f"FAIL total={sum(fails)}")
           if sum(fails) != 0:
               sys.exit("host test FAIL > 0")
-          if sum(passes) < 1081:
-              sys.exit(f"host PASS {sum(passes)} < baseline 1081: "
+          if sum(passes) < 1084:
+              sys.exit(f"host PASS {sum(passes)} < baseline 1084: "
                        "copertura persa o suite non eseguita")
           EOF
       - name: Upload logs

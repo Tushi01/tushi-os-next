@@ -11,10 +11,11 @@ un test non eseguito si dichiara NOT TESTED.
    pkg rifiutato, GPT, ACPI, net parser, gfx/scancode,
    AHCI/UHCI/AC97/NVMe decode, **security** (cred/capability,
    SHA-512 FIPS, Ed25519 RFC 8032 + negativi, pacchetto v2).
-   Baseline: **1081 PASS / 0 FAIL** totali (1061 base
+   Baseline: **1084 PASS / 0 FAIL** totali (1061 base
    WAYLAND2 su main 24cfd08: 1040 main M16+audit G+M17+
    tools+glibc2+CPython +21 WAYLAND2 WAYLAND-HOST 31->52;
-   +20 check timestamp TushiFS SWARM3 track A; fuzz: 920k
+   +23 check timestamp TushiFS SWARM3 track A (20 +
+   3 relatime atime==ctime, PR19 round3); fuzz: 920k
    input mutati deterministici su ELF64/PE32+/TushiFS/
    path_resolve/sockaddr/proc-dev/wayland-wire,
    `tools/fuzz.sh [scale]` per run piu' lunghi;
@@ -345,7 +346,7 @@ trigger push/pull_request/workflow_dispatch, log come artifact
    glibc-verify` prerequisito immagine: assenza/divergenza =
    failure rumoroso, mai skip),
    `make` completa, `make test-host` con assert conteggi: 17 suite,
-   PASS totale >= 1081, FAIL = 0.
+   PASS totale >= 1084, FAIL = 0.
 2. **boot** (timeout job 60m, step 50m): apt come sopra +
    qemu-system-x86/ovmf/python3-pil/sbsigntool + pacchetti glibc
    host come sopra (PIL apposta: niente

@@ -14,8 +14,8 @@ Linux, stat/statx con tempi, BusyBox touch, GNU make
 rebuild-by-mtime vero in-guest (touch sorgente -> rebuild
 selettivo, senza -> up-to-date), tar restore mtime senza
 -m, musl-timestamps exit 55. Tabella M13-M20 sotto.
-Baseline dopo integrazione: **host 1081 PASS / 0 FAIL**
-(17 suite; 1061 base +20 check timestamp host),
+Baseline dopo integrazione: **host 1084 PASS / 0 FAIL**
+(17 suite; 1061 base +23 check timestamp host),
 **boot 188/0/0** (187 base +1 check timestamps).
 Internet reale/slirp egress NOT TESTED.
 Dettaglio finding: SECURITY.md. Dettaglio syscall/runtime/app:

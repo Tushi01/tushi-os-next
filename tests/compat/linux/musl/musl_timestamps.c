@@ -283,16 +283,34 @@ int main(void)
     CHECK(stat(path, &st) == 0 && sx.ctime.sec == st.st_ctim.tv_sec,
           68);
 
-    /* relatime: stale atime bumps on read, fresh one does not. */
+    /* relatime: stale atime bumps on read, fresh one does not.
+     * The sleep before the first read is load-bearing (PR #19
+     * round 3, check 74 intermittent in CI): utimensat stamps
+     * ctime=now, and Linux relatime bumps atime while
+     * atime <= mtime OR atime <= ctime (equality included).
+     * Without the sleep the first read can land in the same
+     * 10 ms realtime tick as the utimensat, leaving the bumped
+     * atime == ctime, so the second read correctly bumps it
+     * again and check 74 fails -- phase-dependent, not a
+     * kernel bug. Sleeping 30 ms (3 ticks, same grain argument
+     * as checks 11/77/79) makes the bumped atime strictly
+     * greater than ctime, which check 72 now asserts, so the
+     * fresh-atime precondition of check 74 is deterministic.
+     * The equality case itself is pinned deterministically
+     * with a fake clock in tests/host/test_tushifs.c. */
     ts[0] = (struct timespec){1000000000, 0};
     ts[1] = (struct timespec){1100000000, 0};
     CHECK(utimensat(AT_FDCWD, path, ts, 0) == 0, 69);
+    sleep_ms(30);
     fd = open(path, O_RDONLY);
     CHECK(fd >= 0, 70);
     char buf[16];
     CHECK(read(fd, buf, sizeof(buf)) > 0, 71);
     close(fd);
-    CHECK(stat(path, &st) == 0 && ts_is_now(st.st_atim), 72);
+    CHECK(stat(path, &st) == 0 && ts_is_now(st.st_atim) &&
+          ts_cmp(st.st_atim, st.st_ctim) > 0 &&
+          ts_cmp(st.st_atim, st.st_mtim) > 0,
+          72);
     struct timespec atime1 = st.st_atim;
     sleep_ms(30);
     fd = open(path, O_RDONLY);

@@ -915,6 +915,37 @@ int main(void)
               tushifs_read(&fs12, "/dir/f", 0, buf12, 4, &n12) == 0 &&
               tushifs_stat(&fs12, "/dir/f", &st12) == 0 &&
               time_eq(st12.atime, 1700090300, 0));
+        /* Equality edge (PR #19 round 3): Linux relatime bumps
+         * while atime <= ctime, equality included. An explicit
+         * set stamps ctime=now; a read in the same tick bumps
+         * atime to that same now, so atime == ctime and the
+         * next read bumps again. Only a strictly greater
+         * atime is fresh. Pinned here with the fake clock so
+         * the guest app never has to depend on tick phase:
+         * musl-timestamps sleeps before its first relatime
+         * read to establish atime > ctime deterministically. */
+        fake_now.sec = 1700200000;
+        fake_now.nsec = 0;
+        {
+            tushifs_time_t at = {900000000, 7};
+            CHECK("ts relatime same-tick bump atime==ctime",
+                  tushifs_set_times(&fs12, "/dir/f", &at, NULL) == 0 &&
+                  tushifs_read(&fs12, "/dir/f", 0, buf12, 4,
+                               &n12) == 0 &&
+                  tushifs_stat(&fs12, "/dir/f", &st12) == 0 &&
+                  time_eq(st12.atime, 1700200000, 0) &&
+                  time_eq(st12.ctime, 1700200000, 0));
+        }
+        fake_now.sec = 1700203600; /* +1 h, atime == ctime */
+        CHECK("ts relatime atime==ctime bumps again",
+              tushifs_read(&fs12, "/dir/f", 0, buf12, 4, &n12) == 0 &&
+              tushifs_stat(&fs12, "/dir/f", &st12) == 0 &&
+              time_eq(st12.atime, 1700203600, 0));
+        fake_now.sec = 1700207200; /* +1 h more, atime > ctime */
+        CHECK("ts relatime atime>ctime fresh not rewritten",
+              tushifs_read(&fs12, "/dir/f", 0, buf12, 4, &n12) == 0 &&
+              tushifs_stat(&fs12, "/dir/f", &st12) == 0 &&
+              time_eq(st12.atime, 1700203600, 0));
         /* chmod/chown: ctime only. */
         fake_now.sec = 1700100000;
         CHECK("ts chmod stamps ctime only",

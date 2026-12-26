@@ -7,7 +7,7 @@ statico su `4aa7c5c`, track E glibc2 su `30692cc`: track
 D tool su main M17, M16 processi + audit swarm2 G + M17
 networking/TLS): tabella M13-M20 in
 DEVELOPMENT_STATUS.md.
-Baseline: host 1081 PASS (17 suite), boot 188/0/0.
+Baseline: host 1084 PASS (17 suite), boot 188/0/0.
 Dettaglio syscall:
 `docs/LINUX_SYSCALL_STATUS.md`. Runtime: `docs/LINUX_RUNTIME.md`.
 App nominate: `docs/LINUX_APPLICATION_MATRIX.md`.
