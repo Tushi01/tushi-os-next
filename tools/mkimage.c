@@ -41,7 +41,20 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <time.h>
 #include "tushifs.h"
+
+/* Host realtime for TushiFS timestamp stamps: image files get
+ * real build-time a/m/c instead of epoch. Only installed in
+ * create mode -- --list/--cat must never stamp (relatime). */
+static void host_clock(void *ctx, tushifs_time_t *out)
+{
+    struct timespec ts;
+    (void)ctx;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    out->sec = (int64_t)ts.tv_sec;
+    out->nsec = (uint32_t)ts.tv_nsec;
+}
 
 #define DEFAULT_SIZE (16ull * 1024 * 1024)
 
@@ -349,6 +362,8 @@ int main(int argc, char **argv)
     rc = tushifs_mount(&fs, &dev);
     if (rc != 0)
         die("tushifs_mount", rc);
+    if (!list_only && !cat_only)
+        tushifs_set_clock(&fs, host_clock, NULL);
 
     if (list_only) {
         list_recursive(&fs, "/");

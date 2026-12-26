@@ -26,6 +26,35 @@ static int fail(const char *msg)
     return 1;
 }
 
+/* TushiFS timestamp clock: RTC anchored to the PIT tick at
+ * first use (same scheme as the kernel realtime), so files
+ * the installer writes carry real install-time a/m/c. */
+static void installer_clock(void *ctx, tushifs_time_t *out)
+{
+    static int64_t base_sec;
+    static uint64_t base_ticks;
+    static int anchored;
+    tushi_time_t tm;
+    (void)ctx;
+    time_now(&tm);
+    if (!anchored) {
+        int64_t y = (int64_t)tm.year - (tm.month <= 2);
+        uint64_t era = (uint64_t)(y >= 0 ? y : y - 399) / 400;
+        uint64_t yoe = (uint64_t)y - era * 400;
+        uint64_t mp = ((uint64_t)tm.month + 9) % 12;
+        uint64_t doy = (153 * mp + 2) / 5 + tm.day - 1;
+        uint64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        int64_t days = (int64_t)(era * 146097 + doe) - 719468;
+        base_sec = days * 86400 + (int64_t)tm.hour * 3600 +
+                   (int64_t)tm.minute * 60 + tm.second;
+        base_ticks = tm.ticks;
+        anchored = 1;
+    }
+    uint64_t elapsed = tm.ticks - base_ticks; /* 100 Hz PIT */
+    out->sec = base_sec + (int64_t)(elapsed / 100);
+    out->nsec = (uint32_t)(elapsed % 100) * 10000000u;
+}
+
 static void put32(uint8_t *p, uint32_t v)
 {
     p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24;
@@ -275,6 +304,7 @@ int main(int argc, char **argv)
     static tushifs_t fs;
     if (tushifs_mount(&fs, &root_dev) != 0)
         return fail("root mount");
+    tushifs_set_clock(&fs, installer_clock, NULL);
     /* FHS skeleton (M14), same as mkimage/kernel seed. */
     const char *dirs[] = {"/bin", "/usr", "/usr/bin", "/usr/lib",
                           "/lib", "/etc", "/tmp", "/var",
