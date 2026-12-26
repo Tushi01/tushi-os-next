@@ -4,34 +4,31 @@ Compagno di [FREETNU_VS_TUSHI_MATRIX.md](FREETNU_VS_TUSHI_MATRIX.md),
 [ARCHITECTURAL_GAP_ANALYSIS.md](ARCHITECTURAL_GAP_ANALYSIS.md) e
 [TUSHI_OPTIMIZATION_PROPOSALS.md](TUSHI_OPTIMIZATION_PROPOSALS.md).
 
-**Stato: ogni benchmark in questo documento è `NOT TESTED`.** Nessun numero di
-performance è riportato, perché nessun benchmark è stato eseguito. Non
+**Stato: ogni benchmark in questo documento è `NOT TESTED`, per decisione di
+Tushi (2026-12-26 19:10 CET): benchmark QEMU FreeTNU cancellati, nessun
+numero.** In TCG senza KVM il valore comparativo sarebbe limitato e
+potenzialmente fuorviante; il confronto serio è rimandato a hardware reale.
+Questo documento resta il piano pronto per quel confronto futuro. Non
 inventare numeri: un item diventa "misurato" solo dopo run reali archiviate
 (log seriali grezzi + script + hash binario + config completa).
 
-## 0. Tentativo effettuato e blocco esatto
+## 0. Decisione: niente benchmark QEMU, confronto rimandato a hardware reale
 
-La missione chiedeva di tentare build/boot FreeTNU in QEMU e, se fattibile
-senza modifiche invasive, eseguire almeno un micro-workload identico su
-entrambi. **Non è stato possibile**, per un blocco preciso:
+La missione prevedeva di tentare build/boot FreeTNU in QEMU e un
+micro-workload identico su entrambi. **Tushi ha cancellato i benchmark QEMU
+FreeTNU (2026-12-26 19:10 CET): nessun numero, nessuna esecuzione.** Non è
+un'attesa di approvazione: è una decisione di merito — localmente
+`/dev/kvm` è assente, quindi resterebbe solo QEMU TCG, dove i rapporti di
+performance possono invertirsi su hardware vero (vedi minacce alla validità
+in §3.0). Il confronto serio si farà su hardware reale, con questo piano.
 
-> Il clone FreeTNU (`7473eb966a0527348ce101003e2485bf7e183fbc`, BSD-2-Clause,
-> in sola lettura fuori dal repo Tushi) **ha fallito un controllo di rischio
-> esecuzione**. Vincolo vincolante: vietato buildare/eseguire/testare FreeTNU,
-> lanciare suoi make/cargo/script o git nella directory; consentita solo
-> lettura testo. Serve **approvazione esplicita dell'utente che nomini
-> l'esecuzione di FreeTNU** per sbloccare; un generico "vai avanti" non basta.
-
-Blocchi tecnici secondari (dopo lo sblocco): localmente rustc/cargo/zig
-assenti, tre submodule FreeTNU vuoti nel clone (`invidio`,
-`kernel/compat/bsd`, `kernel/compat/nvidia` — build userland/kernel
-prevedibilmente impossibile senza), fetch di rete previsti dalla build
-(Limine v9.6.7-binary pinnato, pacchetti universev2), path OVMF del Makefile
-FreeTNU inesistenti localmente, RAM host limitata, **`/dev/kvm` assente →
-solo QEMU TCG**.
-
-Quindi: build/boot FreeTNU `NOT TESTED`, micro-workload identico `NOT TESTED`,
-con passi di sblocco sicuro in §6. Il resto del piano è pronto da eseguire.
+Fatti registrati da lettura (nessuna esecuzione FreeTNU in questo audit):
+clone FreeTNU `7473eb966a0527348ce101003e2485bf7e183fbc` (BSD-2-Clause) in
+sola lettura fuori dal repo Tushi; tre submodule vuoti nel clone (`invidio`,
+`kernel/compat/bsd`, `kernel/compat/nvidia`); build con fetch di rete
+previsti (Limine pinnato, pacchetti universev2) e toolchain rustc/cargo/zig
+assenti localmente. Quindi: build/boot FreeTNU `NOT TESTED`, micro-workload
+identico `NOT TESTED`, tutti i benchmark `NOT TESTED` per decisione.
 
 ## 1. Fattibilità del workload identico (da lettura codice)
 
@@ -92,7 +89,7 @@ QEMU locale più vecchio di quello citato nei docs FreeTNU (11.1.4): risultati
 TCG locali non confrontabili con numeri upstream senza dichiarare versione.
 Nessuna suite benchmark esiste in nessuno dei due repo; riusabili gli harness
 QEMU (FreeTNU `tools/qemu_script.py`/`vmprof.py`, Tushi `tests/boot_test.py`)
-dopo lo sblocco. FreeTNU dichiara VirtIO testato solo in TCG, mai KVM; Tushi
+in un confronto futuro. FreeTNU dichiara VirtIO testato solo in TCG, mai KVM; Tushi
 dichiara desktop su hardware reale NOT TESTED (boot ASUS TESTED limitato a UEFI/kernel/GOP/RAM): entrambi i lati sono onesti, il
 piano li prende sul serio.
 
@@ -205,39 +202,40 @@ skip); `make` → ESP + dischi TushiFS, niente ISO; QEMU q35 256 MiB
 boot test (scelta deliberata anti back-pressure UART). Iniezione benchmark:
 riga mkimage + rebuild `disk.img`, binario byte-identico.
 
-## 5. Cosa costruire (una volta, fuori dai repo sotto test)
+## 5. Cosa costruire (per il confronto su hardware reale)
 
 Binario benchmark unico + probe `--check`; driver host che prepara le due
-immagini con lo stesso ELF (hash registrato), avvia QEMU config §3.0 identica,
-alterna gli OS, raccoglie seriali grezzi, calcola statistica §3.0, emette
-tabella con intestazione config completa e dicitura TCG. Nessuna codebase
+immagini con lo stesso ELF (hash registrato), stessa macchina e config per
+entrambi, alterna gli OS, raccoglie log grezzi, calcola statistica §3.0,
+emette tabella con intestazione config completa. Nessuna codebase
 modificata oltre l'iniezione del binario.
 
-## 6. Sblocco sicuro dell'esecuzione FreeTNU (in ordine)
+## 6. Condizioni per il confronto serio futuro (hardware reale)
 
-1. **Approvazione esplicita utente** che nomini l'esecuzione di FreeTNU, con
-   perimetro (build da sorgente vs ISO release; QEMU locale; rete per fetch sì/no).
-2. **Review statica prima di eseguire:** `kernel/build.rs`, `userland/build.rs`,
-   Makefile, `tools/build_rootfs.py`, `tools/fetch_universe.py`, `tools/mkiso.sh`,
-   `tests/progs/build.sh`, workflow CI; fetch solo URL dichiarati
-   (limine-bootloader, tnuproject/*), commit/hash pinnati di tutto lo scaricato.
-3. **Ambiente isolato:** VM/container usa-e-getta o utente dedicato; guest
-   senza rete (`-nic none`) durante i benchmark (fetch build-time separati e
-   registrati); nessun mount host nel guest; dischi raw dedicati con
-   snapshot/copia prima di ogni serie; seriale su file.
-4. Toolchain pinnata/registrata: rustc/cargo + target, zig vs musl-gcc deciso
-   (musl-gcc già presente), QEMU/OVMF/clang/gcc registrati.
-5. Prima esecuzione = **smoke test non misurato**: boot minimal TCG, login
-   seriale, probe `--check`, checksum. Solo dopo: serie §3 con log archiviati.
-6. ISO release ufficiale invece di build: stessa approvazione (è esecuzione di
-   codice FreeTNU), hash/firma verificati, e dichiarazione che il kernel
-   misurato coincide col commit auditato solo se tag/commit verificabili.
+1. **Stessa macchina, stesso workload, stessa config** per entrambi;
+   serie QEMU TCG/KVM, se mai raccolte, restano serie separate e mai
+   presentate come hardware.
+2. **Review statica prima di eseguire codice di terzi:** `kernel/build.rs`,
+   `userland/build.rs`, Makefile, `tools/build_rootfs.py`,
+   `tools/fetch_universe.py`, `tools/mkiso.sh`, `tests/progs/build.sh`,
+   workflow CI; fetch solo URL dichiarati (limine-bootloader,
+   tnuproject/*), commit/hash pinnati di tutto lo scaricato.
+3. **Ambiente isolato:** dischi dedicati con snapshot/copia prima di ogni
+   serie, rete guest disattivata durante le misure (fetch build-time
+   separati e registrati), nessun mount host nel guest, seriale su file.
+4. Toolchain pinnata/registrata: rustc/cargo + target, zig vs musl-gcc
+   deciso (musl-gcc già presente), versioni QEMU/OVMF/clang/gcc registrate.
+5. Prima esecuzione = **smoke test non misurato**: boot, login seriale,
+   probe `--check`, checksum. Solo dopo: serie §3 con log archiviati.
+6. ISO release ufficiale invece di build: hash/firma verificati, e
+   dichiarazione che il kernel misurato coincide col commit auditato solo
+   se tag/commit verificabili.
 
 ## 7. Verdetto
 
 Fattibile tecnicamente con stesso ELF statico Linux per syscall/switch/
 memoria/processi/loopback e, a tier dichiarati, filesystem; desktop solo task
-equivalenti. Oggi bloccato da controllo rischio esecuzione (approvazione
-utente) e poi da toolchain/submodule assenti; localmente solo TCG, quindi ogni
-numero futuro sarà "QEMU TCG config X", mai hardware reale. Tutti i benchmark:
-**NOT TESTED**.
+equivalenti. Per decisione di Tushi (2026-12-26 19:10 CET) i benchmark QEMU
+FreeTNU sono cancellati: in TCG senza KVM il valore sarebbe limitato, il
+confronto serio è rimandato a hardware reale con questo piano. Tutti i
+benchmark: **NOT TESTED**, nessun numero riportato.
