@@ -1035,8 +1035,11 @@ static int wl_host_action(void *user, const wl_action_t *act)
     }
     if (act->type == WL_ACT_UNMAP) {
         if (c->win >= 0) {
-            printf("WAYLAND-UNMAP %s\n", c->title);
-            printf("WINDOW-CLOSED %s\n", c->title);
+            /* One write for the pair: back-to-back printfs are
+             * separate serial bursts and lost marker bytes
+             * under chardev back-pressure (CI 51883857316). */
+            printf("WAYLAND-UNMAP %s\nWINDOW-CLOSED %s\n",
+                   c->title, c->title);
             window_remove(c->win, 0);
             c->win = -1;
         }
@@ -1082,9 +1085,9 @@ static int wl_host_action(void *user, const wl_action_t *act)
         z_raise(idx);
         set_focus(idx);
         dirty_window(w);
-        printf("WINDOW-OPEN %s pid=%d %dx%d\n", w->title,
-               (int)c->pid, (int)w->w, (int)w->h);
-        printf("WAYLAND-WINDOW-OPEN %s %dx%d\n", w->title,
+        printf("WINDOW-OPEN %s pid=%d %dx%d\n"
+               "WAYLAND-WINDOW-OPEN %s %dx%d\n", w->title,
+               (int)c->pid, (int)w->w, (int)w->h, w->title,
                (int)w->w, (int)w->h);
         return 0;
     }

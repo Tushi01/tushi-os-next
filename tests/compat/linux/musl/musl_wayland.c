@@ -378,10 +378,7 @@ int main(void)
 
     CHECK(wait_for(&frame_done, 5000) == 0, 37);
     CHECK(wait_for(&buffer_released, 5000) == 0, 38);
-    printf("WAYLAND-CLIENT-OK %dx%d\n", w, h);
-    fflush(stdout);
-
-    printf("WAYLAND-READY\n");
+    printf("WAYLAND-CLIENT-OK %dx%d\nWAYLAND-READY\n", w, h);
     fflush(stdout);
     int waited = 0;
     while (key_code < 0 && !proto_error && waited < 30000) {

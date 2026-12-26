@@ -41,8 +41,17 @@ void serial_unlock(void)
 
 void serial_putc(char c)
 {
-    /* Bounded wait: a missing/dead UART must not hang the kernel. */
-    for (int i = 0; i < 100000 && (hal_inb(COM1 + 5) & 0x20) == 0; i++) { }
+    /* Wait for THRE before writing: writing into a full TX
+     * FIFO drops the byte silently, which split test markers
+     * under burst (Wayland WINDOW-OPEN, CI 51883857316) when
+     * the host chardev stalled draining. The bound is only a
+     * dead-UART escape (a missing UART usually reads 0xFF, so
+     * THRE is already set); it must be far longer than any
+     * host-side stall, and pause keeps the poll from starving
+     * the emulator/host thread that drains the FIFO. */
+    for (uint32_t i = 0; i < 1000000u
+             && (hal_inb(COM1 + 5) & 0x20) == 0; i++)
+        hal_pause();
     hal_outb(COM1, (uint8_t)c);
 }
 
