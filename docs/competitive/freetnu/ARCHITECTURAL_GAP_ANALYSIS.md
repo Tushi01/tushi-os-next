@@ -8,8 +8,11 @@ anche qui), [TUSHI_OPTIMIZATION_PROPOSALS.md](TUSHI_OPTIMIZATION_PROPOSALS.md) e
 Regola dell'audit: studiare interfacce, comportamenti e decisioni; non copiare
 implementazioni. FreeTNU commit `7473eb9…` (2026-12-26, BSD-2-Clause), solo
 lettura, mai eseguito. Tushi main `e02bcf7`, baseline host 1103 / boot QEMU
-197/0/0 in CI, primo boot reale ASUS X541U limitato a identity screen
-(desktop da USB bloccato da xHCI/USB mass-storage mancanti).
+197/0/0 in CI, primo boot hardware reale ASUS X541U da USB 2026-12-26 19:01
+TESTED limitato a bootloader UEFI/kernel/GOP/mappa RAM (schermata identità
+statica, RAM 7962 MiB, TICKS 56 congelato nel disegno: non prova timer live);
+desktop da USB, xHCI, input, storage su hardware reale NOT TESTED. M21/xHCI
+fermata da Tushi: questo audit decide le prossime priorità.
 
 ## 0. La differenza di fondo in una pagina
 
