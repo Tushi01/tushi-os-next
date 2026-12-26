@@ -981,6 +981,31 @@ def main():
           and "LUA-FAIL" not in serial
           and "SQLITE-FAIL" not in serial,
           serial.strip()[-300:])
+
+    # BusyBox 1.37.0 real upstream (static musl): argv0 dispatch
+    # plus /etc/busybox-test.sh asserting output/exit per applet
+    # on real files; exit 48 gated in the M6 self-test.
+    check("busybox: argv0 dispatch + applet script markers",
+          all(m in serial for m in ["BUSYBOX-ARGV0-OK",
+              "BUSYBOX-SH-OK", "BUSYBOX-SH-PIPE-OK",
+              "BUSYBOX-ECHO-OK", "BUSYBOX-PRINTF-OK",
+              "BUSYBOX-MKDIR-OK", "BUSYBOX-PWD-OK",
+              "BUSYBOX-CAT-OK", "BUSYBOX-HEAD-OK",
+              "BUSYBOX-TAIL-OK", "BUSYBOX-WC-OK",
+              "BUSYBOX-GREP-OK", "BUSYBOX-GREP-NOMATCH-OK",
+              "BUSYBOX-SED-OK", "BUSYBOX-CP-OK",
+              "BUSYBOX-MV-OK", "BUSYBOX-LS-OK",
+              "BUSYBOX-LS-L-OK", "BUSYBOX-TEST-OK",
+              "BUSYBOX-TRUE-FALSE-OK", "BUSYBOX-ENV-OK",
+              "BUSYBOX-ID-OK", "BUSYBOX-ID-FULL-OK",
+              "BUSYBOX-UNAME-OK", "BUSYBOX-UNAME-M-OK",
+              "BUSYBOX-UNAME-R-OK", "BUSYBOX-DATE-OK",
+              "BUSYBOX-DATE-S-OK", "BUSYBOX-RM-OK",
+              "BUSYBOX-RM-RF-OK", "BUSYBOX-ALL-OK",
+              "COMPAT-BUSYBOX-OK"])
+          and "BUSYBOX-FAIL" not in serial
+          and "M6-SELFTEST-FAIL" not in serial,
+          serial.strip()[-300:])
     check("m11 fase5 compat: posix/dynamic/win32 markers",
           all(m in serial for m in ["LINUX-SIGNAL-OK",
               "LINUX-PIPE-OK", "LINUX-SIGPIPE-OK", "LINUX-FORK-OK",
