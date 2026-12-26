@@ -156,6 +156,12 @@ typedef struct task {
     int exit_signal;       /* signal that killed it, 0 = exited */
     uint64_t pending_signals;  /* bit (sig-1), Linux personality */
     uint64_t blocked_signals;  /* sigprocmask */
+    uint64_t altstack_sp;      /* sigaltstack (131): per-thread
+                                  alternate signal stack, 0 =
+                                  disabled. Inherited by fork,
+                                  reset by execve, NOT inherited
+                                  by clone threads (Linux). */
+    uint64_t altstack_size;
     uint64_t clear_tid_addr;   /* CLONE_CHILD_CLEARTID / set_tid_address */
     uint64_t robust_list;      /* set_robust_list head (M13):
                                   stored/reported, never walked

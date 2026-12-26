@@ -63,6 +63,10 @@ void fd_unpin(int encoded);
  * and console reads are interruptible by deliverable signals. */
 int64_t fd_read(task_t *t, int fd, uint64_t user_buf, uint64_t len);
 int64_t fd_write(task_t *t, int fd, uint64_t user_buf, uint64_t len);
+/* Kernel-buffer write with fd_write routing/semantics
+ * (sendfile out-fd: pipe/console/socket/file). */
+int64_t fd_write_kernel(task_t *t, int fd, const uint8_t *kbuf,
+                        uint64_t len);
 int64_t fd_close(task_t *t, int fd);
 int64_t fd_seek(task_t *t, int fd, int64_t offset, int whence);
 /* Close every fd of a dying task (pipes + files + console). */

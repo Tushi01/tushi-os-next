@@ -301,5 +301,9 @@ int tushifs_sync(tushifs_t *fs);
 /* Data-block accounting of the mounted filesystem (0 if unmounted). */
 uint64_t tushifs_free_blocks(tushifs_t *fs);
 uint64_t tushifs_total_blocks(tushifs_t *fs);
+/* statfs inode accounting: total + free inodes, free counted by
+ * scanning the inode table. 0 or negative TUSHIFS_ERR_*. */
+int tushifs_inode_counts(tushifs_t *fs, uint64_t *total_out,
+                         uint64_t *free_out);
 
 #endif

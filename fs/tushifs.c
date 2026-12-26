@@ -1791,6 +1791,40 @@ uint64_t tushifs_total_blocks(tushifs_t *fs)
     return check_mounted(fs) ? 0 : fs->data_blocks;
 }
 
+/* statfs inode accounting (SWARM2 track E): total inodes and
+ * how many are free, counted by scanning the inode table for
+ * real (inode 0 is the null inode, never counted free).
+ * Returns 0 or a negative TUSHIFS_ERR_*. Clobbers fs->aux, so
+ * the caller serializes like every other tushifs call. */
+int tushifs_inode_counts(tushifs_t *fs, uint64_t *total_out,
+                         uint64_t *free_out)
+{
+    int rc = check_mounted(fs);
+    if (rc)
+        return rc;
+    uint64_t free_count = 0;
+    for (uint32_t b = 0; b < fs->inode_blocks; b++) {
+        rc = blk_read(fs, fs->inode_start + b, fs->aux);
+        if (rc)
+            return rc;
+        for (uint32_t i = 0; i < INODES_PER_BLOCK; i++) {
+            uint32_t ino = b * INODES_PER_BLOCK + i;
+            if (ino == 0 || ino >= fs->inode_count)
+                continue;
+            inode_t in;
+            mem_copy(&in, fs->aux + i * sizeof(inode_t),
+                     sizeof(inode_t));
+            if (in.type == INODE_FREE)
+                free_count++;
+        }
+    }
+    if (total_out)
+        *total_out = fs->inode_count;
+    if (free_out)
+        *free_out = free_count;
+    return 0;
+}
+
 int tushifs_sync(tushifs_t *fs)
 {
     int rc = check_mounted(fs);

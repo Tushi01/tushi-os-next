@@ -25,6 +25,7 @@
 #include "compat.h"
 #include "ipc_sock.h"
 #include "path_resolve.h"
+#include "tushifs.h" /* statfs geometry (SWARM2 track E) */
 
 /* Frame built by syscall_entry (arch/x86_64/switch.S); the type
  * lives in compat.h so signal delivery can rewrite it. */
@@ -2192,6 +2193,47 @@ out:
     return rc;
 }
 
+/* statfs/fstatfs (137/138, SWARM2 track E; sed-sys probed
+ * statfs and got ENOSYS in track C): fill the x86-64
+ * struct statfs (120 bytes) with the real TushiFS geometry
+ * of the single root mount. f_type is our own magic
+ * ("TUSH"), f_bsize/f_frsize the 4096-byte block, blocks are
+ * data blocks, free blocks/inodes are counted for real
+ * (bitmap accounting + inode-table scan), f_namelen the
+ * 48-byte TushiFS name limit, flags ST_NOSUID|ST_NODEV
+ * (setuid never honoured at exec, /dev is synthetic). */
+#define TUSHIFS_STATFS_MAGIC 0x54555348ULL /* "TUSH" */
+static int64_t linux_statfs_fill(uint64_t user_buf)
+{
+    tushifs_t *fs = vfs_root_fs();
+    if (!fs)
+        return -L_EIO;
+    uint64_t files = 0, ffree = 0;
+    vfs_lock();
+    uint64_t blocks = tushifs_total_blocks(fs);
+    uint64_t bfree = tushifs_free_blocks(fs);
+    int rc = tushifs_inode_counts(fs, &files, &ffree);
+    vfs_unlock();
+    if (rc != 0)
+        return -L_EIO;
+    uint64_t out[15];
+    memset(out, 0, sizeof(out));
+    out[0] = TUSHIFS_STATFS_MAGIC; /* f_type */
+    out[1] = 4096;                 /* f_bsize */
+    out[2] = blocks;               /* f_blocks */
+    out[3] = bfree;                /* f_bfree */
+    out[4] = bfree;                /* f_bavail (no reserve) */
+    out[5] = files;                /* f_files */
+    out[6] = ffree;                /* f_ffree */
+    /* out[7] f_fsid = 0 (single mount) */
+    out[8] = 48;                   /* f_namelen */
+    out[9] = 4096;                 /* f_frsize */
+    out[10] = 2 | 4;               /* f_flags ST_NOSUID|ST_NODEV */
+    if (copy_to_user(user_buf, out, sizeof(out)) != 0)
+        return -L_EFAULT;
+    return 0;
+}
+
 static int64_t linux_dispatch(syscall_frame_t *f)
 {
     task_t *t = task_current();
@@ -4170,6 +4212,209 @@ static int64_t linux_dispatch(syscall_frame_t *f)
         fd_unpin(idx_out);
         fd_unpin(idx_in);
         return rc;
+    }
+    case 40: { /* sendfile (SWARM2 track E): real copy from a
+                  regular in-file to file/pipe/console/socket
+                  out-fd via kernel staging. Explicit offset:
+                  pread semantics, *offset updated, in-fd
+                  offset untouched; NULL offset uses and
+                  advances the in-fd offset. Out-fd offset
+                  advances for regular files (fd_write_kernel).
+                  Cap 1 MiB per call (short count, declared;
+                  Linux also returns short). In-fd not a
+                  regular file / out opened O_APPEND / same
+                  inode overlap = EINVAL, like Linux. */
+        int fd_out = linux_fd_arg(t, a1);
+        int fd_in = linux_fd_arg(t, a2);
+        if (fd_out < 0 || fd_in < 0)
+            return -L_EBADF;
+        int idx_in = fd_pin(t, fd_in, NULL);
+        if (idx_in == FD_CLOSED)
+            return -L_EBADF;
+        if (idx_in < 0) { /* console/pipe/socket input */
+            fd_unpin(idx_in);
+            return -L_EINVAL;
+        }
+        int64_t rc = -L_EINVAL;
+        tushi_stat_t st_in, st_out;
+        int info_in = vfs_fd_info_idx(idx_in);
+        int out_is_file = 0, idx_out = -1;
+        {
+            int v = fd_pin(t, fd_out, NULL);
+            if (v == FD_CLOSED) {
+                fd_unpin(idx_in);
+                return -L_EBADF;
+            }
+            if (v >= 0) {
+                out_is_file = 1;
+                idx_out = v;
+            } else
+                fd_unpin(v);
+        }
+        if (info_in < 0 || !(info_in & 1))
+            rc = -L_EBADF; /* in not open for reading */
+        else if (vfs_fstat_idx(idx_in, &st_in) != 0)
+            rc = -L_EBADF;
+        else if (st_in.is_dir)
+            rc = -L_EINVAL;
+        else if (out_is_file &&
+                 (vfs_fd_info_idx(idx_out) < 0 ||
+                  !(vfs_fd_info_idx(idx_out) & 2)))
+            rc = -L_EBADF; /* out not open for writing */
+        else if (out_is_file && (vfs_fd_info_idx(idx_out) & 8))
+            rc = -L_EINVAL; /* O_APPEND out, like Linux */
+        else if (out_is_file &&
+                 vfs_fstat_idx(idx_out, &st_out) == 0 &&
+                 st_out.is_dir)
+            rc = -L_EINVAL;
+        else {
+            int64_t off_in;
+            int bad = 0;
+            if (a3) {
+                if (copy_from_user(&off_in, a3, 8) != 0)
+                    bad = 1;
+            } else
+                off_in = vfs_seek_idx(idx_in, 0, TUSHI_SEEK_CUR);
+            if (bad)
+                rc = -L_EFAULT;
+            else if (off_in < 0)
+                rc = -L_EINVAL;
+            else if (off_in > (int64_t)1 << 30)
+                rc = -27; /* EFBIG beyond any TushiFS file */
+            else if (out_is_file &&
+                     vfs_fstat_idx(idx_out, &st_out) == 0 &&
+                     st_in.inode == st_out.inode && a4 != 0)
+                rc = -L_EINVAL; /* same-file sendfile */
+            else {
+                uint64_t want = a4;
+                if (want > 1024ULL * 1024)
+                    want = 1024ULL * 1024;
+                uint8_t buf[4096];
+                uint64_t done = 0;
+                rc = 0;
+                while (done < want) {
+                    uint64_t chunk = want - done;
+                    if (chunk > sizeof(buf))
+                        chunk = sizeof(buf);
+                    int64_t got = vfs_pread_idx(
+                        idx_in, buf, chunk,
+                        (uint64_t)off_in + done);
+                    if (got < 0) {
+                        rc = done ? (int64_t)done
+                                  : linux_err(got);
+                        break;
+                    }
+                    if (got == 0)
+                        break; /* EOF */
+                    int64_t put = fd_write_kernel(
+                        t, fd_out, buf, (uint64_t)got);
+                    if (put < 0) {
+                        rc = done ? (int64_t)done
+                                  : linux_err(put);
+                        break;
+                    }
+                    done += (uint64_t)put;
+                    if (put < got)
+                        break;
+                }
+                if (rc == 0)
+                    rc = (int64_t)done;
+                if (done > 0) {
+                    if (a3) {
+                        int64_t v = off_in + (int64_t)done;
+                        if (copy_to_user(a3, &v, 8) != 0)
+                            rc = -L_EFAULT;
+                    } else
+                        vfs_seek_idx(idx_in,
+                                     off_in + (int64_t)done,
+                                     TUSHI_SEEK_SET);
+                }
+            }
+        }
+        if (out_is_file)
+            fd_unpin(idx_out);
+        fd_unpin(idx_in);
+        return rc;
+    }
+    case 131: { /* sigaltstack (SWARM2 track E; grep-sys probed
+                   it and got ENOSYS in track C): per-thread
+                   alternate signal stack, real SA_ONSTACK
+                   delivery in compat.c build_sigframe.
+                   stack_t {void *ss_sp; int ss_flags;
+                   size_t ss_size} (24 bytes). ss_flags must
+                   be 0 or SS_DISABLE (SS_ONSTACK is
+                   query-only, EINVAL on set, like Linux);
+                   size < MINSIGSTKSZ (2048) = ENOMEM;
+                   changing it while running on it = EPERM. */
+        uint64_t cur_sp = t->altstack_sp;
+        uint64_t cur_size = t->altstack_size;
+        int on_alt = cur_sp && f->user_rsp >= cur_sp &&
+                     f->user_rsp < cur_sp + cur_size;
+        if (a2) {
+            uint64_t old[3] = {cur_sp,
+                               (uint64_t)(uint32_t)(!cur_sp ? 2
+                                                    : on_alt ? 1
+                                                             : 0),
+                               cur_size};
+            if (copy_to_user(a2, old, sizeof(old)) != 0)
+                return -L_EFAULT;
+        }
+        if (!a1)
+            return 0;
+        uint64_t nw[3];
+        if (copy_from_user(nw, a1, sizeof(nw)) != 0)
+            return -L_EFAULT;
+        uint32_t flags = (uint32_t)nw[1];
+        if (flags & ~2u)
+            return -L_EINVAL;
+        if (on_alt)
+            return -L_EPERM;
+        if (flags & 2) { /* SS_DISABLE */
+            t->altstack_sp = 0;
+            t->altstack_size = 0;
+            return 0;
+        }
+        if (nw[2] < 2048)
+            return -L_ENOMEM;
+        if (!nw[0] || nw[0] + nw[2] < nw[0] ||
+            !tushi_user_range_ok(nw[0], 1) ||
+            !tushi_user_range_ok(nw[0] + nw[2] - 1, 1))
+            return -L_EINVAL;
+        t->altstack_sp = nw[0];
+        t->altstack_size = nw[2];
+        return 0;
+    }
+    case 137: { /* statfs: path must exist (single root mount;
+                   /proc//dev paths report the root geometry,
+                   declared), geometry from linux_statfs_fill. */
+        char path[128];
+        int rc = linux_resolve(t, -100, a1, path);
+        if (rc == -2)
+            return -L_ENOENT;
+        if (rc != 0)
+            return rc;
+        tushi_stat_t st;
+        int src = vfs_stat_path(t, path, &st);
+        if (src != 0)
+            return (int)linux_err(src);
+        return linux_statfs_fill(a2);
+    }
+    case 138: { /* fstatfs: regular file/dir fd reports the
+                   root geometry; pipe/console/socket fd =
+                   EINVAL (no pipefs/sockfs mount modelled,
+                   declared). */
+        int fd = linux_fd_arg(t, a1);
+        if (fd < 0)
+            return -L_EBADF;
+        int v = fd_pin(t, fd, NULL);
+        if (v == FD_CLOSED)
+            return -L_EBADF;
+        if (v < 0) {
+            fd_unpin(v);
+            return -L_EINVAL;
+        }
+        fd_unpin(v);
+        return linux_statfs_fill(a2);
     }
     case 98: { /* getrusage: cpu time real, rest zero declared.
                    who: 0 SELF, 1 THREAD (= self here, cpu_ticks
