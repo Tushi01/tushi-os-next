@@ -21,7 +21,12 @@
 
 #define PAGE 4096ULL
 #define USER_STACK_TOP 0x00007FFFFFFFE000ULL
-#define USER_STACK_PAGES 8u
+/* 256 KiB main-thread stack (was 8 pages = 32 KiB): real
+ * CPython startup overflowed 32 KiB before printing
+ * anything (SWARM2 track C guided fix; fault cr2 just
+ * below the stack base in _PyPathConfig_ComputeSysPath0).
+ * RLIMIT_STACK reports this size. */
+#define USER_STACK_PAGES 64u
 #define MMAP_BASE 0x0000700000000000ULL
 #define MMAP_LIMIT 0x00007F0000000000ULL
 #define WIN_REGION 0x00007FFF00000000ULL
@@ -80,6 +85,18 @@ static void proc_gate_leave(process_t *p)
 
 static int proc_track(process_t *p, uint64_t pa)
 {
+    /* Reuse freed slots (SWARM2 track C guided fix): the
+     * count only grew before, so a long-lived process with
+     * mmap/munmap churn (CPython startup: pymalloc arenas +
+     * musl malloc) exhausted the 8192 tracking slots and
+     * got ENOMEM with most frames actually free. The cap
+     * is on live frames, as documented in process.h. */
+    for (int i = 0; i < p->frame_count; i++) {
+        if (!p->frames[i]) {
+            p->frames[i] = pa;
+            return 0;
+        }
+    }
     if (p->frame_count >= PROCESS_MAX_FRAMES)
         return -1;
     p->frames[p->frame_count++] = pa;
@@ -1605,16 +1622,27 @@ void process_exec_warmup(void)
 {
     /* Main image, interp, and DLL import depths 0..4 (M11):
      * pre-allocating the kernel page tables here keeps the
-     * frame accounting of later execs exact. */
-    const uint64_t vas[7] = {
-        EXEC_SCRATCH, EXEC_SCRATCH_DLL,
+     * frame accounting of later execs exact. Each region
+     * also probes +2 MiB: images up to EXEC_IMAGE_MAX
+     * (4 MiB) cross into a second PT page, and the first
+     * >2 MiB main image (CPython 4.17 MB, SWARM2 track C)
+     * otherwise retained exactly 1 PT frame that M6
+     * accounting reported as a leak. */
+    const uint64_t vas[14] = {
+        EXEC_SCRATCH, EXEC_SCRATCH + 0x200000ULL,
+        EXEC_SCRATCH_DLL, EXEC_SCRATCH_DLL + 0x200000ULL,
         EXEC_SCRATCH_DLL + 0x800000ULL,
+        EXEC_SCRATCH_DLL + 0x800000ULL + 0x200000ULL,
         EXEC_SCRATCH_DLL + 2 * 0x800000ULL,
+        EXEC_SCRATCH_DLL + 2 * 0x800000ULL + 0x200000ULL,
         EXEC_SCRATCH_DLL + 3 * 0x800000ULL,
+        EXEC_SCRATCH_DLL + 3 * 0x800000ULL + 0x200000ULL,
         EXEC_SCRATCH_DLL + 4 * 0x800000ULL,
+        EXEC_SCRATCH_DLL + 4 * 0x800000ULL + 0x200000ULL,
         EXEC_SCRATCH_DLL + 5 * 0x800000ULL,
+        EXEC_SCRATCH_DLL + 5 * 0x800000ULL + 0x200000ULL,
     };
-    for (int i = 0; i < 7; i++) {
+    for (int i = 0; i < 14; i++) {
         uint64_t pa = frame_alloc_zero();
         if (!pa)
             return;

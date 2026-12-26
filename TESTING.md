@@ -34,10 +34,12 @@ un test non eseguito si dichiara NOT TESTED.
    `-smp 4` SMP-OK cpus=4 (contatori/IPI/job), fallback `\NOAPIC`
    PIC+PIT, GOP 1024x768 e 1920x1080 via `\video.cfg`
    (screendump dimensioni+pixel, click dock scalato).
-   Baseline: **BOOT-TESTS PASS=184 FAIL=0 SKIP=0** (182 main
+   Baseline: **BOOT-TESTS PASS=185 FAIL=0 SKIP=0** (182 main
    M16+audit G+M17+tools, +2 check SWARM2 track E glibc2:
    app dlopen/NSS/syscall/pthread2 exit 54-56 + binari
    sistema ls/cat/head/wc/mkdir/cp/mawk/rm exit 0;
+   +1 check SWARM2 track C CPython 3.12.12 musl statico,
+   selftest.py exit 54, COMPAT-PYTHON-OK;
    track D tools: GNU make/tar/gzip + curl HTTP-only
    statici musl, /etc/tools-test.sh exit 54, COMPAT-TOOLS-OK;
    M17 peer socket-netdev porta host effimera: DNS
@@ -48,7 +50,8 @@ un test non eseguito si dichiara NOT TESTED.
    IPC epoll/unix/inet, +1 check M14 musl-userspace exit 46,
    +2 check track C glibc: app ld-linux exit 51-53 con uname
    0.14.0 assertito + sed/grep di sistema non modificati exit 0,
-   +2 check Wayland finestra/input/screendump)
+   +2 check Wayland finestra/input/screendump,
+   +1 check CPython SWARM2 track C exit 54)
    (M12 159 + 3 check musl static/dynamic/interp-negativi;
    app linux-posix/linux-dynamic/linux-m12/win-posix e musl
    nominate in self-test M6 con exit code assertiti e leak
@@ -67,8 +70,9 @@ un test non eseguito si dichiara NOT TESTED.
    processi su main il gate era 171/0/0 (170+1); con M17
    networking/TLS il gate era 181/0/0 (171+10); con SWARM2
    track D (tool GNU make/tar/gzip + curl, +1 check) il gate
-   era 182/0/0; con SWARM2 track E glibc2 (+2 check) il gate
-   corrente e' 184/0/0 a macchina scarica/CI.
+   era 182/0/0; con SWARM2 track E glibc2 (+2 check) era
+   184/0/0; con SWARM2 track C CPython (+1 check) il gate
+   corrente e' 185/0/0 a macchina scarica/CI.
    Senza QEMU/OVMF la suite esce 1: uno skip non e' un pass.
    Performance compositor misurata in QEMU/TCG (frame full-screen,
    `GFX-OK frame_ticks_x10`, decimi di tick da 10 ms): 1280x800
@@ -338,7 +342,7 @@ trigger push/pull_request/workflow_dispatch, log come artifact
    failure), `make test-boot` — QEMU UEFI M1-M10 inclusi compat
    Linux/Windows, installer e update A/B/rollback/recovery, che
    stanno dentro la suite boot — con assert
-   `BOOT-TESTS PASS>=184 FAIL=0 SKIP=0` (peer M17 su porta
+   `BOOT-TESTS PASS>=185 FAIL=0 SKIP=0` (peer M17 su porta
    host effimera). Artifact: log, seriali,
    screendump PPM, WAV.
 3. **release** (timeout 20m): apt come host (inclusi pacchetti

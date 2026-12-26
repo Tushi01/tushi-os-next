@@ -34,7 +34,8 @@ onorato a exec: AT_SECURE=0 sempre, dichiarato.
 ## Stack iniziale / auxv
 
 SysV: argc, argv[], NULL, envp[], NULL, auxv, rsp 16-allineato,
-stack 8 pagine (32 KiB) con guard implicita. Auxv: AT_PHDR/
+stack 64 pagine (256 KiB, era 32 KiB: CPython in startup
+lo overflowava, fix guidato SWARM2 track C) con guard implicita. Auxv: AT_PHDR/
 PHENT/PHNUM/PAGESZ/ENTRY/UID/EUID/GID/EGID/RANDOM/BASE/EXECFN/
 FLAGS=0/HWCAP (CPUID leaf1 EDX vero)/CLKTCK=100/SECURE=0/NULL.
 Per le app dinamiche AT_PHDR/AT_ENTRY sono del programma
@@ -130,7 +131,7 @@ memorizzata mai percorsa (owner-death non recuperata); niente
 setuid/setgid memorizzati mai onorati, uid/gid unici (euid=uid), niente
 supplementary groups reali, getrandom non crittografico, clock
 monotonic a tick 10 ms, fd max 32 per processo, path max 127
-char, stack main 32 KiB fisso, MAP_FIXED solo in arena mmap e
+char, stack main 256 KiB fisso, MAP_FIXED solo in arena mmap e
 finestra brk (dichiarato), hint mmap ignorato, mmap file MAP_PRIVATE =
 copia privata (niente write-back), MAP_SHARED = page cache
 con write-back (M16), /proc snapshot a open senza
@@ -224,9 +225,13 @@ glibc-syscall); altre locale NOT TESTED. dlopen/NSS provati
 (ctor/TLS/dlsym/dladdr/dlclose) e libm.so.6 per soname,
 NSS files via libnss_files.so.2 host + /etc/nsswitch.conf
 (files) su /etc/passwd+group reali; altri backend NSS,
-tunables, IFUNC oltre quelli esercitati, stack main 32 KiB
-(glibc ci sta per le app nominate; thread stack da
-RLIMIT_STACK riportato): limiti dichiarati. Binari sistema
+tunables, IFUNC oltre quelli esercitati, stack main 256 KiB
+(64 pagine, alzato da 32 KiB per CPython reale track C;
+glibc ci sta per le app nominate; thread stack da
+RLIMIT_STACK riportato): limiti dichiarati. /proc M14
+presente (self/cmdline/stat/status, meminfo/cpuinfo/
+uptime/version/mounts; self/exe+fd+maps ENOENT dichiarato),
+non esercitato da app glibc nominate. Binari sistema
 glibc2 nominati: ls/cat/cp/mkdir/rm/head/wc/mawk non
 modificati exit 0 (sequenza mkdir/cp/cat/mawk/rm in /home);
 sort escluso dichiarato (libcrypto 5,3 MiB > spazio libero

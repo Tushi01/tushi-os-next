@@ -7,12 +7,14 @@ name: CI
 # asseriti negli step (FAIL=0, SKIP=0, PASS >= baseline dichiarata);
 # se QEMU/OVMF mancano il boot test esce 1 da solo e lo step di
 # verifica dipendenze fallisce prima ancora.
-# Baseline conteggi (SWARM2 track E glibc2 integrato su
-# 30692cc = track D tool su main M17, TESTING.md): host 1040
-# PASS totali nelle 17 suite (1037 tools/M17 + 3 inode_counts
-# glibc2), boot BOOT-TESTS PASS=184 FAIL=0 SKIP=0 (182 + 2
-# check glibc2: app dlopen/syscall/pthread2 exit 54-56 +
-# binari sistema coreutils/mawk exit 0).
+# Baseline conteggi (integrazione SWARM2 track C CPython su
+# main 4aa7c5c = glibc2 track E su tools/M17 30692cc,
+# TESTING.md): host 1040 PASS totali nelle 17 suite (1037
+# tools/M17 + 3 inode_counts glibc2; CPython non aggiunge
+# suite host), boot BOOT-TESTS PASS=185 FAIL=0 SKIP=0
+# (182 + 2 check glibc2: app dlopen/syscall/pthread2 exit
+# 54-56 + binari sistema coreutils/mawk exit 0; + 1 check
+# CPython 3.12.12 musl statico, COMPAT-PYTHON-OK).
 # M17 build: fetch Mbed TLS 3.6.2 pinnato (curl+sha256,
 # tar.bz2) e CA di test build-time (openssl); il peer
 # socket-netdev del boot test usa una porta host effimera
@@ -30,6 +32,11 @@ name: CI
 # ubuntu-24.04 (glibc 2.39): i pacchetti sono installati
 # esplicitamente sotto e `make glibc-verify` (prerequisito
 # dell'immagine) fallisce rumorosamente se mancano/divergono.
+# SWARM2 track C: `make` fetches the pinned CPython 3.12.12
+# tarball from python.org (sha256+official MD5 verified, like
+# Lua/SQLite/BusyBox) and cross-builds it musl-static; the
+# host python3 on ubuntu-24.04 is 3.12, as the cross build
+# requires. A blocked download fails the build loudly.
 # Alzare le baseline quando si aggiungono test, mai abbassarle in
 # silenzio: una baseline che scende e' una regressione di copertura.
 
@@ -142,7 +149,7 @@ jobs:
           test -f /usr/share/OVMF/OVMF_CODE_4M.fd
           test -f /usr/share/OVMF/OVMF_VARS_4M.fd
           python3 -c "import PIL; print('PIL', PIL.__version__)"
-      - name: QEMU boot tests M1-M10+M17 incl. compat/installer/update (baseline PASS=184 FAIL=0 SKIP=0)
+      - name: QEMU boot tests M1-M10+M17 incl. compat/installer/update (baseline PASS=185 FAIL=0 SKIP=0)
         timeout-minutes: 50
         run: |
           mkdir -p ci-logs
@@ -158,8 +165,8 @@ jobs:
           print(f"boot: PASS={passed} FAIL={failed} SKIP={skipped}")
           if failed != 0 or skipped != 0:
               sys.exit("boot FAIL/SKIP > 0 (SKIP non e' un PASS)")
-          if passed < 184:
-              sys.exit(f"boot PASS {passed} < baseline 184: "
+          if passed < 185:
+              sys.exit(f"boot PASS {passed} < baseline 185: "
                        "copertura persa o suite parziale")
           EOF
       - name: Upload logs + seriali + screendump

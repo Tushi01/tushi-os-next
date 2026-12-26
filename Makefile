@@ -594,6 +594,44 @@ $(BUILD)/compat/tools-httpd: $(TOOLS_DIR)/tools_httpd.c \
 	$(MUSL_CC) -O2 -s -static -o $@ $(TOOLS_DIR)/tools_httpd.c
 .PHONY: tools
 tools: $(TOOLS_BINS) $(BUILD)/compat/tools-httpd
+# --- SWARM2 track C: real CPython (static musl) (HOTSPOT) ---
+# CPython 3.12.12 official tarball pinned + sha256/MD5-verified
+# into the build cache by
+# tests/linux-compat/python/build-python.sh; no CPython
+# source/binary committed (PSF license, docs/THIRD-PARTY.md).
+# Essential extension modules built in via the committed
+# Setup.local (no dlopen: static binary, declared); stdlib
+# subset (stdlib-files.txt) shipped stored as hash-based
+# .pyc (no zlib) in /usr/lib/python312.zip, found via the
+# compiled-in --prefix=/usr sys.path with no env vars
+# (real os.py landmark + empty lib-dynload dir for
+# getpath). PYTHON_TARBALL=
+# overrides the download for offline/CI caches (checksums
+# still pinned). Proof: M6 self-test runs
+# /bin/python3 /usr/share/python/selftest.py (exit 54).
+# Binary must fit kernel EXEC_IMAGE_MAX (4 MiB) and the
+# zip the TushiFS max file size (4,243,456 B):
+# python-verify asserts both, never a skip.
+PYTHON_DIR := tests/linux-compat/python
+PYTHON_IMAGE_FILES := $(BUILD)/compat/python3 \
+    $(BUILD)/compat/python312.zip \
+    $(BUILD)/compat/python-os-landmark.py
+$(PYTHON_IMAGE_FILES) &: $(PYTHON_DIR)/build-python.sh \
+    $(PYTHON_DIR)/Setup.local $(PYTHON_DIR)/stdlib-files.txt \
+    $(PYTHON_DIR)/shrink_python.py \
+    $(MUSL_TOOLCHAIN_DEPS) | musl-toolchain-check $(BUILD)
+	mkdir -p $(BUILD)/compat
+	MUSL_CC="$(MUSL_CC)" $(PYTHON_DIR)/build-python.sh \
+	    $(BUILD)/compat/python3 $(BUILD)/compat/python312.zip \
+	    $(BUILD)/compat/python-os-landmark.py \
+	    $(BUILD)/python-cache
+.PHONY: python python-verify
+python: $(PYTHON_IMAGE_FILES)
+python-verify: $(PYTHON_IMAGE_FILES) \
+    $(PYTHON_DIR)/verify_python.py | musl-toolchain-check
+	$(PYTHON) $(PYTHON_DIR)/verify_python.py \
+	    $(BUILD)/compat/python3 $(BUILD)/compat/python312.zip \
+	    $(PYTHON_DIR)/stdlib-files.txt
 # --- SWARM track C: real glibc prototype (HOTSPOT: Makefile) ---
 # Apps in tests/linux-compat/glibc/ compiled UNMODIFIED with the
 # host gcc against host glibc (Ubuntu 24.04, glibc 2.39):
@@ -901,14 +939,18 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(BUILD)/compat/musl-tls \
     $(TOOLS_BINS) $(BUILD)/compat/tools-httpd \
     tests/linux-compat/tools/tools-test.sh \
+    $(PYTHON_IMAGE_FILES) $(PYTHON_DIR)/selftest.py \
+    $(PYTHON_DIR)/lib-dynload-keep python-verify \
     $(GLIBC_IMAGE_FILES) glibc-verify
 	# 32 MiB: union tools track D (~2 MiB) + musl-tls M17
 	# filled the 16 MiB default (37 blocks free, M4 FS WRITE /
-	# M5 permtest home-write failed, M6 skipped). With glibc2
-	# track E system binaries/libs added: 3490/8126 blocks
-	# free (mkimage, 2026-12-26) -- no size bump needed.
-	# Headroom for self-test writes (M4 pattern, tools/
-	# busybox/glibc2 workdirs).
+	# M5 permtest home-write failed, M6 skipped). glibc2
+	# track E alone: 3490/8126 blocks free (mkimage,
+	# 2026-12-26); CPython binary+zip add ~5.7 MiB more
+	# (python+tools alone: 2694/8126 free). Union verified
+	# 2026-12-26: 2083/8126 blocks free (~8.1 MiB). Headroom
+	# for self-test writes (M4 pattern, tools/busybox/
+	# glibc2/python workdirs).
 	./$(BUILD)/mkimage --size 32M $@ \
 	    $(BUILD)/apps/hello:/bin/hello \
 	    $(BUILD)/apps/sh:/bin/sh \
@@ -971,6 +1013,11 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(BUILD)/compat/tools/curl:/bin/curl \
     $(BUILD)/compat/tools-httpd:/bin/tools-httpd \
     tests/linux-compat/tools/tools-test.sh:/etc/tools-test.sh \
+    $(BUILD)/compat/python3:/bin/python3 \
+    $(BUILD)/compat/python312.zip:/usr/lib/python312.zip \
+    $(BUILD)/compat/python-os-landmark.py:/usr/lib/python3.12/os.py \
+    $(PYTHON_DIR)/lib-dynload-keep:/usr/lib/python3.12/lib-dynload/.keep \
+    $(PYTHON_DIR)/selftest.py:/usr/share/python/selftest.py \
     $(BUILD)/compat/glibc-hello:/bin/glibc-hello \
     $(BUILD)/compat/glibc-fileio:/bin/glibc-fileio \
     $(BUILD)/compat/glibc-pthread:/bin/glibc-pthread \

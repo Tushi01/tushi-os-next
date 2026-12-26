@@ -378,6 +378,20 @@ int m6_selftest(int level)
         }
     }
     serial_puts("COMPAT-TOOLS-OK\n");
+    /* SWARM2 track C: real CPython 3.12.12, musl static,
+     * essential modules built in (no dlopen), stdlib subset
+     * in /usr/lib/python312.zip. Runs the committed script
+     * (core/json/re/os-io/math/hashlib/subprocess busybox
+     * echo), exit 54. See tests/linux-compat/python/. */
+    if (spawn_wait_caps("/bin/python3", "python3",
+                        "/usr/share/python/selftest.py", 0,
+                        &code) != 0 || code != 54) {
+        klog(LOG_ERROR, "m6", "python3 failed code=%d",
+             (int64_t)code);
+        serial_puts("M6-SELFTEST-FAIL\n");
+        return level;
+    }
+    serial_puts("COMPAT-PYTHON-OK\n");
     task_sleep(2);
 
     /* SWARM track C: real glibc dynamic apps through the real

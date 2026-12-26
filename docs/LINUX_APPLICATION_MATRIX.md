@@ -84,9 +84,8 @@ alias su inode riusato). Limitazioni app: Lua
 `os.execute`/`io.popen` NOT TESTED (shell nativa non
 POSIX); SQLite WAL NOT TESTED (richiede mmap SHARED/shm,
 journal DELETE+synchronous FULL provati), estensioni
-loadable omesse a compile-time. Python: NOT TESTED, non
-tentato (stretch condizionato a chiusura rapida; il lavoro
-lock fcntl lo ha escluso).
+loadable omesse a compile-time. Python: vedi sezione
+CPython sotto (SWARM2 track C).
 
 ## BusyBox reale (upstream, statico musl)
 
@@ -198,6 +197,71 @@ pipe esplicite tar|gzip; -I resta NOT TESTED finche' /bin/sh
 non sara' POSIX (BusyBox ash). git: NOT TESTED,
 non tentato in questo track (priorita' make+tar/gzip+curl
 chiusi bene).
+
+## CPython reale (SWARM2 track C, statico musl)
+
+CPython **3.12.12** ufficiale
+(`https://www.python.org/ftp/python/3.12.12/Python-3.12.12.tgz`,
+SHA-256 `487c908d…79b` pinnato + MD5 ufficiale python.org
+`4fcf63ee…a681`, entrambi verificati a ogni build, PSF
+License: `docs/THIRD-PARTY.md`), cross-build musl statico
+(`-Oz`, niente unwind tables/docstrings; LTO pieno misurato
+piu' grande e lento, non usato) da
+`tests/linux-compat/python/build-python.sh` +
+`Setup.local` (moduli essenziali built-in: `math`, `_json`,
+`_struct`, `_random`, `_bisect`, `_heapq`,
+`_queue`, `_contextvars`, `binascii`, hash built-in
+`_md5/_sha1/_sha2/_sha3/_blake2`, `fcntl`, `select`,
+`_socket`, `_posixsubprocess`). Nessun sorgente/binario
+CPython nel repo: fetch+checksum in `build/python-cache/`
+(`PYTHON_TARBALL=` per cache offline, checksum sempre
+imposti; host build-python 3.12 richiesto, assenza =
+failure rumorosa). Stdlib subset (69 file,
+`stdlib-files.txt`) come zip stored di .pyc hash-based
+(niente zlib, niente compile sorgenti a import) in
+`/usr/lib/python312.zip`, trovato dal `sys.path` compilato
+`--prefix=/usr` senza env var (landmark reali
+`/usr/lib/python3.12/os.py` + dir `lib-dynload/` vuota,
+richiesti da getpath); moduli frozen (`os`, `io`,
+`codecs`, `abc`, `stat`, `posixpath`, `importlib.*`,
+`runpy`, `zipimport`, `site`) nel binario.
+
+| App | Prova | Exit |
+|---|---|---|
+| python3 (`/bin/python3`, 4170192 B) + zip (1512246 B) | interprete vero esegue `/usr/share/python/selftest.py`: str/list/dict/set/classi/ereditarieta'/generatori/eccezioni esatti (PYTHON-CORE-OK), `json` round-trip + `re` search/sub/findall (PYTHON-JSON-RE-OK), `os`/`sys`/`io` file su TushiFS write/read/rename/unlink/listdir + environ/uid/pid (PYTHON-OS-IO-OK), `math`, `hashlib` sha256/md5/sha1 digest esatti, `random` seedato sequenza esatta, `datetime`, `collections` (PYTHON-STDLIB-OK), `subprocess` fork+exec `/bin/busybox echo` stdout catturato (PYTHON-SUBPROCESS-OK); PYTHON-APP-OK, kernel COMPAT-PYTHON-OK | 54 |
+
+Limiti dichiarati: **niente dlopen** (binario statico:
+estensioni C fuori dal set built-in non caricabili);
+assenti `_ssl`/`_hashlib` (niente OpenSSL musl; hashlib
+usa gli hash built-in), `_ctypes` (niente libffi),
+`zlib`/`_bz2`/`_lzma`, `_decimal`, `pyexpat`,
+`unicodedata` (traceback con sorgenti non-ASCII puo'
+fallire), codec CJK, `_sqlite3`, `_tkinter`, `_curses`,
+`readline`, `_dbm`, `_uuid`, `_multiprocessing`,
+`_asyncio`, e per taglia `array`, `cmath`, `_csv`,
+`_pickle`, `_opcode`, `mmap`, `resource`, `termios`,
+`grp`, `_tracemalloc`, `_typing`, `pwd`, `_datetime`
+(`datetime.py` usa il fallback pure-Python `_pydatetime`
+nello zip). Stdlib fuori dal
+subset = `ModuleNotFoundError` onesto; niente
+pip/ensurepip/venv. Taglia: il binario strippato
+(4624848 B) supera il max file TushiFS v1 (4243456 B) e
+l'EXEC_IMAGE_MAX kernel (4 MiB, kernel/process.c),
+niente double-indirect); `shrink_python.py` rimuove le
+pagine intere della copia `initial` dello stato runtime
+(duplicato byte-identico di `_PyRuntime`, letto solo a
+re-inizializzazione in-process dopo Py_Finalize(), mai in
+un interprete single-run: costo dichiarato nello script),
+split del PT_LOAD RW con zero-fill del loader; risultato
+4170192 B, asserito da `make python-verify`. Fix kernel
+guidati: stack main 32->256 KiB (CPython overflowava in
+startup) e tracking frame per-processo riusa slot liberati
+(churn mmap/munmap esauriva gli 8192 slot -> ENOMEM con
+frame liberi) e warmup scratch exec anche a +2 MiB
+(prima immagine main >2 MiB: 1 frame PT kernel
+trattenuto = leak apparente); immagine disco 16->32 MiB. L'installer
+non copia python3/zip nel sistema installato (lista file
+fissa): binario di prova sul disco live/test.
 
 ## App glibc dinamiche (track C, gcc host, ld-linux reale)
 

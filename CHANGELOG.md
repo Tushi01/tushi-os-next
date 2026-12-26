@@ -1,5 +1,31 @@
 # Changelog — Tushi OS NEXT
 
+## SWARM2 track C: CPython reale musl (integrato su main glibc2 4aa7c5c, 2026-12-26)
+- CPython 3.12.12 ufficiale non modificato, statico musl,
+  tarball pinnato SHA-256+MD5 (`tests/linux-compat/python/`,
+  niente blob nel repo, PSF in docs/THIRD-PARTY.md); moduli
+  essenziali built-in via Setup.local (niente dlopen,
+  dichiarato), stdlib subset (69 file) in
+  `/usr/lib/python312.zip`.
+- Prova M6 `/bin/python3 /usr/share/python/selftest.py`
+  exit 54, `COMPAT-PYTHON-OK`: core/json/re/os-io/math/
+  hashlib/random/datetime/collections, subprocess BusyBox.
+- Kernel guidato: stack main 32->256 KiB, proc_track riusa
+  slot liberi, warmup exec +2 MiB (immagini >2 MiB).
+- Integrazione union (rebase --onto) su main `4aa7c5c`
+  (glibc2 track E su tools/M17 `30692cc`): conflitti
+  ci.yml/Makefile/TESTING/docs risolti union, nessuna
+  feature/test perso. disk.img resta 32 MiB: 2083/8126
+  blocchi liberi (~8,1 MiB, mkimage 2026-12-26).
+- Baseline union: host 1040 PASS (verificato locale, 17
+  suite, 0 FAIL), boot 185/0/0 (184 glibc2/tools/M17 +1
+  check CPython). Boot mirato locale (contesa swarm):
+  COMPAT-TOOLS-OK, PYTHON-*/COMPAT-PYTHON-OK (python3
+  exit 54), GLIBC-DLOPEN-OK exit 54, GLIBC-SYSCALL-OK
+  exit 55; suite boot completa 185 NOT TESTED in locale
+  (timeout mirato durante glibc-pthread2), gate CI. Limiti in matrice (dlopen assente,
+  shrink Py_Finalize, installer non copia python3/zip).
+
 ## SWARM2 track E glibc2 integrato su tools/M17 (30692cc, 2026-12-26)
 - Rebase union dei 6 commit glibc2 (base vecchia 294669c) su
   30692cc (track D tool su main M17): conflitti ci.yml

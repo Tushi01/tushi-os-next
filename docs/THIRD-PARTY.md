@@ -177,6 +177,39 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
   unmodified Ubuntu 24.04 packages libc6, libacl1,
   libattr1, sed, grep, coreutils, mawk).
 
+## CPython 3.12.12 (userspace test binary, build-time fetch)
+
+- What: the real CPython interpreter (`/bin/python3` in the
+  disk image) plus a stdlib subset
+  (`/usr/lib/python312.zip`, stored zip, file list in
+  `tests/linux-compat/python/stdlib-files.txt`), built
+  musl-static with essential extension modules built in
+  (`tests/linux-compat/python/Setup.local`; no dlopen, no
+  OpenSSL/ctypes/zlib — declared in
+  `docs/LINUX_APPLICATION_MATRIX.md`) by
+  `tests/linux-compat/python/build-python.sh`.
+- Provenance: official tarball
+  `https://www.python.org/ftp/python/3.12.12/Python-3.12.12.tgz`,
+  SHA-256
+  `487c908ddf4097a1b9ba859f25fe46d22ccaabfb335880faac305ac62bffb79b`
+  pinned in the build script and verified on every build,
+  together with the official MD5
+  `4fcf63eed7dd8dd3f0d00cfd5921a681` published on
+  `https://www.python.org/downloads/release/python-31212/`.
+  `PYTHON_TARBALL=/path` supplies a pre-fetched tarball for
+  offline/CI caches; both checksums are still enforced.
+- Not committed: no CPython source or binary is in this
+  repository; fetch, extraction and build happen in
+  `build/python-cache/` at build time.
+- License: Python Software Foundation License (PSF License
+  Agreement, permissive; full text in the fetched tarball
+  `LICENSE`). `make release` ships this file next to the
+  images; redistribution of a built disk image containing
+  `/bin/python3` and the stdlib zip must retain the PSF
+  copyright/license notice, which this entry records. The
+  self-test script `tests/linux-compat/python/selftest.py`
+  is ours.
+
 Everything else in the tree (kernel, bootloader, ld-tushi,
 libtushilinux, drivers, apps) is original code under the
 repository LICENSE (GPL-3.0).

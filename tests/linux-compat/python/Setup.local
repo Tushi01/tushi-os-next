@@ -1,0 +1,79 @@
+# CPython module set for Tushi OS NEXT (SWARM2 track C):
+# essential extension modules built IN (static, no dlopen --
+# a static musl binary cannot dlopen; declared in
+# docs/LINUX_APPLICATION_MATRIX.md). Copied verbatim to
+# Modules/Setup.local in the fetched tree by build-python.sh.
+# Everything not listed here and not in Setup.bootstrap is
+# disabled below: no _ssl/_hashlib (no OpenSSL for musl),
+# no _ctypes (no libffi), no zlib/_bz2/_lzma (no musl libs;
+# stdlib zip is therefore stored, not deflated), no
+# _decimal/pyexpat/unicodedata/CJK codecs (size: TushiFS
+# max file 4,243,456 B), no _sqlite3/_tkinter/_curses/
+# readline/_dbm/_gdbm/_uuid/_multiprocessing/_asyncio.
+# Size cuts (binary must fit TushiFS 4,243,456 B; see
+# shrink_python.py): array, cmath, _csv, _pickle, _opcode,
+# mmap, resource, termios, grp absent; _datetime absent
+# (datetime.py pure-Python fallback; also keeps the binary
+# under the kernel EXEC_IMAGE_MAX of 4 MiB).
+# Bootstrap extras also disabled for size: _tracemalloc,
+# _typing, pwd (faulthandler cannot: core references it).
+*static*
+_json _json.c
+_random _randommodule.c
+_struct _struct.c
+math mathmodule.c
+binascii binascii.c
+_md5 md5module.c -I$(srcdir)/Modules/_hacl/include _hacl/Hacl_Hash_MD5.c -D_BSD_SOURCE -D_DEFAULT_SOURCE
+_sha1 sha1module.c -I$(srcdir)/Modules/_hacl/include _hacl/Hacl_Hash_SHA1.c -D_BSD_SOURCE -D_DEFAULT_SOURCE
+_sha2 sha2module.c -I$(srcdir)/Modules/_hacl/include Modules/_hacl/libHacl_Hash_SHA2.a
+fcntl fcntlmodule.c
+_posixsubprocess _posixsubprocess.c
+select selectmodule.c
+_socket socketmodule.c
+_bisect _bisectmodule.c
+_contextvars _contextvarsmodule.c
+_heapq _heapqmodule.c
+_queue _queuemodule.c
+_sha3 sha3module.c -I$(srcdir)/Modules/_hacl/include _hacl/Hacl_Hash_SHA3.c -D_BSD_SOURCE -D_DEFAULT_SOURCE
+_blake2 _blake2/blake2module.c _blake2/blake2b_impl.c _blake2/blake2s_impl.c
+*disabled*
+_asyncio
+_lsprof
+_xxsubinterpreters
+_xxinterpchannels
+_zoneinfo
+audioop
+_statistics
+_decimal
+zlib
+pyexpat
+_elementtree
+_codecs_cn
+_codecs_hk
+_codecs_iso2022
+_codecs_jp
+_codecs_kr
+_codecs_tw
+_multibytecodec
+unicodedata
+spwd
+syslog
+_posixshmem
+_multiprocessing
+_ctypes
+_uuid
+xxlimited
+xxlimited_35
+array
+_csv
+_opcode
+_pickle
+cmath
+grp
+mmap
+resource
+termios
+_datetime
+_tracemalloc
+_typing
+pwd
