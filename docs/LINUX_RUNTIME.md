@@ -123,7 +123,7 @@ suo SA_RESTORER.
 
 glibc provata solo per le app nominate sotto (track C);
 MAP_SHARED vero su file regolare M16 (page cache, writeback
-msync/munmap/exec/exit; anon/FIXED ENOSYS, oltre EOF zeri
+msync/munmap/exec/exit; MAP_SHARED anon e MAP_SHARED|FIXED ENOSYS (MAP_FIXED privato implementato), oltre EOF zeri
 non SIGBUS, read/write incoerenti fino a writeback, shm
 POSIX su file /tmp/.shm-* persistente) e su memfd (shm
 nativo vero, M20; prot non enforced: mapping sempre RW+NX,
@@ -132,7 +132,9 @@ process-shared (frame fisico, mutex pshared provato),
 robust list
 memorizzata mai percorsa (owner-death non recuperata); niente
 setuid/setgid memorizzati mai onorati, uid/gid unici (euid=uid), niente
-supplementary groups reali, getrandom non crittografico, clock
+supplementary groups reali, getrandom DRBG con forza
+condizionale (RDSEED/RDRAND se CPUID li dichiara, altrimenti
+weak-jitter dichiarato NON CSPRNG: SECURITY.md), clock
 monotonic a tick 10 ms, fd max 32 per processo, path max 127
 char, stack main 256 KiB fisso, MAP_FIXED solo in arena mmap e
 finestra brk (dichiarato), hint mmap ignorato, mmap file MAP_PRIVATE =
@@ -191,7 +193,8 @@ auxv (AT_PHDR/ENTRY/BASE/RANDOM/HWCAP/PAGESZ/UID...; niente
 AT_SYSINFO_EHDR: nessun vDSO, glibc ricade sulle syscall,
 provato), arch_prctl SET_FS, set_tid_address,
 set_robust_list, prlimit64, sched_getaffinity (CPU 0),
-getrandom (non crypto), statx/faccessat2 presenti.
+getrandom (DRBG, sorgente seed condizionale dichiarata in
+SECURITY.md), statx/faccessat2 presenti.
 
 Fix guidati da glibc (track C): mmap accetta
 MAP_DENYWRITE/MAP_EXECUTABLE/MAP_LOCKED (prima EINVAL:

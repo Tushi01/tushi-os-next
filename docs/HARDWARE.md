@@ -1,9 +1,14 @@
 # Hardware compatibility list (HCL)
 
 Honest scope: everything below is proven **only in QEMU (q35 +
-OVMF)** by `make test`. Real hardware is **NOT TESTED** — no claim
-in this file applies to a physical machine until Tushi boots it
-there and reports back.
+OVMF)** by `make test`, except the one real-hardware row at the
+bottom: first boot on ASUS X541U from USB (2026-12-26, photo:
+identity screen, RAM 7962 MiB, TASKS 2, TICKS 56 — static
+screen, the counter is frozen in the drawing and does not prove
+a live timer). That proves UEFI bootloader + kernel start + GOP
+framebuffer + RAM map on that machine only; desktop from USB,
+xHCI/USB mass-storage, input and storage on real hardware are
+**NOT TESTED**.
 
 | Device | Driver | Status | Proof |
 |---|---|---|---|
@@ -26,13 +31,21 @@ there and reports back.
 | GPU acceleration | — | PLANNED | software rendering on GOP fb |
 | Secure Boot | scripts/secure-boot-test.sh | IMPLEMENTED+TESTED (QEMU/OVMF, test key) | signed bootloader boots, unsigned refused (M11 fase 3); production key/MOK enrollment on real hardware NOT TESTED |
 | Hardware report (CPU/RAM/ACPI/PCI+driver) | kernel/hwinfo.c, shell `hwinfo` | IMPLEMENTED+TESTED (QEMU) | HWREPORT/HWREPORT-OK at boot and from shell |
-| Real hardware (any) | — | **NOT TESTED** | QEMU only so far; first-boot procedure in docs/REAL-HARDWARE-PLAN.md |
+| Real hardware: ASUS X541U (USB boot) | bootloader + kernel + GOP | **TESTED (limited)** | 2026-12-26 photo: identity screen, RAM 7962 MiB; desktop/xHCI/input/storage on real hardware NOT TESTED; any other machine NOT TESTED |
 | Wi-Fi, Bluetooth, printers, etc. | — | PLANNED | — |
 
-Networking stack scope: Ethernet, ARP, IPv4 (no fragmentation
-reassembly), ICMP echo, UDP, DHCP client, DNS A queries, TCP
-client (single connection at a time in the self-test path).
-No IPv6, no TLS, no TCP server API yet — declared, not hidden.
+Networking stack scope (M17): Ethernet, ARP, IPv4 (no
+fragmentation reassembly), ICMP echo, UDP, DHCP client, DNS A
+queries, persistent external TCP client (max 8 connections) and
+UDP endpoints (max 8) over virtio-net, plus full local loopback
+TCP/UDP between processes (listen/accept local). TLS 1.3 is
+userspace (mbedTLS + curl HTTPS, verified only against the
+local harness peer; real Internet egress NOT TESTED). No IPv6,
+no external TCP listen: bind to the external IP + listen is
+refused EOPNOTSUPP, and — known limit — listen on wildcard
+0.0.0.0 succeeds but is silently unreachable from outside
+(local connects only; no wire endpoint for TCP listeners).
+Declared, not hidden.
 
 Storage scope: VirtIO-blk, AHCI and NVMe are polling, one request
 at a time, bounce-buffer DMA; no disk IRQ is routed (declared).

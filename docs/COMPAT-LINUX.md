@@ -1,6 +1,6 @@
 # Compatibilita' Linux — copertura (M13-M20, audit swarm2 G)
 
-> Stati aggiornati SWARM3 track B git integrato (rebase union) su f905c62 track F curl HTTPS su 350b7e3 hardening su main 6859b6f (=1a91b65 SWARM3 track A timestamp +3 fix CI PR19) su 442e894 WAYLAND2 su main 24cfd08 (CPython/glibc2/tools/M17, 2026-12-26, host 1103/boot 195, M16+audit G+M17+tools+glibc2+CPython+wayland2+timestamps+hardening+curl-https+git inclusi; HTTPS solo vs peer locale, Internet reale e trasporto git remoto NOT TESTED);
+> Stati aggiornati SWARM3 track B git integrato (rebase union) su f905c62 track F curl HTTPS su 350b7e3 hardening su main 6859b6f (=1a91b65 SWARM3 track A timestamp +3 fix CI PR19) su 442e894 WAYLAND2 su main 24cfd08 (CPython/glibc2/tools/M17, 2026-12-26, host 1103/boot 197, M16+audit G+M17+tools+glibc2+CPython+wayland2+timestamps+hardening+curl-https+git+cairo+installer inclusi; HTTPS solo vs peer locale, Internet reale e trasporto git remoto NOT TESTED);
 > tabella M13-M20 in docs/DEVELOPMENT_STATUS.md.
 > Tabella syscall completa: docs/LINUX_SYSCALL_STATUS.md;
 > stato generale: docs/LINUX_COMPATIBILITY_STATUS.md.
@@ -108,8 +108,8 @@ provato dalle app musl dinamiche nominate.
 - **mmap** anonima e file-backed privata (copia pinata sul
   refcount, niente write-back; `MAP_SHARED` vero su memfd
   (M20) e su file regolare (M16: page cache, writeback
-  msync/munmap/exec/exit, shm POSIX; anon/FIXED = `ENOSYS`
-  dichiarato), `MAP_FIXED`/`MAP_FIXED_NOREPLACE` in arena e
+  msync/munmap/exec/exit, shm POSIX; MAP_SHARED anon e MAP_SHARED|FIXED = `ENOSYS`
+  dichiarati, MAP_FIXED privato implementato), `MAP_FIXED`/`MAP_FIXED_NOREPLACE` in arena e
   finestra brk (M13; fixed alto non avvelena il bump: plain
   mmap fa hole-search, musl-review), **mprotect** reale incl.
   `PROT_NONE` (W+X rifiutata), **madvise** DONTNEED/FREE reali,
@@ -120,7 +120,7 @@ provato dalle app musl dinamiche nominate.
 - **cwd/dirfd reali (M12)** con identita inode+generation,
   rename replace in-place, truncate/ftruncate,
   fsync/fdatasync, umask+mode, statx, readlink EINVAL,
-  waitid, prctl minimo. Symlink/hardlink: EPERM onesto.
+  waitid, prctl minimo. Symlink veri (M14); hardlink: EPERM onesto.
 
 ## Tabella syscall (estratto; default = `-ENOSYS`)
 
@@ -153,7 +153,8 @@ provato dalle app musl dinamiche nominate.
 | 72 | fcntl | SUPPORTATA+TESTATA | vedi fd |
 | 79/80/81 | getcwd/chdir/fchdir | SUPPORTATA+TESTATA | cwd condivisa tra thread con identita inode+generation, ENOENT se sostituita/rimossa |
 | 83/84/87/258/263 | mkdir/rmdir/unlink(+at) | SUPPORTATA+TESTATA | dirfd reali, mode/umask |
-| 102/104/105/106/107/108 | get/set uid/gid | IMPLEMENTATA NON TESTATA | setuid root-only |
+| 102/107 | getuid/geteuid | SUPPORTATA+TESTATA | =uid, niente euid separato (musl-hello check 6) |
+| 104/105/106/108 | getgid/setuid/setgid/getegid | IMPLEMENTATA NON TESTATA | getegid =gid; setuid/setgid root-only |
 | 158 | arch_prctl | SUPPORTATA+TESTATA | SET_FS/GET_FS (TLS clone) |
 | 202 | futex | SUPPORTATA+TESTATA | wait/wake privati + process-shared M16 |
 | 217 | getdents64 | SUPPORTATA+TESTATA | /bin elencato |
@@ -169,5 +170,8 @@ provato dalle app musl dinamiche nominate.
 | 318 | getrandom | SUPPORTATA+TESTATA | DRBG HMAC-SHA256, seed RDSEED/RDRAND o weak-jitter dichiarato (SECURITY.md); musl-hardening exit 56 |
 | altro | — | NON IMPLEMENTATA | `-ENOSYS` (provato con 999) |
 
-Path relativi/cwd/dirfd TushiFS; niente `/proc`, `/dev`, symlink. Socket
-Linux: **non implementati** (lo stack di rete M9 resta nativo).
+Path relativi/cwd/dirfd TushiFS con `/proc` e `/dev` virtuali e
+symlink veri (M14; hardlink EPERM). Socket Linux AF_UNIX/AF_INET
+implementati e testati (track D/M17, vedi tabella completa in
+LINUX_SYSCALL_STATUS.md); listen TCP esterno assente (wildcard
+0.0.0.0 riesce ma irraggiungibile dall'esterno, limite noto).

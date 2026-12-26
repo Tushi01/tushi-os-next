@@ -18,6 +18,9 @@ Stato SWARM3 track C stack cairo/fontconfig integrato
 TESTED): app nominata in LINUX_APPLICATION_MATRIX.md.
 Baseline: host 1103 PASS (18 suite), boot 196/0/0
 (195 a00a587 +1 check cairo COMPAT-CAIRO-OK).
+SWARM3 track D installer sistema completo integrato:
+baseline host 1103 PASS (18 suite), boot 197/0/0
+(196 +1 check installed-linux INSTALLED-LINUX-OK).
 Dettaglio syscall:
 `docs/LINUX_SYSCALL_STATUS.md`. Runtime: `docs/LINUX_RUNTIME.md`.
 App nominate: `docs/LINUX_APPLICATION_MATRIX.md`.
@@ -187,8 +190,9 @@ host 969, boot 162 (storico; corrente 1037/182).
   /usr/bin/sh->../../bin/sh, /usr/lib/libc.so->../../lib/libc.so.
 - **/dev virtuale** (overlay VFS, namespace read-only EROFS):
   null (EOF/discard), zero (zeri/discard), full (zeri in
-  lettura, ENOSPC in scrittura), random/urandom (xorshift
-  non-crypto dichiarato, stessa classe di getrandom), tty =
+  lettura, ENOSPC in scrittura), random/urandom (stesso DRBG HMAC-SHA256 di getrandom:
+  seed RDSEED/RDRAND se CPUID li dichiara, altrimenti
+  weak-jitter dichiarato NON CSPRNG, SECURITY.md), tty =
   console seriale COM1 (stesso ring/lock di fd 0/1/2,
   TIOCGWINSZ 80x24, FIONREAD, O_NONBLOCK; niente termios:
   TCGETS ENOTTY, isatty vero (musl sonda TIOCGWINSZ), TCGETS ENOTTY, dichiarato). Major/minor Linux,
@@ -342,7 +346,8 @@ non modificati exit 0 sulle invocazioni nominate, dettaglio
 LINUX_RUNTIME.md e LINUX_APPLICATION_MATRIX.md); TCP/UDP/DNS/
 TLS esterni provati vs peer harness (M17, musl-net/musl-tls),
 Internet reale/slirp egress NOT TESTED, listen TCP esterno
-EOPNOTSUPP; niente hardlink
+assente (IP esterno EOPNOTSUPP; wildcard 0.0.0.0 riesce ma
+irraggiungibile dall'esterno in silenzio, limite noto); niente hardlink
 (EPERM), /proc senza self/exe, self/fd, self/maps, self/environ
 (ENOENT onesto), snapshot proc a open, tty senza termios (isatty
 vero (musl sonda TIOCGWINSZ), TCGETS ENOTTY),
@@ -351,13 +356,16 @@ setuid/setgid memorizzati mai onorati, job control parziale M16 (niente termios/
 controlling-tty per sessione ne' SIGHUP a gruppo orfano,
 stop solo personality Linux, WNOWAIT EINVAL),
 SA_RESTART (EINTR), COW (fork eager), MAP_SHARED|ANON e
-SHARED|FIXED ENOSYS, MAP_SHARED solo file regolari max
-4MiB/8 mapping, munmap shared solo whole-mapping, oltre
+MAP_SHARED|FIXED ENOSYS (MAP_FIXED privato implementato),
+MAP_SHARED solo file regolari max 4MiB, cap 8 = solo
+mapping MAP_SHARED file/processo, munmap shared solo whole-mapping, oltre
 EOF zeri invece di SIGBUS, read/write non coerenti con
 pagine shared dirty fino a writeback, shm in /tmp persiste
 a reboot e /dev/shm non listabile, niente birth time,
 gruppi supplementari, euid separato,
-getrandom/AT_RANDOM non crittografici (SECURITY.md), fd max
+getrandom/AT_RANDOM da DRBG con forza condizionale alla
+sorgente seed (RDSEED/RDRAND crittografica dichiarata,
+weak-jitter NON CSPRNG senza RNG hardware: SECURITY.md), fd max
 32, path max 127, execve
 argv/envp max 32+32 stringhe / 8 KiB totali, ioctl termios
 TCGETS = ENOTTY (isatty vero (musl sonda TIOCGWINSZ), TCGETS ENOTTY sulla seriale), fd aperto su file

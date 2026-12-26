@@ -651,6 +651,24 @@ int m12_main(long *sp)
     CHECK(S6(LX_SYS_RENAMEAT2, dfd, (long)"f2b", dfd, (long)"f2", 0,
              0) == 0,
           179);
+    /* renameat (264) direct: dirfd form, AT_FDCWD form,
+     * missing source ENOENT, bad dirfd EBADF */
+    CHECK(S6(LX_SYS_RENAMEAT, dfd, (long)"f2", dfd, (long)"f2r", 0,
+             0) == 0,
+          185);
+    CHECK(S6(LX_SYS_NEWFSTATAT, dfd, (long)"f2r", (long)&st, 0, 0,
+             0) == 0 &&
+              st.st_size == 3,
+          186);
+    CHECK(S6(LX_SYS_RENAMEAT, LX_AT_FDCWD, (long)"f2r",
+             LX_AT_FDCWD, (long)"f2", 0, 0) == 0,
+          187);
+    CHECK(S6(LX_SYS_RENAMEAT, dfd, (long)"non-esiste", dfd,
+             (long)"f2x", 0, 0) == -LX_ENOENT,
+          188);
+    CHECK(S6(LX_SYS_RENAMEAT, 999, (long)"f2", dfd, (long)"f2x", 0,
+             0) == -LX_EBADF,
+          189);
     CHECK(S6(265, dfd, (long)"f2", dfd, (long)"link1", 0, 0) ==
               -LX_EPERM,
           180); /* linkat */
