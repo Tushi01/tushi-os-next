@@ -1,7 +1,7 @@
 # Linux syscall status (x86-64)
 
 Audit M12 su main M11 `1479350`, aggiornato M13-M20 +
-SWARM3 track B git integrato (rebase union) su f905c62 track F curl HTTPS su 350b7e3 hardening su main 6859b6f (=1a91b65 SWARM3 track A timestamp +3 fix CI PR19) su 442e894 WAYLAND2 su main 24cfd08 (CPython/glibc2/tools/M17, M16+audit G+M17+tools+glibc2+CPython+wayland2+timestamps+hardening+curl-https+git, 2026-12-26, host 1103/boot 195): app di prova `linux-m12` (exit 13),
+SWARM3 track B git integrato (rebase union) su f905c62 track F curl HTTPS su 350b7e3 hardening su main 6859b6f (=1a91b65 SWARM3 track A timestamp +3 fix CI PR19) su 442e894 WAYLAND2 su main 24cfd08 (CPython/glibc2/tools/M17, M16+audit G+M17+tools+glibc2+CPython+wayland2+timestamps+hardening+curl-https+git+cairo+installer sistema completo, 2026-12-26, host 1103/boot 197): app di prova `linux-m12` (exit 13),
 `musl-userspace` (exit 46, FHS/dev/proc/symlink) +
 `linux-posix`/`linux-hello`/`linux-dynamic` + app musl nominate
 (statiche exit 31-37, dinamiche 41-45, vedi
@@ -25,7 +25,7 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 | 6 | lstat | IMPLEMENTATA+TESTATA | link finale non seguito (M14), S_IFLNK+size target | ENOENT | musl-userspace/linux-m12 |
 | 7 | poll | IMPLEMENTATA+TESTATA | POLLIN/OUT/HUP/ERR/NVAL | EFAULT EINTR EINVAL | linux-posix |
 | 8 | lseek | IMPLEMENTATA+TESTATA | pipe/console ESPIPE | EBADF EINVAL ESPIPE | linux-posix |
-| 9 | mmap | IMPLEMENTATA+TESTATA | anon+file MAP_PRIVATE (copia); MAP_FIXED/NOREPLACE in arena+finestra brk (M13, segmenti ld-musl); DENYWRITE/EXECUTABLE/LOCKED accettati (track C); MAP_SHARED su memfd (Wayland) e su file regolare vero (M16: page cache kernel per (path,inode), frame condivisi tra processi, writeback msync/munmap/exec/exit cappato a size corrente, max 4MiB/8 mapping, PROT_WRITE richiede fd scrivibile EACCES, solo file regolari ENODEV); SHARED anon/FIXED ENOSYS dichiarato; hint ignorato; flag ignoti EINVAL | EINVAL ENOMEM EBADF EEXIST ENOSYS EACCES ENODEV | musl-dyn-*/musl-jobctl |
+| 9 | mmap | IMPLEMENTATA+TESTATA | anon+file MAP_PRIVATE (copia); MAP_FIXED/NOREPLACE in arena+finestra brk (M13, segmenti ld-musl); DENYWRITE/EXECUTABLE/LOCKED accettati (track C); MAP_SHARED su memfd (Wayland) e su file regolare vero (M16: page cache kernel per (path,inode), frame condivisi tra processi, writeback msync/munmap/exec/exit cappato a size corrente, max 4MiB/8 mapping, PROT_WRITE richiede fd scrivibile EACCES, solo file regolari ENODEV); MAP_FIXED/NOREPLACE privato implementato (arena+finestra brk, fuori EINVAL); MAP_SHARED anon ENOSYS e MAP_SHARED|FIXED ENOSYS dichiarati; cap 8 = solo mapping MAP_SHARED file/processo (non mmap privati/memfd); hint senza FIXED ignorato; oltre EOF MAP_SHARED zeri, niente SIGBUS; flag ignoti EINVAL | EINVAL ENOMEM EBADF EEXIST ENOSYS EACCES ENODEV | musl-dyn-*/musl-jobctl |
 | 10 | mprotect | IMPLEMENTATA+TESTATA | incl PROT_NONE; W+X EINVAL | EINVAL ENOMEM | linux-posix |
 | 11 | munmap | IMPLEMENTATA+TESTATA | arena mmap + finestra brk; parziale ok; MAP_SHARED solo whole-mapping con writeback (parziale EINVAL dichiarato M16) | EINVAL | musl-*/musl-jobctl |
 | 12 | brk | IMPLEMENTATA+TESTATA | fallimento ritorna break vecchio | - | linux-hello |
@@ -58,7 +58,7 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 | 46/47 | sendmsg/recvmsg | IMPLEMENTATA+TESTATA | iov<=64; ancillary generico EINVAL dichiarato (controllen azzerato in recv), eccetto SCM_RIGHTS di un memfd su connessione Wayland -> shm id nativo al desktop (dichiarato, docs/WAYLAND.md) | EINVAL EFAULT | musl-inet/musl-wayland |
 | 48 | shutdown | IMPLEMENTATA+TESTATA | RD scarta rx/EOF, WR EOF al peer + EPIPE in send | ENOTCONN EINVAL | musl-unix/musl-inet |
 | 49 | bind | IMPLEMENTATA+TESTATA | unix: path canonicalizzato (parent symlink), lstat: esistente o symlink dangling = EADDRINUSE (target mai creato, audit G), file VFS creato 0777&~umask con identity inode+generation registrata (stat regolare, niente inode socket in TushiFS dichiarato), abstract senza file; inet loopback/0.0.0.0/IP proprio, porta effimera, <1024 EACCES non-root | EADDRINUSE EADDRNOTAVAIL EACCES | musl-unix/musl-inet |
-| 50 | listen | IMPLEMENTATA+TESTATA | backlog 1..16 locale (loopback/wildcard), connect oltre backlog blocca/EAGAIN nonblock; listen su IP esterno EOPNOTSUPP dichiarato (TCP esterno solo client M17) | EINVAL EOPNOTSUPP | musl-unix/musl-inet |
+| 50 | listen | IMPLEMENTATA+TESTATA | backlog 1..16 locale (loopback/wildcard), connect oltre backlog blocca/EAGAIN nonblock; listen su IP esterno EOPNOTSUPP dichiarato (TCP esterno solo client M17); LIMITE NOTO: listen su wildcard 0.0.0.0 riesce ma e' irraggiungibile dall'esterno in silenzio (nessun endpoint wire per listener TCP: raggiungibile solo da connect locali, a differenza dell'IP esterno che rifiuta onesto) — fix proposto: EOPNOTSUPP anche per wildcard finche' listen esterno non esiste, oppure endpoint wire vero | EINVAL EOPNOTSUPP | musl-unix/musl-inet |
 | 51/52 | getsockname/getpeername | IMPLEMENTATA+TESTATA | unix path/abstract, inet ip:porta; truncamento con len vera | ENOTCONN EFAULT | musl-unix/musl-inet |
 | 53 | socketpair | IMPLEMENTATA+TESTATA | AF_UNIX stream/dgram | EAFNOSUPPORT EPROTOTYPE | musl-epoll |
 | 54/55 | setsockopt/getsockopt | IMPLEMENTATA+TESTATA | SOL_SOCKET REUSEADDR/KEEPALIVE/BROADCAST/PRIORITY/RCVLOWAT/SNDLOWAT/LINGER(0=RST in close)/TYPE/DOMAIN/PROTOCOL/ERROR/RCVBUF/SNDBUF (memorizzati, ring fissi dichiarati)/RCVTIMEO/SNDTIMEO veri; IPPROTO_IP TTL/TOS applicati sul filo; IPPROTO_TCP NODELAY/MAXSEG/KEEPIDLE/KEEPINTVL/KEEPCNT (timing keepalive memorizzati, niente probe dichiarati); resto ENOPROTOOPT | ENOPROTOOPT EINVAL | musl-inet/musl-net |
@@ -90,11 +90,11 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 | 87 | unlink | IMPLEMENTATA+TESTATA | dir EISDIR; symlink unlinkato se stesso; sticky EPERM; virtuale EROFS | ENOENT EACCES EISDIR EPERM EROFS | musl-userspace/linux-m12 |
 | 89 | readlink | IMPLEMENTATA+TESTATA | target vero (anche /proc/self->pid); non-link EINVAL | ENOENT EINVAL | musl-userspace/linux-m12 |
 | 95 | umask | IMPLEMENTATA+TESTATA | condivisa tra thread, ereditata fork/exec |  | linux-m12 |
-| 102 | getuid | IMPLEMENTATA NON TESTATA |  | - | - |
+| 102 | getuid | IMPLEMENTATA+TESTATA | uid reale del task |  | musl-hello (check 6, =1000) |
 | 104 | getgid | IMPLEMENTATA NON TESTATA |  | - | - |
 | 105 | setuid | IMPLEMENTATA NON TESTATA | root only, drop irreversibile, caps azzerate | EPERM EINVAL | - |
 | 106 | setgid | IMPLEMENTATA NON TESTATA | root only | EPERM EINVAL | - |
-| 107 | geteuid | IMPLEMENTATA NON TESTATA | =uid (niente euid separato) |  | - |
+| 107 | geteuid | IMPLEMENTATA+TESTATA | =uid (niente euid separato; fallthrough 102/107 nel dispatch) |  | musl-hello (check 6, =1000) |
 | 108 | getegid | IMPLEMENTATA NON TESTATA | =gid |  | - |
 | 109 | setpgid | IMPLEMENTATA+TESTATA | self/figlio, stessa sessione, session leader EPERM, figlio exec EACCES, gruppo target esistente stessa sessione o nuovo (M16) | ESRCH EPERM EACCES EINVAL | musl-jobctl |
 | 110 | getppid | IMPLEMENTATA NON TESTATA |  | - | - |
@@ -134,8 +134,9 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 | 292 | dup3 | IMPLEMENTATA+TESTATA | O_CLOEXEC | EINVAL EBADF | linux-posix |
 | 293 | pipe2 | IMPLEMENTATA+TESTATA | NONBLOCK/CLOEXEC | EINVAL | linux-posix |
 | 302 | prlimit64 | IMPLEMENTATA+TESTATA | get+set veri (M13): NOFILE enforcement EMFILE, AS per-mmap, STACK memorizzato (stack main fisso dichiarato); soft>hard EINVAL, raise hard non-root EPERM, NOFILE hard>32 EINVAL; altri pid ESRCH | ESRCH EINVAL EPERM EFAULT | musl-syscall/linux-m12 |
+| 264 | renameat | IMPLEMENTATA+TESTATA | dirfd reali + AT_FDCWD, stesso percorso di renameat2 flags 0 (replace, rename sul link, sticky EPERM); dirfd invalido EBADF, sorgente assente ENOENT | ENOENT EISDIR ENOTDIR ENOTEMPTY EINVAL EPERM EBADF | linux-m12 (check 49 dirfd, 185-189 AT_FDCWD/ENOENT/EBADF, hostile-fd) |
 | 316 | renameat2 | IMPLEMENTATA+TESTATA | flags 0 (flags != 0 EINVAL dichiarato); rename sul link, replace symlink, sticky EPERM src/dst | ENOENT EISDIR ENOTDIR ENOTEMPTY EINVAL EPERM | musl-userspace/linux-m12 |
-| 318 | getrandom | IMPLEMENTATA+TESTATA | NON crittografico dichiarato | EINVAL EFAULT | linux-hello |
+| 318 | getrandom | IMPLEMENTATA+TESTATA | DRBG HMAC-SHA256 (kernel/random.c): seed 256 bit RDSEED se CPUID leaf7 EBX.18, altrimenti RDRAND se leaf1 ECX.30 (classe crittografica, fiducia CPU/host dichiarata); senza RNG hardware weak-jitter TSC dichiarato NON CSPRNG (stima <=16 bit, SECURITY.md). Classe dichiarata a boot `RANDOM source=...`; stessa sorgente /dev/random/urandom/AT_RANDOM; GRND_RANDOM/NONBLOCK stessa sorgente, len>1MiB EINVAL | EINVAL EFAULT | linux-hello/musl-hardening (exit 56) |
 | 326 | copy_file_range | IMPLEMENTATA+TESTATA | copia vera solo file regolari TushiFS (/dev//proc EINVAL, audit G) pread/pwrite su fd pinnati; offset NULL usa/avanza, espliciti aggiornati in place; flags!=0 EINVAL; overlap stesso inode EINVAL; append+offset esplicito EBADF; cap 1 MiB/chiamata dichiarato (short count); offset >1 GiB EFBIG, overlap overflow-free | EINVAL EBADF EISDIR EFAULT EFBIG | glibc-fileio |
 | 332 | statx | IMPLEMENTATA+TESTATA | mask basic completa incl. atime/mtime/ctime veri (btime non memorizzato, fuori mask), AT_EMPTY_PATH, NOFOLLOW vero, SYNC_AS_STAT/FORCE_SYNC/DONT_SYNC accettati, stx_rdev per char dev | ENOENT EINVAL | musl-userspace/linux-m12/musl-timestamps |
 | 81 | fchdir | IMPLEMENTATA+TESTATA | da fd directory | EBADF ENOTDIR EACCES | linux-m12 |
@@ -183,3 +184,19 @@ reale via slirp/egress NOT TESTED (sandbox blocca l'egress
 UDP; vedi tests/boot_m9m10.py). File socket unix = file
 regolare TushiFS (niente tipo inode socket), permessi via
 modo file.
+
+Cap strutturali dichiarati (verificati nel codice, post-audit
+2026-12-26): 32 task totali, 32 fd/processo, 32 file aperti
+globali, pool oggetti IPC/socket 32 globali, 32 pipe globali,
+64 chiavi futex globali (wake sveglia tutti i waiter della
+chiave anche se count e' minore, ritorno cappato a count;
+attesa in polling a tick 100 Hz), 8 endpoint TCP client + 8
+endpoint UDP, 8 memfd globali, epoll 32 entry. Memoria:
+8192 frame privati/processo (32 MiB) incluse page table e
+PML4 (frame MAP_SHARED/shm fuori da questo conteggio);
+PROT_NONE alloca comunque un frame per pagina (niente
+riserva virtuale senza backing). Segnali 1-31, RT 32-64
+assenti (EINVAL). execve argv <=32 ed envp <=32 stringhe;
+path risolto <=127 char (buffer 128 con NUL); PT_INTERP
+<=63 byte. File TushiFS max 4.243.456 byte (4,047 MiB:
+12 diretti + 1024 indiretti da 4 KiB).
