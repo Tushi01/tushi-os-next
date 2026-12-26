@@ -89,6 +89,16 @@ int64_t vfs_getdents64_idx(int idx, uint64_t user_buf,
 int64_t vfs_open_path(task_t *t, const char *path, uint64_t flags,
                       int mode, int fd_flags);
 int vfs_stat_path(task_t *t, const char *path, tushi_stat_t *out);
+/* stat + inode generation (identity snapshot: inode+generation
+ * from one locked lookup, for AF_UNIX bind/connect checks). */
+int vfs_stat_identity_path(task_t *t, const char *path,
+                           tushi_stat_t *out, uint32_t *gen_out);
+/* Canonicalise symlinks (follow_final=0 keeps the final link).
+ * out cap must hold the resolved path (<=127 chars + NUL). */
+int vfs_resolve_path(task_t *t, const char *path, char *out,
+                     int cap, int follow_final);
+/* Pure permission test on a stat snapshot (need: 4/2/1 r/w/x). */
+int vfs_perm_ok(task_t *t, const tushi_stat_t *st, uint32_t need);
 /* lstat: final symlink not followed (M14). */
 int vfs_lstat_path(task_t *t, const char *path, tushi_stat_t *out);
 /* follow=0 is AT_SYMLINK_NOFOLLOW (M14). */

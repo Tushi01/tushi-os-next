@@ -258,6 +258,82 @@ int main(void)
     close(nb);
     close(dc);
     close(ds);
+
+    printf("UNIX-STAGE-G\n"); fflush(stdout);
+    /* Audit swarm2 G regressions: pathname identity+perms. */
+    /* (1) dgram sendto honours socket-file write permission. */
+    int gs = socket(AF_UNIX, SOCK_DGRAM, 0);
+    struct sockaddr_un ga;
+    int galen = unix_addr(&ga, "/home/ipctest/dgram");
+    CHECK(bind(gs, (struct sockaddr *)&ga, galen) == 0, 62);
+    CHECK(chmod("/home/ipctest/dgram", 0000) == 0, 63);
+    int gc = socket(AF_UNIX, SOCK_DGRAM, 0);
+    CHECK(sendto(gc, "no", 2, 0, (struct sockaddr *)&ga,
+                 galen) == -1 && errno == EACCES,
+          64);
+    CHECK(chmod("/home/ipctest/dgram", 0777) == 0, 65);
+    CHECK(sendto(gc, "ok", 2, 0, (struct sockaddr *)&ga,
+                 galen) == 2,
+          66);
+    CHECK(recv(gs, buf, sizeof(buf), 0) == 2, 67);
+    close(gc);
+    close(gs);
+    unlink("/home/ipctest/dgram");
+    /* (2) bind on a dangling symlink: EADDRINUSE, and the link
+     * target is NOT created. */
+    unlink("/home/ipctest/link");
+    unlink("/home/ipctest/target");
+    CHECK(symlink("/home/ipctest/target", "/home/ipctest/link") == 0,
+          68);
+    int bs = socket(AF_UNIX, SOCK_STREAM, 0);
+    struct sockaddr_un ba;
+    int balen = unix_addr(&ba, "/home/ipctest/link");
+    CHECK(bind(bs, (struct sockaddr *)&ba, balen) == -1 &&
+              errno == EADDRINUSE,
+          69);
+    CHECK(stat("/home/ipctest/target", &st) == -1 &&
+              errno == ENOENT,
+          70);
+    close(bs);
+    unlink("/home/ipctest/link");
+    /* (3) replaced socket file cannot inherit the listener:
+     * chmod 000 + unlink + fresh 0777 plain file at the path
+     * must NOT connect (identity inode+generation mismatch). */
+    int rs = socket(AF_UNIX, SOCK_STREAM, 0);
+    struct sockaddr_un ra;
+    int ralen = unix_addr(&ra, "/home/ipctest/sock");
+    CHECK(bind(rs, (struct sockaddr *)&ra, ralen) == 0, 71);
+    CHECK(listen(rs, 2) == 0, 72);
+    CHECK(chmod("/home/ipctest/sock", 0000) == 0, 73);
+    CHECK(unlink("/home/ipctest/sock") == 0, 74);
+    fd = open("/home/ipctest/sock", O_CREAT | O_WRONLY, 0777);
+    CHECK(fd >= 0, 75);
+    close(fd);
+    int rc2 = socket(AF_UNIX, SOCK_STREAM, 0);
+    CHECK(connect(rc2, (struct sockaddr *)&ra, ralen) == -1 &&
+              errno == ECONNREFUSED,
+          76);
+    close(rc2);
+    close(rs);
+    unlink("/home/ipctest/sock");
+    /* (4) connect through a symlink to a real socket works. */
+    int ss = socket(AF_UNIX, SOCK_STREAM, 0);
+    CHECK(bind(ss, (struct sockaddr *)&ra, ralen) == 0, 77);
+    CHECK(listen(ss, 2) == 0, 78);
+    CHECK(symlink("/home/ipctest/sock", "/home/ipctest/link") == 0,
+          79);
+    int sc = socket(AF_UNIX, SOCK_STREAM, 0);
+    struct sockaddr_un sa;
+    int salen = unix_addr(&sa, "/home/ipctest/link");
+    CHECK(connect(sc, (struct sockaddr *)&sa, salen) == 0, 80);
+    int sas = accept(ss, NULL, NULL);
+    CHECK(sas >= 0, 81);
+    close(sc);
+    close(sas);
+    close(ss);
+    unlink("/home/ipctest/link");
+    unlink("/home/ipctest/sock");
+
     unlink("/home/ipctest/dgram");
     unlink("/home/ipctest/cli");
     unlink("/home/ipctest/plain");
