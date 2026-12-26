@@ -904,8 +904,11 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(GLIBC_IMAGE_FILES) glibc-verify
 	# 32 MiB: union tools track D (~2 MiB) + musl-tls M17
 	# filled the 16 MiB default (37 blocks free, M4 FS WRITE /
-	# M5 permtest home-write failed, M6 skipped). Headroom for
-	# self-test writes (M4 pattern, tools/busybox workdirs).
+	# M5 permtest home-write failed, M6 skipped). With glibc2
+	# track E system binaries/libs added: 3490/8126 blocks
+	# free (mkimage, 2026-12-26) -- no size bump needed.
+	# Headroom for self-test writes (M4 pattern, tools/
+	# busybox/glibc2 workdirs).
 	./$(BUILD)/mkimage --size 32M $@ \
 	    $(BUILD)/apps/hello:/bin/hello \
 	    $(BUILD)/apps/sh:/bin/sh \

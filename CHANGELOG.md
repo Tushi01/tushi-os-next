@@ -1,5 +1,17 @@
 # Changelog — Tushi OS NEXT
 
+## SWARM2 track E glibc2 integrato su tools/M17 (30692cc, 2026-12-26)
+- Rebase union dei 6 commit glibc2 (base vecchia 294669c) su
+  30692cc (track D tool su main M17): conflitti ci.yml
+  (pacchetti union), fs/vfs.c (resolv.conf M17 + nsswitch
+  glibc), docs (matrice/stato/syscall union, futex
+  process-shared M16 + WAIT_BITSET assoluto glibc2).
+  Nessuna feature/test perso, nessun assert indebolito.
+- Baseline union: host 1040 PASS (1037+3 inode_counts),
+  boot 184/0/0 (182+2 check glibc2). disk.img resta 32 MiB:
+  3490/8126 blocchi liberi con binari glibc2 inclusi.
+- Dettaglio track nella sezione glibc2 sotto.
+
 ## SWARM2 track E glibc2 (base 294669c, 2026-12-26)
 - Binari sistema Ubuntu NON modificati aggiunti (copie
   build-time verificate, librerie reali): ls/cat/cp/mkdir/

@@ -1,6 +1,6 @@
 # Compatibilita' Linux — copertura (M13-M20, audit swarm2 G)
 
-> Stati aggiornati SWARM2 track D tool integrato su main M17 0a5afd8 (2026-12-26, host 1037/boot 182, M16+audit G+M17 inclusi);
+> Stati aggiornati SWARM2 track E glibc2 integrato su 30692cc (track D tool su main M17, 2026-12-26, host 1040/boot 184, M16+audit G+M17+tools inclusi);
 > tabella M13-M20 in docs/DEVELOPMENT_STATUS.md.
 > Tabella syscall completa: docs/LINUX_SYSCALL_STATUS.md;
 > stato generale: docs/LINUX_COMPATIBILITY_STATUS.md.

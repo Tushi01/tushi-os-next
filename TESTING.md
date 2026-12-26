@@ -67,7 +67,8 @@ un test non eseguito si dichiara NOT TESTED.
    processi su main il gate era 171/0/0 (170+1); con M17
    networking/TLS il gate era 181/0/0 (171+10); con SWARM2
    track D (tool GNU make/tar/gzip + curl, +1 check) il gate
-   corrente e' 182/0/0 a macchina scarica/CI.
+   era 182/0/0; con SWARM2 track E glibc2 (+2 check) il gate
+   corrente e' 184/0/0 a macchina scarica/CI.
    Senza QEMU/OVMF la suite esce 1: uno skip non e' un pass.
    Performance compositor misurata in QEMU/TCG (frame full-screen,
    `GFX-OK frame_ticks_x10`, decimi di tick da 10 ms): 1280x800
@@ -321,12 +322,13 @@ trigger push/pull_request/workflow_dispatch, log come artifact
    musl-tools + curl/openssl/bzip2 (M17 Mbed TLS) +
    xz-utils/binutils (track D: fetch+build sorgenti pinnate
    make/tar/gzip/curl, readelf static proof) +
-   libc6/sed/grep/libpcre2-8-0/libacl1/libselinux1
-   (file host track C glibc copiati a build time, `make
+   libc6/sed/grep/libpcre2-8-0/libacl1/libselinux1 +
+   coreutils/mawk/libattr1 (file host track C+E glibc
+   copiati a build time, `make
    glibc-verify` prerequisito immagine: assenza/divergenza =
    failure rumoroso, mai skip),
    `make` completa, `make test-host` con assert conteggi: 17 suite,
-   PASS totale >= 1037, FAIL = 0.
+   PASS totale >= 1040, FAIL = 0.
 2. **boot** (timeout job 60m, step 50m): apt come sopra +
    qemu-system-x86/ovmf/python3-pil/sbsigntool + pacchetti glibc
    host come sopra (PIL apposta: niente
@@ -336,7 +338,7 @@ trigger push/pull_request/workflow_dispatch, log come artifact
    failure), `make test-boot` — QEMU UEFI M1-M10 inclusi compat
    Linux/Windows, installer e update A/B/rollback/recovery, che
    stanno dentro la suite boot — con assert
-   `BOOT-TESTS PASS>=182 FAIL=0 SKIP=0` (peer M17 su porta
+   `BOOT-TESTS PASS>=184 FAIL=0 SKIP=0` (peer M17 su porta
    host effimera). Artifact: log, seriali,
    screendump PPM, WAV.
 3. **release** (timeout 20m): apt come host (inclusi pacchetti

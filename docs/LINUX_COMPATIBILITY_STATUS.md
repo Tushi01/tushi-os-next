@@ -1,9 +1,10 @@
 # Linux compatibility status
 
-Stato sincronizzato SWARM2 track D tool integrato su main
-M17 `0a5afd8` (M16 processi + audit swarm2 G + M17
-networking/TLS): tabella M13-M20 in DEVELOPMENT_STATUS.md.
-Baseline: host 1037 PASS (17 suite), boot 182/0/0.
+Stato sincronizzato SWARM2 track E glibc2 integrato su
+`30692cc` (track D tool su main M17: M16 processi + audit
+swarm2 G + M17 networking/TLS): tabella M13-M20 in
+DEVELOPMENT_STATUS.md.
+Baseline: host 1040 PASS (17 suite), boot 184/0/0.
 Dettaglio syscall:
 `docs/LINUX_SYSCALL_STATUS.md`. Runtime: `docs/LINUX_RUNTIME.md`.
 App nominate: `docs/LINUX_APPLICATION_MATRIX.md`.
@@ -285,8 +286,10 @@ host 969, boot 162 (storico; corrente 1037/182).
 - **pthread avanzato** (glibc-pthread2 exit 56): barrier,
   rwlock, spinlock, once, key+dtor, sem, ricorsivo,
   trylock, timedwait, cancel.
-- Baseline: host 1029 (1026+3 inode_counts), boot 172/0/0
-  (170+2 check glibc2), gate CI >=170 invariato; CI installa
+- Baseline su base vecchia 294669c: host 1029 (1026+3
+  inode_counts), boot 172/0/0 (170+2 check glibc2);
+  integrato su 30692cc (tools/M17): host 1040 (1037+3),
+  boot 184/0/0 (182+2), gate CI 1040/184; CI installa
   anche coreutils/mawk/libattr1.
 
 ## Limiti dichiarati (non fake)
