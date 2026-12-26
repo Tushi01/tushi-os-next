@@ -733,7 +733,7 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(BUILD)/compat/interp-loadmin.so.1 musl-verify \
     $(APPS_BINS) tests/linux-compat/apps/lua_selftest.lua \
     $(BUILD)/compat/busybox \
-    tests/linux-compat/busybox/busybox-test.sh
+    tests/linux-compat/busybox/busybox-test.sh \
     $(GLIBC_IMAGE_FILES) glibc-verify
 	./$(BUILD)/mkimage $@ \
 	    $(BUILD)/apps/hello:/bin/hello \

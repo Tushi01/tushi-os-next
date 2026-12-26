@@ -1011,12 +1011,14 @@ def main():
           all(m in serial for m in ["MUSL-USERSPACE-TTY",
               "MUSL-USERSPACE-CHILD-OK", "MUSL-USERSPACE-OK",
               "COMPAT-MUSL-USERSPACE-OK"])
-          and "MUSL-FAIL" not in serial
+          and "MUSL-FAIL" not in serial,
+          serial.strip()[-300:])
     # SWARM track C (HOTSPOT boot_test.py): real glibc dynamic
     # apps via host ld-linux/libc.so.6 + unmodified system
     # sed/grep stretch, named apps only.
     check("glibc dynamic: ld-linux hello/fileio/pthread markers",
-          all(m in serial for m in ["GLIBC-HELLO-OK",
+          all(m in serial for m in ["GLIBC-UNAME TushiOS 0.14.0 x86_64",
+              "GLIBC-HELLO-OK",
               "GLIBC-FILEIO-OK", "GLIBC-PTHREAD-OK",
               "COMPAT-GLIBC-OK"])
           and "GLIBC-FAIL" not in serial
@@ -1024,6 +1026,7 @@ def main():
           serial.strip()[-300:])
     check("glibc system stretch: unmodified sed/grep markers",
           all(m in serial for m in ["Benvenuto su GLIBC-SED-OK",
+              "Benvenuto su Tushi OS NEXT",
               "COMPAT-GLIBC-SYS-OK"])
           and "M6-SELFTEST-FAIL" not in serial,
           serial.strip()[-300:])

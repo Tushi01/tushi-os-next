@@ -183,19 +183,22 @@ dichiarato); mincore (27) vero, walk PTE present-bit
 ripetuto); copy_file_range (326) vero tra file regolari
 (pread/pwrite su fd pinnati, offset NULL/espliciti,
 overlap stesso inode EINVAL, cap 1 MiB/chiamata
-dichiarato). Nessun cambio a uname: `TushiOS 0.13.0 x86_64`
+dichiarato). uname integrato M14: `TushiOS 0.14.0 x86_64`
 accettato da glibc 2.39 (nessun "kernel too old": il check
 versione non scatta con sysname non-Linux), provato da
-glibc-hello che stampa uname.
+glibc-hello (`GLIBC-UNAME TushiOS 0.14.0 x86_64` assertito
+in boot_test, coerente con BusyBox `uname -r` = 0.14.0).
 
 ENOSYS residui osservati con fallback provato (exit 0):
 statfs (137, sed-sys x2), sigaltstack (131, grep-sys x1).
 clone3/rseq ENOSYS espliciti e membarrier QUERY=0: fallback
 glibc a clone/niente, pthread provato. sendfile ENOSYS
 (fallback read/write dei caller, non esercitato da app
-nominata). /etc/ld.so.cache, /etc/localtime, locale archive,
-/proc assenti: fallback C locale provato da printf/%f e da
-sed/grep. NSS/dlopen di moduli glibc, tunables, IFUNC oltre
+nominata). /etc/ld.so.cache, /etc/localtime, locale archive assenti:
+fallback C locale provato da printf/%f e da sed/grep. /proc
+M14 presente (self/cmdline/stat/status, meminfo/cpuinfo/
+uptime/version/mounts; self/exe+fd+maps ENOENT dichiarato),
+non esercitato da app glibc nominate. NSS/dlopen di moduli glibc, tunables, IFUNC oltre
 quelli esercitati, stack main 32 KiB (glibc ci sta per le
 app nominate; thread stack da RLIMIT_STACK riportato):
 limiti dichiarati. Claim solo app nominate in

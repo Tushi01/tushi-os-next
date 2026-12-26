@@ -97,8 +97,8 @@ App nominate: `docs/LINUX_APPLICATION_MATRIX.md`.
   exit_group multithread chiude all'ultimo reap, dichiarato.
   Integrazione su main (fuzz hardening + Lua/SQLite,
   boot 164, host 979): baseline boot 165 con il check
-  BusyBox; integrazione M14 successiva: host 996, boot 166
-  (gate CI `>=166`).
+  BusyBox; integrazione M14 successiva: host 996, boot 166;
+  integrazione track C glibc: boot 168 (gate CI `>=168`).
 
 ## Fatto in track D IPC/epoll/socket (base M13 `fee81f5`)
 
@@ -166,8 +166,31 @@ App nominate: `docs/LINUX_APPLICATION_MATRIX.md`.
   memorizzati ma MAI onorati a exec, dichiarato: nessuna
   escalation, AT_SECURE=0), sticky imposto su unlink/rename
   (provato contro file root in /tmp), mkdir/chmod 01777.
-- Baseline integrata su main: host 996 (979+17), boot
-  166/0/0 (165+1 check musl-userspace), 16 suite host.
+- Baseline integrata su main pre-glibc: host 996 (979+17),
+  boot 166/0/0 (165+1 check musl-userspace), 16 suite host.
+
+## Fatto in track C glibc (base M13 `fee81f5`, integrata su main M14)
+
+- **glibc reale dinamica**: app nominate glibc-hello/fileio/
+  pthread (exit 51-53) compilate non modificate con gcc host
+  contro glibc 2.39, eseguite via ld-linux-x86-64.so.2 +
+  libc.so.6 reali copiati dall'host a build time in
+  `/lib64/` + `/lib/x86_64-linux-gnu/` (nessun blob nel repo,
+  `make glibc-verify` anti-stale, licenze THIRD-PARTY.md).
+  Symbol versioning/IFUNC/TLS DTV/RELRO di ld-linux in ring 3;
+  uname `TushiOS 0.14.0 x86_64` assertito (coerente BusyBox).
+- **Stretch sistema**: `/usr/bin/sed` e `/usr/bin/grep` host
+  NON modificati (con libacl/libselinux/libpcre2) su
+  `/etc/motd`, exit 0; statfs/sigaltstack ENOSYS con fallback
+  provato, sendfile ENOSYS dichiarato.
+- **Kernel per glibc**: mmap MAP_DENYWRITE/EXECUTABLE/LOCKED
+  accettati (copia privata, deny-write non modellato), mincore
+  vero (walk PTE), copy_file_range vero (offset NULL/espliciti,
+  overlap EINVAL overflow-free, >1 GiB EFBIG, cap 1 MiB/call).
+- Baseline integrata: host 996, boot 168/0/0 (166+2 check
+  glibc), gate CI `>=168`; CI ubuntu-24.04 installa
+  esplicitamente libc6/sed/grep/libpcre2-8-0/libacl1/
+  libselinux1 in tutti i job che buildano l'immagine.
 
 ## Limiti dichiarati (non fake)
 

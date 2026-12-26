@@ -1,5 +1,20 @@
 # Changelog — Tushi OS NEXT
 
+## Track C glibc reale (base M13, integrata su main M14, 2026-12-26)
+- ld-linux-x86-64.so.2 + libc.so.6 reali (host Ubuntu 24.04,
+  glibc 2.39, copie build-time verificate `make glibc-verify`,
+  nessun blob nel repo, licenze in docs/THIRD-PARTY.md): app
+  nominate glibc-hello/fileio/pthread exit 51-53 (versioning,
+  IFUNC, TLS DTV, stdio/fileio, mincore, copy_file_range).
+- Stretch: sed/grep di sistema NON modificati exit 0 su
+  /etc/motd (+libacl/libselinux/libpcre2 host); statfs/
+  sigaltstack ENOSYS con fallback provato.
+- Kernel: mmap DENYWRITE/EXECUTABLE/LOCKED, mincore vero,
+  copy_file_range vero (EFBIG >1 GiB, overlap overflow-free).
+- uname 0.14.0 assertito da glibc-hello e BusyBox. CI installa
+  esplicitamente i pacchetti host glibc in tutti i job.
+  Baseline integrata: host 996, boot 168 (166+2 check glibc).
+
 ## M14 Userspace (2026-12-25)
 - FHS completo a build/install/seed: /bin /usr/bin /usr/lib
   /lib /etc (passwd/group/resolv.conf) /tmp sticky 01777

@@ -1,8 +1,8 @@
 # Development status
 
-Checkpoint M14 Userspace (2026-12-25), branch
-`feat/swarm-m14-userspace` da M13 `fee81f5`, commit locali,
-niente push/PR senza Tushi.
+Checkpoint integrazione track C glibc su main M14
+(2026-12-26), branch `feat/swarm-glibc` ribasato su main
+`435cef1`, commit locali, niente push/PR senza Tushi.
 
 ## Stato
 
@@ -29,8 +29,10 @@ niente push/PR senza Tushi.
 - Baseline integrate su main (fuzz+Lua/SQLite+BusyBox+IPC+M14)
   + track C glibc: host 996 PASS, boot 168/0/0 (166+2 check
   glibc), 16 suite host.
-  CI installa musl-tools in tutti i job; assenza toolchain =
-  failure rumoroso, mai skip. Nessun blob musl nel repo.
+  CI installa musl-tools + pacchetti host glibc (libc6/sed/
+  grep/libpcre2-8-0/libacl1/libselinux1) in tutti i job;
+  assenza toolchain/file host = failure rumoroso, mai skip.
+  Nessun blob musl/glibc nel repo.
 
 ## Prossimo gap: M15 Ecosystem
 
@@ -38,5 +40,5 @@ BusyBox musl statico e' gia' app nominata (main); coreutils
 musl nominate una a una, /proc/self/exe+fd
 se serve a ldso/BusyBox, getdents oltre 64 entry, fd oltre
 32 se BusyBox lo richiede, MAP_SHARED anonimo se
-process-shared richiesto, socket Linux solo se prioritizzato.
+process-shared richiesto, TCP esterno/slirp socket NOT TESTED.
 Prerequisiti M14 chiusi: FHS, /dev, /proc, symlink, sticky.
