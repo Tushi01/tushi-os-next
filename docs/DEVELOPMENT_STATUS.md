@@ -24,7 +24,7 @@ niente push/PR senza Tushi.
   mounts), symlink veri TushiFS+VFS (ELOOP/NOFOLLOW/lstat),
   sticky /tmp, app musl-userspace exit 46 in /usr/bin.
   Dettaglio: LINUX_COMPATIBILITY_STATUS.md.
-- Baseline nuove: host 985 PASS, boot 163/0/0 (suite piena
+- Baseline nuove: host 986 PASS, boot 163/0/0 (suite piena
   nel worktree M14, 2026-12-25).
   CI installa musl-tools in tutti i job; assenza toolchain =
   failure rumoroso, mai skip. Nessun blob musl nel repo.

@@ -165,7 +165,7 @@ App nominate: `docs/LINUX_APPLICATION_MATRIX.md`.
   memorizzati ma MAI onorati a exec, dichiarato: nessuna
   escalation, AT_SECURE=0), sticky imposto su unlink/rename
   (provato contro file root in /tmp), mkdir/chmod 01777.
-- Baseline: host 985, boot 163 (da confermare a suite piena).
+- Baseline: host 986, boot 163/0/0 (suite piena rc=0).
 
 ## Limiti dichiarati (non fake)
 
