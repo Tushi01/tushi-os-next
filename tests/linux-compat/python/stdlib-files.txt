@@ -1,0 +1,78 @@
+# Stdlib subset shipped in /usr/lib/python312.zip (stored,
+# no zlib in the interpreter). Paths relative to Lib/ in the
+# pinned CPython tarball. Frozen modules (os, io, codecs,
+# abc, stat, posixpath, importlib.util/machinery, runpy,
+# zipimport, site) are compiled into the binary and are NOT
+# duplicated here. This list is the import closure of
+# selftest.py plus the modules a minimal script reasonably
+# needs; anything else raises ModuleNotFoundError honestly
+# (declared in docs/LINUX_APPLICATION_MATRIX.md).
+_collections_abc.py
+_pydatetime.py
+_strptime.py
+_weakrefset.py
+bisect.py
+calendar.py
+collections/__init__.py
+collections/abc.py
+contextlib.py
+copy.py
+copyreg.py
+datetime.py
+encodings/__init__.py
+encodings/aliases.py
+encodings/ascii.py
+encodings/charmap.py
+encodings/idna.py
+encodings/latin_1.py
+encodings/punycode.py
+encodings/undefined.py
+encodings/unicode_escape.py
+encodings/utf_8.py
+encodings/utf_8_sig.py
+enum.py
+fnmatch.py
+functools.py
+genericpath.py
+glob.py
+hashlib.py
+heapq.py
+importlib/__init__.py
+ipaddress.py
+json/__init__.py
+json/decoder.py
+json/encoder.py
+json/scanner.py
+keyword.py
+linecache.py
+locale.py
+numbers.py
+operator.py
+pathlib.py
+queue.py
+random.py
+re/__init__.py
+re/_casefix.py
+re/_compiler.py
+re/_constants.py
+re/_parser.py
+reprlib.py
+selectors.py
+shutil.py
+signal.py
+sre_compile.py
+sre_constants.py
+sre_parse.py
+string.py
+struct.py
+subprocess.py
+textwrap.py
+threading.py
+token.py
+tokenize.py
+traceback.py
+types.py
+urllib/__init__.py
+urllib/parse.py
+warnings.py
+weakref.py

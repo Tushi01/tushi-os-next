@@ -727,7 +727,7 @@ def run_hw_scenarios(esp):
     disk = os.path.join(BUILD, "test-disk-smp.img")
     shutil.copy(os.path.join(BUILD, "disk.img"), disk)
     serial = run_qemu(esp, os.path.join(BUILD, "serial-smp4.log"),
-                      wait_marker="TUSHI-NEXT-M7-OK", timeout=90,
+                      wait_marker="TUSHI-NEXT-M7-OK", timeout=180,
                       disk_img=disk, extra_args=["-smp", "4"])
     m = re.search(r"SMP-OK cpus=4 ap_timer_ticks=(\d+) ipi=ok jobs=(\d+)",
                   serial)
@@ -744,7 +744,7 @@ def run_hw_scenarios(esp):
     disk = os.path.join(BUILD, "test-disk-noapic.img")
     shutil.copy(os.path.join(BUILD, "disk.img"), disk)
     serial = run_qemu(img, os.path.join(BUILD, "serial-noapic.log"),
-                      wait_marker="TUSHI-NEXT-M7-OK", timeout=90,
+                      wait_marker="TUSHI-NEXT-M7-OK", timeout=180,
                       disk_img=disk)
     check("m11 fallback: NOAPIC -> PIC+PIT, desktop ok",
           "APIC-FALLBACK reason=forced-noapic pic-pit" in serial
@@ -764,7 +764,7 @@ def run_hw_scenarios(esp):
                        os.path.join(BUILD, f"serial-video{w}.log"),
                        width=w, height=h)
         try:
-            ok = g.wait("TUSHI-NEXT-M7-OK", 90)
+            ok = g.wait("TUSHI-NEXT-M7-OK", 180)
             serial = g.serial()
             m = re.search(rf"GFX-OK {w}x{h} frame_ticks_x10=(\d+)",
                           serial)
@@ -986,8 +986,11 @@ def main():
     # Review: wait for BOOT-OK (end of M5/M6 self-tests), not
     # M4-OK: the checks below assert M6 markers that only appear
     # seconds after M4, so the old marker raced the 1s grace.
+    # Timeout 180 (was 60): M6 now also runs real CPython
+    # (SWARM2 track C), and TCG under parallel swarm load
+    # already starved the 60 s budget before Python.
     serial = run_qemu(esp, os.path.join(BUILD, "serial-disk1.log"),
-                      wait_marker="TUSHI-NEXT-BOOT-OK", timeout=60,
+                      wait_marker="TUSHI-NEXT-BOOT-OK", timeout=180,
                       disk_img=disk)
     check("disk boot1: pci+virtio+persist wrote",
           all(m in serial for m in ["PCI-OK", "VIRTIO-BLK-OK",
@@ -1116,6 +1119,20 @@ def main():
               "COMPAT-MUSL-JOBCTL-OK"])
           and "MUSL-FAIL" not in serial,
           serial.strip()[-300:])
+    # SWARM2 track C (HOTSPOT boot_test.py): real CPython
+    # 3.12.12 musl static + stdlib-subset zip; script asserts
+    # core/json/re/os-io/math/hashlib/subprocess, exit 54
+    # gated in the M6 self-test.
+    check("python: cpython musl static selftest markers",
+          all(m in serial for m in ["PYTHON-VERSION 3.12.12",
+              "PYTHON-CORE-OK", "PYTHON-JSON-RE-OK",
+              "PYTHON-OS-IO-OK", "PYTHON-STDLIB-OK",
+              "PYTHON-SUBPROCESS-OK", "PYTHON-APP-OK",
+              "COMPAT-PYTHON-OK"])
+          and "PYTHON-FAIL" not in serial
+          and "Traceback" not in serial
+          and "M6-SELFTEST-FAIL" not in serial,
+          serial.strip()[-300:])
     # SWARM track C (HOTSPOT boot_test.py): real glibc dynamic
     # apps via host ld-linux/libc.so.6 + unmodified system
     # sed/grep stretch, named apps only.
@@ -1178,7 +1195,7 @@ def main():
         os.unlink(ppm4)
     serial = run_qemu(esp, os.path.join(BUILD, "serial-disk2.log"),
                       screendump=ppm4, wait_marker="TUSHI-NEXT-M7-OK",
-                      timeout=60, disk_img=disk)
+                      timeout=180, disk_img=disk)
     check("disk boot2: persistence verified",
           "PERSIST-OK" in serial and "PERSIST-WROTE" not in serial
           and "TUSHI-NEXT-M4-OK" in serial

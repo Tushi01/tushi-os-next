@@ -1,0 +1,4 @@
+Placeholder so /usr/lib/python3.12/lib-dynload exists in
+the disk image: CPython getpath uses that directory as
+the exec_prefix landmark. It is empty by design (static
+binary, no dlopen extension modules; see README.md).
