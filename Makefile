@@ -946,10 +946,11 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
 	# filled the 16 MiB default (37 blocks free, M4 FS WRITE /
 	# M5 permtest home-write failed, M6 skipped). glibc2
 	# track E alone: 3490/8126 blocks free (mkimage,
-	# 2026-12-26); CPython binary+zip add ~5.7 MiB more.
-	# Headroom for self-test writes (M4 pattern, tools/
-	# busybox/glibc2/python workdirs); free blocks verified
-	# at integration build (mkimage log).
+	# 2026-12-26); CPython binary+zip add ~5.7 MiB more
+	# (python+tools alone: 2694/8126 free). Headroom for
+	# self-test writes (M4 pattern, tools/busybox/glibc2/
+	# python workdirs); free blocks verified at integration
+	# build (mkimage log).
 	./$(BUILD)/mkimage --size 32M $@ \
 	    $(BUILD)/apps/hello:/bin/hello \
 	    $(BUILD)/apps/sh:/bin/sh \

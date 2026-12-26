@@ -1,10 +1,11 @@
 # Linux compatibility status
 
-Stato sincronizzato SWARM2 track E glibc2 integrato su
-`30692cc` (track D tool su main M17: M16 processi + audit
-swarm2 G + M17 networking/TLS): tabella M13-M20 in
+Stato sincronizzato SWARM2 track C CPython 3.12.12 musl
+statico integrato su main `4aa7c5c` (SWARM2 track E glibc2
+su `30692cc`: track D tool su main M17, M16 processi +
+audit swarm2 G + M17 networking/TLS): tabella M13-M20 in
 DEVELOPMENT_STATUS.md.
-Baseline: host 1040 PASS (17 suite), boot 184/0/0.
+Baseline: host 1040 PASS (17 suite), boot 185/0/0.
 Dettaglio syscall:
 `docs/LINUX_SYSCALL_STATUS.md`. Runtime: `docs/LINUX_RUNTIME.md`.
 App nominate: `docs/LINUX_APPLICATION_MATRIX.md`.
@@ -222,7 +223,9 @@ host 969, boot 162 (storico; corrente 1037/182).
   boot 171/0/0; audit swarm2 G integrato: host 1033,
   boot 171/0/0; M17 networking/TLS integrato: host 1037,
   boot 181/0/0; SWARM2 track D tools integrato: host 1037,
-  boot 182/0/0, 17 suite host; CI ubuntu-24.04 installa
+  boot 182/0/0; SWARM2 track E glibc2 integrato: host
+  1040, boot 184/0/0; SWARM2 track C CPython integrato su
+  glibc2: host 1040, boot 185/0/0, 17 suite host; CI ubuntu-24.04 installa
   esplicitamente libc6/sed/grep/libpcre2-8-0/libacl1/
   libselinux1 + curl/openssl/bzip2 (fetch Mbed TLS + CA di
   test M17) + xz-utils/binutils (fetch sorgenti pinnate

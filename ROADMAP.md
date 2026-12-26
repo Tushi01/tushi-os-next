@@ -278,7 +278,9 @@ musl integrato sopra M17: boot 182/0/0 (181+1), host 1037.
 SWARM2 track E glibc2 (dlopen/NSS, statfs/sendfile/
 sigaltstack, pthread2, coreutils/mawk sistema) integrato
 sopra tools (30692cc): boot 184/0/0 (182+2), host 1040
-(1037+3).
+(1037+3). SWARM2 track C CPython 3.12.12 musl statico
+integrato sopra main glibc2 (4aa7c5c): boot 185/0/0
+(184+1), host 1040.
 
 ## Oltre M20 (non fatto, dichiarato)
 Hardware reale con Tushi (boot su ASUS/Acer, HCL vera),
