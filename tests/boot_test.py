@@ -1113,7 +1113,9 @@ def main():
               "BUSYBOX-ID-OK", "BUSYBOX-ID-FULL-OK",
               "BUSYBOX-UNAME-OK", "BUSYBOX-UNAME-M-OK",
               "BUSYBOX-UNAME-R-OK", "BUSYBOX-DATE-OK",
-              "BUSYBOX-DATE-S-OK", "BUSYBOX-RM-OK",
+              "BUSYBOX-DATE-S-OK", "BUSYBOX-TOUCH-OK",
+              "BUSYBOX-TOUCH-T-OK", "BUSYBOX-TOUCH-NOW-OK",
+              "BUSYBOX-TOUCH-R-OK", "BUSYBOX-RM-OK",
               "BUSYBOX-RM-RF-OK", "BUSYBOX-ALL-OK",
               "COMPAT-BUSYBOX-OK"])
           and "BUSYBOX-FAIL" not in serial
@@ -1126,10 +1128,11 @@ def main():
           all(m in serial for m in ["TOOLS-MAKE-VERSION-OK",
               "TOOLS-TAR-VERSION-OK", "TOOLS-GZIP-VERSION-OK",
               "TOOLS-CURL-VERSION-OK", "TOOLS-MAKE-BUILD-OK",
-              "TOOLS-MAKE-UPTODATE-OK", "TOOLS-MAKE-REBUILD-OK",
+              "TOOLS-MAKE-UPTODATE-OK", "TOOLS-MAKE-MTIME-OK",
+              "TOOLS-MAKE-REBUILD-OK", "TOOLS-MAKE-UPTODATE2-OK",
               "TOOLS-MAKE-PARALLEL-OK", "TOOLS-MAKE-FAILPROP-OK",
               "TOOLS-TAR-CREATE-OK", "TOOLS-GZIP-OK",
-              "TOOLS-GZIP-CORRUPT-OK", "TOOLS-TAR-EXTRACT-OK",
+              "TOOLS-GZIP-CORRUPT-OK", "TOOLS-TAR-MTIME-OK", "TOOLS-TAR-EXTRACT-OK",
               "TOOLS-TAR-GZIP-OK", "TOOLS-CURL-HTTP-OK",
               "TOOLS-CURL-NO-TLS-OK", "TOOLS-ALL-OK",
               "COMPAT-TOOLS-OK"])
@@ -1142,9 +1145,11 @@ def main():
               "COMPAT-MUSL-USERSPACE-OK"])
           and "MUSL-FAIL" not in serial,
           serial.strip()[-300:])
-    check("timestamps: musl utimensat/statx markers",
+    check("timestamps: musl utimensat/statx + busybox touch + "
+          "gnu make mtime rebuild markers",
           all(m in serial for m in ["MUSL-TIMESTAMPS-OK",
-              "COMPAT-MUSL-TIMESTAMPS-OK"])
+              "COMPAT-MUSL-TIMESTAMPS-OK", "BUSYBOX-TOUCH-OK",
+              "TOOLS-MAKE-MTIME-OK", "TOOLS-TAR-MTIME-OK"])
           and "MUSL-FAIL" not in serial
           and "M6-SELFTEST-FAIL" not in serial,
           serial.strip()[-300:])

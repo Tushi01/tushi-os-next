@@ -137,6 +137,26 @@ case "$out" in
        echo "BUSYBOX-DATE-S-OK" ;;
 esac
 
+# touch: real TushiFS timestamps via utimensat. -t sets an
+# exact old time, plain touch moves it to now, -r copies a
+# reference file's times; ash test -ot/-nt reads stat mtime.
+$BB touch newfile || fail touch-create
+$BB test -f newfile || fail touch-create-test
+echo "BUSYBOX-TOUCH-OK"
+$BB touch -t 200001010000.00 oldfile || fail touch-t
+$BB test oldfile -ot data.txt || fail touch-t-ot
+echo "BUSYBOX-TOUCH-T-OK"
+$BB sleep 0.05 || fail sleep
+$BB touch oldfile || fail touch-now
+$BB test oldfile -nt data.txt || fail touch-now-nt
+echo "BUSYBOX-TOUCH-NOW-OK"
+$BB touch reffile || fail touch-ref-create
+$BB touch -r data.txt reffile || fail touch-r
+$BB test ! reffile -nt data.txt || fail touch-r-nt
+$BB test ! reffile -ot data.txt || fail touch-r-ot
+echo "BUSYBOX-TOUCH-R-OK"
+$BB rm newfile oldfile reffile || fail touch-rm
+
 $BB rm moved.txt || fail rm
 $BB test ! -e moved.txt || fail rm-test
 echo "BUSYBOX-RM-OK"
