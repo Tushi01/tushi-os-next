@@ -250,6 +250,8 @@ def run_qemu_shell(esp_img, disk_img, timeout=180):
                 # output and can interleave/drop the marker bytes.
                 (b"run /bin/musl-wayland\n",
                  "WINDOW-CLOSED WaylandTest"),
+                (b"run /bin/musl-wayland-real\n",
+                 "WINDOW-CLOSED LibWaylandTest"),
                 (b"exit\n", "SHELL-RESPAWN")]
     sent = 0
     prompts_seen = 0
@@ -263,6 +265,10 @@ def run_qemu_shell(esp_img, disk_img, timeout=180):
     wl_key_sends = 0
     wl_shot_done = False
     wl_ready_at = None
+    wl2_shot_done = False
+    wl2_ready_at = None
+    wl2_key_next = 0.0
+    wl2_key_sends = 0
     prompts_at_exit = None
     respawn_at = None
 
@@ -373,6 +379,28 @@ def run_qemu_shell(esp_img, disk_img, timeout=180):
                     and wl_key_sends < 6 and now >= wl_key_next:
                 wl_key_next = now + 4.0
                 wl_key_sends += 1
+                monitor_cmd(b"sendkey a\n")
+                text = transcript.decode("utf-8", "replace")
+                now = time.time()
+            # Real libwayland client: same screendump-then-key
+            # sequencing at its maximized size (checker +
+            # yellow subsurface pattern assert).
+            if "LIBWAYLAND-READY" in text and wl2_ready_at is None:
+                wl2_ready_at = now
+            if "LIBWAYLAND-READY" in text and not wl2_shot_done:
+                wl2_shot_done = True
+                shot = os.path.join(BUILD, "wayland-real.ppm")
+                monitor_cmd(f"screendump {shot}\n".encode())
+                text = transcript.decode("utf-8", "replace")
+                now = time.time()
+            if "LIBWAYLAND-READY" in text \
+                    and "LIBWAYLAND-INPUT-OK" not in text \
+                    and (wl2_shot_done
+                         or (wl2_ready_at is not None
+                             and now - wl2_ready_at > 5.0)) \
+                    and wl2_key_sends < 6 and now >= wl2_key_next:
+                wl2_key_next = now + 4.0
+                wl2_key_sends += 1
                 monitor_cmd(b"sendkey a\n")
                 text = transcript.decode("utf-8", "replace")
                 now = time.time()
@@ -1327,6 +1355,37 @@ def main():
               f"{w}x{h} magenta={magenta} cyan={cyan}")
     else:
         check("wayland screendump exists", False, wl_ppm)
+    check("wayland2 libwayland client: output/keymap/clipboard/"
+          "subsurface/resize/input",
+          "LIBWAYLAND-GLOBALS n=7" in serial
+          and "LIBWAYLAND-CLIENT-OK" in serial
+          and "keymap=ok" in serial
+          and "LIBWAYLAND-CLIPBOARD-OK tushi-clip-42" in serial
+          and "LIBWAYLAND-RESIZE-OK" in serial
+          and "LIBWAYLAND-INPUT-OK key=30" in serial
+          and "LIBWAYLAND-RESTORE-OK" in serial
+          and "LIBWAYLAND-DONE" in serial
+          and "WINDOW-CLOSED LibWaylandTest" in serial
+          and "MUSL-FAIL musl-wayland-real" not in serial,
+          serial.strip()[-400:])
+    wl2_ppm = os.path.join(BUILD, "wayland-real.ppm")
+    if os.path.exists(wl2_ppm):
+        w, h, px = read_ppm(wl2_ppm)
+        magenta = sum(1 for i in range(0, len(px) - 2, 3)
+                      if px[i] > 200 and px[i + 1] < 60
+                      and px[i + 2] > 200)
+        cyan = sum(1 for i in range(0, len(px) - 2, 3)
+                   if px[i] < 60 and px[i + 1] > 200
+                   and px[i + 2] > 200)
+        yellow = sum(1 for i in range(0, len(px) - 2, 3)
+                     if px[i] > 200 and px[i + 1] > 200
+                     and px[i + 2] < 60)
+        check("wayland2 screendump: checker + yellow subsurface",
+              magenta > 500 and cyan > 500 and yellow > 1000,
+              f"{w}x{h} magenta={magenta} cyan={cyan} "
+              f"yellow={yellow}")
+    else:
+        check("wayland2 screendump exists", False, wl2_ppm)
     check("m11 desktop survives crashing client",
           "APP-CRASHCLIENT-OK" in serial
           and "WINDOW-DEAD CrashTest" in serial

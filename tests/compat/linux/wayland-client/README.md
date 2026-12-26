@@ -23,7 +23,9 @@ sources keeps the build offline and reproducible, the same
 reasoning as the BusyBox/Lua/SQLite fixtures. libffi is
 required by upstream `connection.c` (listener dispatch via
 `ffi_call`); only the x86_64 SysV `ffi_call` path is
-compiled (`ffi64.c`, `unix64.S`, `prep_cif.c`, `types.c`),
+compiled (`ffi64.c`, `unix64.S`, `prep_cif.c`, `types.c`;
+`ffiw64.c`/`win64.S` are linked only because upstream
+`ffi_call` references the EFI64/GNUW64 entry point),
 closure allocation is garbage-collected out at link time
 (`--gc-sections`) and never exercised.
 

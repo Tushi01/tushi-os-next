@@ -333,7 +333,7 @@ MUSL_CFLAGS := -O2 -Wall -Wextra -Werror
 MUSL_STATIC := musl-hello musl-fileio musl-stress \
     musl-time-signal musl-proc musl-pthread musl-syscall \
     musl-review musl-epoll musl-unix musl-inet musl-userspace \
-    musl-wayland musl-jobctl musl-net
+    musl-wayland musl-wayland-real musl-jobctl musl-net
 MUSL_DYN := musl-dyn-hello musl-dyn-lib musl-dlopen musl-dyn-tls \
     musl-static-pie musl-dyn-loadmin
 MUSL_BADINTERP := musl-badinterp-foreign musl-badinterp-malformed \
@@ -378,6 +378,54 @@ $(eval $(call MUSL_STATIC_RULE,musl-net,musl_net))
 $(eval $(call MUSL_STATIC_RULE,musl-userspace,musl_userspace))
 $(eval $(call MUSL_STATIC_RULE,musl-wayland,musl_wayland))
 $(eval $(call MUSL_STATIC_RULE,musl-jobctl,musl_jobctl))
+
+# WAYLAND2: real libwayland-client (vendored upstream 1.22.0 +
+# libffi 3.4.4, tests/compat/linux/wayland-client/README.md)
+# linked static into musl_wayland_real.c. Vendored objects are
+# built without -Wextra/-Werror (upstream is not clean under
+# this repo's flags); our client keeps MUSL_CFLAGS strict.
+WL_VENDOR := tests/compat/linux/wayland-client
+WL_VENDOR_SRCS := $(WL_VENDOR)/src/wayland-client.c \
+    $(WL_VENDOR)/src/connection.c \
+    $(WL_VENDOR)/src/wayland-util.c \
+    $(WL_VENDOR)/src/wayland-os.c \
+    $(WL_VENDOR)/src/wayland-protocol.c \
+    $(WL_VENDOR)/src/xdg-shell-protocol.c \
+    $(WL_VENDOR)/libffi/ffi64.c \
+    $(WL_VENDOR)/libffi/prep_cif.c \
+    $(WL_VENDOR)/libffi/types.c \
+    $(WL_VENDOR)/libffi/ffiw64.c
+WL_VENDOR_OBJS := $(patsubst $(WL_VENDOR)/%.c,\
+    $(BUILD)/compat/wayland-client/%.o,$(WL_VENDOR_SRCS)) \
+    $(BUILD)/compat/wayland-client/libffi/unix64.o \
+    $(BUILD)/compat/wayland-client/libffi/win64.o
+WL_VENDOR_INC := -I$(WL_VENDOR)/include -I$(WL_VENDOR)/src \
+    -I$(WL_VENDOR)/libffi
+$(BUILD)/compat/wayland-client/%.o: $(WL_VENDOR)/%.c \
+    $(MUSL_TOOLCHAIN_DEPS) | musl-toolchain-check
+	mkdir -p $(dir $@)
+	$(MUSL_CC) -O2 -Wall -Wno-unused-parameter \
+	    $(WL_VENDOR_INC) -ffunction-sections -fdata-sections \
+	    -c $< -o $@
+$(BUILD)/compat/wayland-client/libffi/unix64.o: \
+    $(WL_VENDOR)/libffi/unix64.S $(MUSL_TOOLCHAIN_DEPS) \
+    | musl-toolchain-check
+	mkdir -p $(dir $@)
+	$(MUSL_CC) -O2 $(WL_VENDOR_INC) -c $< -o $@
+$(BUILD)/compat/wayland-client/libffi/win64.o: \
+    $(WL_VENDOR)/libffi/win64.S $(MUSL_TOOLCHAIN_DEPS) \
+    | musl-toolchain-check
+	mkdir -p $(dir $@)
+	$(MUSL_CC) -O2 $(WL_VENDOR_INC) -c $< -o $@
+$(BUILD)/compat/musl-wayland-real: \
+    $(MUSL_SRC)/musl_wayland_real.c $(MUSL_SRC)/musl_common.h \
+    $(WL_VENDOR_OBJS) $(MUSL_TOOLCHAIN_DEPS) \
+    | musl-toolchain-check $(BUILD)
+	mkdir -p $(dir $@)
+	$(MUSL_CC) $(MUSL_CFLAGS) $(WL_VENDOR_INC) \
+	    -ffunction-sections -fdata-sections -static -o $@ \
+	    $(MUSL_SRC)/musl_wayland_real.c $(WL_VENDOR_OBJS) \
+	    -Wl,--gc-sections -lm
 
 $(BUILD)/compat/libmusltest.so: $(MUSL_SRC)/libmusltest.c \
     $(MUSL_TOOLCHAIN_DEPS) | musl-toolchain-check $(BUILD)
@@ -984,6 +1032,7 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(BUILD)/compat/musl-tls:/bin/musl-tls \
     $(BUILD)/compat/musl-userspace:/usr/bin/musl-userspace \
     $(BUILD)/compat/musl-wayland:/bin/musl-wayland \
+    $(BUILD)/compat/musl-wayland-real:/bin/musl-wayland-real \
     $(BUILD)/compat/musl-jobctl:/bin/musl-jobctl \
     $(BUILD)/compat/musl-dyn-loadmin:/bin/musl-dyn-loadmin \
     $(BUILD)/compat/interp-loadmin.so.1:/lib/interp-loadmin.so.1 \
