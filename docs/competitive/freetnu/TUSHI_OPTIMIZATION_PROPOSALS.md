@@ -68,11 +68,11 @@ Ogni proposta: motivazione, costo, rischio, impatto atteso, verifica
 
 #### P0-4 · ADAPT — xHCI + USB mass-storage (desktop da USB su hardware reale)
 - **Cosa:** driver xHCI proprio + mass-storage per raggiungere desktop/root
-  da USB sull'ASUS X541U (primo boot reale già provato a identity screen).
+  da USB sull'ASUS X541U (primo boot reale TESTED limitato a UEFI/kernel/GOP/RAM, schermata statica).
   FreeTNU ha xHCI IMPLEMENTED: è la prova che il percorso è percorribile,
   non un modello da copiare.
 - **Motivazione:** senza, l'hardware reale resta una schermata; con, diventa
-  il banco di prova vero (e M21 già lanciata con questa priorità).
+  il banco di prova vero. Nota: M21/xHCI è stata fermata da Tushi in attesa di questo audit; questa proposta è candidata P0, la decisione di priorità è sua.
 - **Costo:** alto. **Rischio:** alto (hardware reale, timing USB).
 - **Impatto atteso:** desktop su ASUS, log reali, HCL che cresce.
 - **Verifica:** QEMU xHCI+usb-storage boot two-stage, poi ASUS con foto/log
@@ -174,11 +174,12 @@ Ogni proposta: motivazione, costo, rischio, impatto atteso, verifica
 1. **P0-1 ADAPT** VM VMA+COW+demand paging — sblocca tutto il resto.
 2. **P0-2 ADOPT** cap dinamici 32/32/32 + heap espandibile — app reali.
 3. **P0-3 ADOPT** SA_RESTART + docs false — basso costo, alto valore semantico/credibilità.
-4. **P0-4 ADAPT** xHCI/USB mass-storage — desktop su hardware reale ASUS (M21).
+4. **P0-4 ADAPT** xHCI/USB mass-storage — desktop su hardware reale ASUS (M21 fermata, da riavviare solo su decisione post-audit).
 5. **P0-5 ADAPT** SMP user code con gradino lock dichiarato — parallelismo vero.
 
-Ordine consigliato di esecuzione: P0-3 (rapido) in parallelo a P0-4 (M21 già
-lanciata), poi P0-1+P0-2 come fondazione, quindi P0-5, P0-6, P0-7. Ogni passo
+Ordine consigliato di esecuzione: P0-3 (rapido), poi P0-1+P0-2 come
+fondazione, quindi P0-5, P0-6, P0-7; P0-4 (xHCI) solo se Tushi la
+riavvia dopo l'audit. Ogni passo
 chiude con baseline host/boot non inferiore, test nominati e limiti NOT TESTED
 dichiarati; nessun passo dichiara prestazioni senza benchmark prima-dopo
 riproducibile.
