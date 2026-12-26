@@ -407,6 +407,17 @@ int main(int argc, char **argv)
     write_file(&fs, "/etc/group",
                "root:x:0:\ntushi:x:1000:\n",
                strlen("root:x:0:\ntushi:x:1000:\n"));
+    /* NSS: only the files backend exists (libnss_files.so.2
+     * in the image, SWARM2 track E); say so explicitly. */
+    write_file(&fs, "/etc/nsswitch.conf",
+               "passwd: files\n"
+               "group: files\n"
+               "shadow: files\n"
+               "hosts: files\n",
+               strlen("passwd: files\n"
+                      "group: files\n"
+                      "shadow: files\n"
+                      "hosts: files\n"));
     write_file(&fs, "/etc/resolv.conf",
                "# Tushi OS NEXT: QEMU slirp/peer default; the DHCP "
                "lease rewrites this file (M17)\n"

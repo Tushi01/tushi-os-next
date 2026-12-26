@@ -7,11 +7,12 @@ name: CI
 # asseriti negli step (FAIL=0, SKIP=0, PASS >= baseline dichiarata);
 # se QEMU/OVMF mancano il boot test esce 1 da solo e lo step di
 # verifica dipendenze fallisce prima ancora.
-# Baseline conteggi (SWARM2 track D tool integrato su main
-# M17 0a5afd8 M16+audit G+M17, TESTING.md): host 1037 PASS
-# totali nelle 17 suite (1033 main + 4 net host M17), boot
-# BOOT-TESTS PASS=182 FAIL=0 SKIP=0 (181 + 1 check tools
-# GNU make/tar/gzip + curl musl, COMPAT-TOOLS-OK).
+# Baseline conteggi (SWARM2 track E glibc2 integrato su
+# 30692cc = track D tool su main M17, TESTING.md): host 1040
+# PASS totali nelle 17 suite (1037 tools/M17 + 3 inode_counts
+# glibc2), boot BOOT-TESTS PASS=184 FAIL=0 SKIP=0 (182 + 2
+# check glibc2: app dlopen/syscall/pthread2 exit 54-56 +
+# binari sistema coreutils/mawk exit 0).
 # M17 build: fetch Mbed TLS 3.6.2 pinnato (curl+sha256,
 # tar.bz2) e CA di test build-time (openssl); il peer
 # socket-netdev del boot test usa una porta host effimera
@@ -22,8 +23,10 @@ name: CI
 # tar.gz/tar.xz) in build/tools-cache, statici musl;
 # xz-utils/binutils (readelf static proof) installati
 # esplicitamente in ogni job che builda l'immagine.
-# Track C copia a build time ld-linux/libc.so.6/libpcre2/
-# libacl/libselinux + sed/grep NON modificati dall'host
+# Track C+E copia a build time ld-linux/libc.so.6/libpcre2/
+# libacl/libselinux/libattr/libm/libnss_files/libgcc_s +
+# sed/grep/ls/cat/cp/mkdir/rm/head/wc/mawk NON modificati
+# dall'host
 # ubuntu-24.04 (glibc 2.39): i pacchetti sono installati
 # esplicitamente sotto e `make glibc-verify` (prerequisito
 # dell'immagine) fallisce rumorosamente se mancano/divergono.
@@ -54,13 +57,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang lld gcc make python3 mtools musl-tools \
             curl openssl bzip2 xz-utils binutils \
-            libc6 sed grep libpcre2-8-0 libacl1 libselinux1
+            libc6 sed grep libpcre2-8-0 libacl1 libselinux1 \
+            coreutils mawk libattr1
       - name: Build completa (bootloader + kernel + ESP + dischi)
         run: |
           mkdir -p ci-logs
           set -o pipefail
           make 2>&1 | tee ci-logs/build.log
-      - name: Host unit tests (ASan/UBSan, baseline 1037 PASS, 0 FAIL)
+      - name: Host unit tests (ASan/UBSan, baseline 1040 PASS, 0 FAIL)
         run: |
           set -o pipefail
           make test-host 2>&1 | tee ci-logs/test-host.log
@@ -84,8 +88,8 @@ jobs:
                 f"FAIL total={sum(fails)}")
           if sum(fails) != 0:
               sys.exit("host test FAIL > 0")
-          if sum(passes) < 1037:
-              sys.exit(f"host PASS {sum(passes)} < baseline 1037: "
+          if sum(passes) < 1040:
+              sys.exit(f"host PASS {sum(passes)} < baseline 1040: "
                        "copertura persa o suite non eseguita")
           EOF
       - name: Upload logs
@@ -112,7 +116,8 @@ jobs:
           sudo apt-get install -y clang lld gcc make python3 mtools \
             musl-tools qemu-system-x86 ovmf python3-pil sbsigntool \
             curl openssl bzip2 xz-utils binutils \
-            libc6 sed grep libpcre2-8-0 libacl1 libselinux1
+            libc6 sed grep libpcre2-8-0 libacl1 libselinux1 \
+            coreutils mawk libattr1
       - name: Verifica QEMU/OVMF presenti (assenza = failure, non skip)
         run: |
           musl-gcc --version | head -1
@@ -123,7 +128,13 @@ jobs:
               /lib/x86_64-linux-gnu/libc.so.6 /usr/bin/sed \
               /usr/bin/grep /lib/x86_64-linux-gnu/libpcre2-8.so.0 \
               /lib/x86_64-linux-gnu/libacl.so.1 \
-              /lib/x86_64-linux-gnu/libselinux.so.1; do
+              /lib/x86_64-linux-gnu/libselinux.so.1 \
+              /usr/bin/ls /usr/bin/cat /usr/bin/cp \
+              /usr/bin/mkdir /usr/bin/rm /usr/bin/head \
+              /usr/bin/wc /usr/bin/mawk \
+              /lib/x86_64-linux-gnu/libattr.so.1 \
+              /lib/x86_64-linux-gnu/libm.so.6 \
+              /lib/x86_64-linux-gnu/libnss_files.so.2; do
             test -f "$f" || { echo "MISSING host glibc file: $f"; exit 1; }
           done
           gcc --version | head -1
@@ -131,7 +142,7 @@ jobs:
           test -f /usr/share/OVMF/OVMF_CODE_4M.fd
           test -f /usr/share/OVMF/OVMF_VARS_4M.fd
           python3 -c "import PIL; print('PIL', PIL.__version__)"
-      - name: QEMU boot tests M1-M10+M17 incl. compat/installer/update (baseline PASS=182 FAIL=0 SKIP=0)
+      - name: QEMU boot tests M1-M10+M17 incl. compat/installer/update (baseline PASS=184 FAIL=0 SKIP=0)
         timeout-minutes: 50
         run: |
           mkdir -p ci-logs
@@ -147,8 +158,8 @@ jobs:
           print(f"boot: PASS={passed} FAIL={failed} SKIP={skipped}")
           if failed != 0 or skipped != 0:
               sys.exit("boot FAIL/SKIP > 0 (SKIP non e' un PASS)")
-          if passed < 182:
-              sys.exit(f"boot PASS {passed} < baseline 182: "
+          if passed < 184:
+              sys.exit(f"boot PASS {passed} < baseline 184: "
                        "copertura persa o suite parziale")
           EOF
       - name: Upload logs + seriali + screendump
@@ -176,7 +187,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang lld gcc make python3 mtools musl-tools \
             curl openssl bzip2 xz-utils binutils \
-            libc6 sed grep libpcre2-8-0 libacl1 libselinux1
+            libc6 sed grep libpcre2-8-0 libacl1 libselinux1 \
+            coreutils mawk libattr1
       - name: Genera artefatti release + verifica SHA256SUMS
         run: |
           mkdir -p ci-logs

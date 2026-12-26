@@ -1,7 +1,7 @@
 # Linux syscall status (x86-64)
 
 Audit M12 su main M11 `1479350`, aggiornato M13-M20 +
-SWARM2 track D tool integrato su main M17 0a5afd8 M16+audit G+M17 (2026-12-26, host 1037/boot 182): app di prova `linux-m12` (exit 13),
+SWARM2 track E glibc2 integrato su 30692cc (track D tool su main M17, M16+audit G+M17+tools, 2026-12-26, host 1040/boot 184): app di prova `linux-m12` (exit 13),
 `musl-userspace` (exit 46, FHS/dev/proc/symlink) +
 `linux-posix`/`linux-hello`/`linux-dynamic` + app musl nominate
 (statiche exit 31-37, dinamiche 41-45, vedi
@@ -49,6 +49,7 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 | 34 | pause | IMPLEMENTATA+TESTATA | EINTR | EINTR | linux-posix |
 | 35 | nanosleep | IMPLEMENTATA+TESTATA | EINTR + rem | EINVAL EFAULT EINTR | musl-time-signal/linux-posix |
 | 39 | getpid | IMPLEMENTATA+TESTATA | =tgid |  | linux-posix |
+| 40 | sendfile | IMPLEMENTATA+TESTATA | copia vera file regolare -> file/pipe/console/socket via staging kernel; offset esplicito pread+aggiornato in place (fd in intatto), NULL usa/avanza offset in; out file avanza offset; cap 1 MiB/chiamata dichiarato (short count); in non regolare/out O_APPEND/stesso inode EINVAL | EINVAL EBADF EFAULT EFBIG EPIPE | glibc-syscall |
 | 23 | select | IMPLEMENTATA+TESTATA | fd_set 128B, nfds<=1024, bit>=32/chiusi EBADF, timeout timeval | EBADF EINVAL EFAULT EINTR | musl-epoll |
 | 41 | socket | IMPLEMENTATA+TESTATA | AF_UNIX/AF_INET, STREAM/DGRAM, NONBLOCK/CLOEXEC in type, proto 0/TCP/UDP | EAFNOSUPPORT EPROTOTYPE EPROTONOSUPPORT EMFILE | musl-unix/musl-inet/linux-posix |
 | 42 | connect | IMPLEMENTATA+TESTATA | unix path/abstract (symlink seguiti, identity inode+generation del file socket + write perm verificati: file sostituito = ECONNREFUSED, audit G; incl. `/run/user/1000/wayland-0` listener kernel-owned bridge Wayland), inet loopback + TCP esterno persistente M17 (blocking con timeout SNDTIMEO/15s, nonblock EINPROGRESS/EALREADY, completamento via poll+SO_ERROR, ECONNREFUSED da RST/ICMP), UDP esterno con endpoint persistente | ENOENT ECONNREFUSED EACCES EPROTOTYPE EISCONN EINPROGRESS EALREADY ETIMEDOUT ENETUNREACH | musl-unix/musl-inet/musl-net |
@@ -104,11 +105,15 @@ mai successo finto. Ogni numero non in tabella: -ENOSYS.
 | 115 | getgroups | IMPLEMENTATA+TESTATA | solo gid primario (dichiarato); size<0 EINVAL senza scrivere | EINVAL EFAULT | linux-m12 |
 | 127 | rt_sigpending | IMPLEMENTATA+TESTATA |  | EINVAL EFAULT | linux-posix |
 | 130 | rt_sigsuspend | IMPLEMENTATA+TESTATA | maschera temporanea, EINTR | EINVAL EFAULT EINTR | linux-m12 |
+| 131 | sigaltstack | IMPLEMENTATA+TESTATA | stack alternativo per-thread vero: delivery SA_ONSTACK sul frame in cima all'altstack, uc_stack nel frame, restore in rt_sigreturn; fork eredita, execve disabilita, clone no; size<MINSIGSTKSZ ENOMEM, flag ignoti/SS_ONSTACK in set EINVAL, cambio mentre on-stack EPERM | EINVAL ENOMEM EPERM EFAULT | glibc-syscall/grep-sys |
+| 137/138 | statfs/fstatfs | IMPLEMENTATA+TESTATA | geometria TushiFS reale mount root: magic TUSH, bsize/frsize 4096, blocchi dati, blocchi+inode liberi contati veri (bitmap+scan tabella inode), namelen 48, flags ST_NOSUID\|ST_NODEV; path inesistente ENOENT; fstatfs su pipe/console/socket EINVAL dichiarato (niente pipefs) | ENOENT EBADF EINVAL EFAULT | glibc-syscall/sed-sys |
 | 157 | prctl | IMPLEMENTATA+TESTATA | SET/GET_NAME (padding zero), DUMPABLE, NO_NEW_PRIVS vero/irreversibile/sopravvive a exec; resto EINVAL | EINVAL EFAULT | linux-m12 |
 | 158 | arch_prctl | IMPLEMENTATA+TESTATA | SET/GET_FS, SET/GET_GS | EINVAL EFAULT | linux-m12/linux-posix |
 | 186 | gettid | IMPLEMENTATA+TESTATA |  | - | linux-posix |
 | 200 | tkill | IMPLEMENTATA NON TESTATA |  | ESRCH EPERM | - |
-| 202 | futex | IMPLEMENTATA+TESTATA | WAIT/WAKE(+BITSET) privati (proc,addr) e process-shared senza FUTEX_PRIVATE_FLAG chiave frame fisico (M16, mutex pshared provato); timeout, EINTR; REQUEUE/PI ENOSYS | EAGAIN ETIMEDOUT EFAULT ENOSYS | musl-pthread/musl-jobctl |
+| 201 | time | IMPLEMENTATA+TESTATA | secondi realtime RTC, store via puntatore | EFAULT | mawk-sys |
+| 202 | futex | IMPLEMENTATA+TESTATA | WAIT/WAKE(+BITSET) privati (proc,addr) e process-shared senza FUTEX_PRIVATE_FLAG chiave frame fisico (M16, mutex pshared provato); timeout WAIT relativo e WAIT_BITSET assoluto (CLOCK_REALTIME con flag 0x100, else MONOTONIC; fix glibc2: prima assoluto trattato relativo = cond_timedwait appeso), EINTR; bitset mask non modellata (wake sveglia qualsiasi waiter, dichiarato); REQUEUE/PI ENOSYS | EAGAIN ETIMEDOUT EFAULT EINVAL ENOSYS | musl-pthread/musl-jobctl/linux-posix/glibc-pthread2 |
+| 221 | fadvise64 | IMPLEMENTATA+TESTATA | advisory: nessun page-cache model da suggerire (dichiarato), fd+advice 0..5 validati | EBADF EINVAL | cat-sys/cp-sys |
 | 217 | getdents64 | IMPLEMENTATA+TESTATA | max 64 entry/dir dichiarato; d_type DIR/REG/LNK/CHR, /proc e /dev listabili | EBADF ENOTDIR EINVAL | musl-userspace/linux-posix |
 | 218 | set_tid_address | IMPLEMENTATA+TESTATA | ritorna tid, clear on exit |  | linux-m12 |
 | 228 | clock_gettime | IMPLEMENTATA+TESTATA | REALTIME RTC, REALTIME_COARSE RTC 1 s, MONOTONIC/RAW/COARSE/BOOTTIME tick (niente suspend), PROCESS/THREAD CPU-time | EINVAL EFAULT | musl-time-signal/musl-review |

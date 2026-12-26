@@ -614,13 +614,48 @@ GLIBC_GREP  ?= /usr/bin/grep
 GLIBC_PCRE2 ?= /lib/x86_64-linux-gnu/libpcre2-8.so.0
 GLIBC_ACL   ?= /lib/x86_64-linux-gnu/libacl.so.1
 GLIBC_SELINUX ?= /lib/x86_64-linux-gnu/libselinux.so.1
+# SWARM2 track E (glibc2): more unmodified Ubuntu system
+# binaries, chosen by dependency cost. ls/mkdir need only
+# libselinux+libc, cat/rm/head/wc only libc, cp adds
+# libacl+libattr, mawk adds libm (gawk would need
+# readline/mpfr/gmp/tinfo/sigsegv; sort needs libcrypto
+# 5.3 MiB, more than the free space of the 16 MiB disk
+# image: both declared not included). libnss_files is the
+# NSS files backend dlopened by glibc for getpwnam.
+GLIBC_LS    ?= /usr/bin/ls
+GLIBC_CAT   ?= /usr/bin/cat
+GLIBC_CP    ?= /usr/bin/cp
+GLIBC_MKDIR ?= /usr/bin/mkdir
+GLIBC_RM    ?= /usr/bin/rm
+GLIBC_HEAD  ?= /usr/bin/head
+GLIBC_WC    ?= /usr/bin/wc
+GLIBC_MAWK  ?= /usr/bin/mawk
+GLIBC_ATTR  ?= /lib/x86_64-linux-gnu/libattr.so.1
+GLIBC_LIBM  ?= /lib/x86_64-linux-gnu/libm.so.6
+GLIBC_NSS_FILES ?= /lib/x86_64-linux-gnu/libnss_files.so.2
+# pthread_cancel unwinds through libgcc_s (dlopened by glibc).
+GLIBC_LIBGCC_S ?= /lib/x86_64-linux-gnu/libgcc_s.so.1
+# Real Ubuntu C.UTF-8 locale category files (glibc setlocale
+# reads /usr/lib/locale/C.utf8/LC_*; no locale archive).
+GLIBC_LOCALE_DIR ?= /usr/lib/locale/C.utf8
+GLIBC_LOCALE_FILES := LC_ADDRESS LC_COLLATE LC_CTYPE \
+    LC_IDENTIFICATION LC_MEASUREMENT LC_MONETARY LC_NAME \
+    LC_NUMERIC LC_PAPER LC_TELEPHONE LC_TIME \
+    LC_MESSAGES/SYS_LC_MESSAGES
 GLIBC_SRC   := tests/linux-compat/glibc
 GLIBC_CFLAGS := -O2 -Wall -Wextra -Werror
-GLIBC_APPS  := glibc-hello glibc-fileio glibc-pthread
+GLIBC_APPS  := glibc-hello glibc-fileio glibc-pthread \
+    glibc-dlopen glibc-syscall glibc-pthread2
 GLIBC_HOST_DEPS := $(shell command -v $(GLIBC_CC) 2>/dev/null) \
     $(wildcard $(GLIBC_LD) $(GLIBC_LIBC) $(GLIBC_SED) \
                $(GLIBC_GREP) $(GLIBC_PCRE2) $(GLIBC_ACL) \
-               $(GLIBC_SELINUX))
+               $(GLIBC_SELINUX) $(GLIBC_LS) $(GLIBC_CAT) \
+               $(GLIBC_CP) $(GLIBC_MKDIR) $(GLIBC_RM) \
+               $(GLIBC_HEAD) $(GLIBC_WC) $(GLIBC_MAWK) \
+               $(GLIBC_ATTR) $(GLIBC_LIBM) $(GLIBC_NSS_FILES) \
+               $(GLIBC_LIBGCC_S) \
+               $(addprefix $(GLIBC_LOCALE_DIR)/, \
+                           $(GLIBC_LOCALE_FILES)))
 
 .PHONY: glibc-toolchain-check
 glibc-toolchain-check:
@@ -631,10 +666,13 @@ glibc-toolchain-check:
 	    exit 1; }
 	@for f in "$(GLIBC_LD)" "$(GLIBC_LIBC)" "$(GLIBC_SED)" \
 	    "$(GLIBC_GREP)" "$(GLIBC_PCRE2)" "$(GLIBC_ACL)" \
-	    "$(GLIBC_SELINUX)"; do \
+	    "$(GLIBC_SELINUX)" "$(GLIBC_LS)" "$(GLIBC_CAT)" \
+	    "$(GLIBC_CP)" "$(GLIBC_MKDIR)" "$(GLIBC_RM)" \
+	    "$(GLIBC_HEAD)" "$(GLIBC_WC)" "$(GLIBC_MAWK)" \
+	    "$(GLIBC_ATTR)" "$(GLIBC_LIBM)" "$(GLIBC_NSS_FILES)"; do \
 	    test -f "$$f" || { \
 	        echo "ERROR: host glibc/system file not found: $$f"; \
-	        echo "  sudo apt-get install -y gcc libc6 sed grep libpcre2-8-0"; \
+	        echo "  sudo apt-get install -y gcc libc6 sed grep libpcre2-8-0 coreutils mawk libattr1"; \
 	        echo "(or set GLIBC_LD/GLIBC_LIBC/GLIBC_SED/GLIBC_GREP/GLIBC_PCRE2)"; \
 	        exit 1; }; \
 	done
@@ -648,6 +686,15 @@ endef
 $(eval $(call GLIBC_APP_RULE,glibc-hello,glibc_hello))
 $(eval $(call GLIBC_APP_RULE,glibc-fileio,glibc_fileio))
 $(eval $(call GLIBC_APP_RULE,glibc-pthread,glibc_pthread))
+$(eval $(call GLIBC_APP_RULE,glibc-dlopen,glibc_dlopen))
+$(eval $(call GLIBC_APP_RULE,glibc-syscall,glibc_syscall))
+$(eval $(call GLIBC_APP_RULE,glibc-pthread2,glibc_pthread2))
+# Shared object dlopen()ed by glibc-dlopen (ctor/TLS/dlsym).
+$(BUILD)/compat/glibc/libglibctest.so: $(GLIBC_SRC)/libglibctest.c \
+    $(GLIBC_HOST_DEPS) | glibc-toolchain-check $(BUILD)
+	mkdir -p $(dir $@)
+	$(GLIBC_CC) $(GLIBC_CFLAGS) -shared -fPIC -o $@ \
+	    $(GLIBC_SRC)/libglibctest.c
 # Unmodified system binaries + runtime libraries, copied from
 # the host at build time (cp follows symlinks: real bytes).
 $(BUILD)/compat/glibc/ld-linux-x86-64.so.2: $(wildcard $(GLIBC_LD)) \
@@ -678,13 +725,41 @@ $(BUILD)/compat/grep-sys: $(wildcard $(GLIBC_GREP)) \
     | glibc-toolchain-check $(BUILD)
 	mkdir -p $(dir $@)
 	cp "$(GLIBC_GREP)" $@
+# Generic host-copy rule for the glibc2 system binaries/libs.
+define GLIBC_COPY_RULE
+$(BUILD)/compat/$(1): $(wildcard $(2)) | glibc-toolchain-check $(BUILD)
+	mkdir -p $$(dir $$@)
+	cp "$(2)" $$@
+endef
+$(eval $(call GLIBC_COPY_RULE,ls-sys,$(GLIBC_LS)))
+$(eval $(call GLIBC_COPY_RULE,cat-sys,$(GLIBC_CAT)))
+$(eval $(call GLIBC_COPY_RULE,cp-sys,$(GLIBC_CP)))
+$(eval $(call GLIBC_COPY_RULE,mkdir-sys,$(GLIBC_MKDIR)))
+$(eval $(call GLIBC_COPY_RULE,rm-sys,$(GLIBC_RM)))
+$(eval $(call GLIBC_COPY_RULE,head-sys,$(GLIBC_HEAD)))
+$(eval $(call GLIBC_COPY_RULE,wc-sys,$(GLIBC_WC)))
+$(eval $(call GLIBC_COPY_RULE,mawk-sys,$(GLIBC_MAWK)))
+$(eval $(call GLIBC_COPY_RULE,glibc/libattr.so.1,$(GLIBC_ATTR)))
+$(eval $(call GLIBC_COPY_RULE,glibc/libm.so.6,$(GLIBC_LIBM)))
+$(eval $(call GLIBC_COPY_RULE,glibc/libnss_files.so.2,$(GLIBC_NSS_FILES)))
+$(eval $(call GLIBC_COPY_RULE,glibc/libgcc_s.so.1,$(GLIBC_LIBGCC_S)))
+$(foreach f,$(GLIBC_LOCALE_FILES),$(eval $(call GLIBC_COPY_RULE,glibc/locale/C.utf8/$(f),$(GLIBC_LOCALE_DIR)/$(f))))
+GLIBC_SYS_BINS := sed-sys grep-sys ls-sys cat-sys cp-sys \
+    mkdir-sys rm-sys head-sys wc-sys mawk-sys
 GLIBC_IMAGE_FILES := $(addprefix $(BUILD)/compat/,$(GLIBC_APPS)) \
-    $(BUILD)/compat/sed-sys $(BUILD)/compat/grep-sys \
+    $(addprefix $(BUILD)/compat/,$(GLIBC_SYS_BINS)) \
     $(BUILD)/compat/glibc/ld-linux-x86-64.so.2 \
     $(BUILD)/compat/glibc/libc.so.6 \
     $(BUILD)/compat/glibc/libpcre2-8.so.0 \
     $(BUILD)/compat/glibc/libacl.so.1 \
-    $(BUILD)/compat/glibc/libselinux.so.1
+    $(BUILD)/compat/glibc/libselinux.so.1 \
+    $(BUILD)/compat/glibc/libattr.so.1 \
+    $(BUILD)/compat/glibc/libm.so.6 \
+    $(BUILD)/compat/glibc/libnss_files.so.2 \
+    $(BUILD)/compat/glibc/libgcc_s.so.1 \
+    $(BUILD)/compat/glibc/libglibctest.so \
+    $(addprefix $(BUILD)/compat/glibc/locale/C.utf8/, \
+                $(GLIBC_LOCALE_FILES))
 .PHONY: glibc-verify
 glibc-verify: $(GLIBC_IMAGE_FILES) \
     $(GLIBC_SRC)/verify_glibc.py | glibc-toolchain-check
@@ -693,7 +768,15 @@ glibc-verify: $(GLIBC_IMAGE_FILES) \
 	    --glibc-ld "$(GLIBC_LD)" --glibc-libc "$(GLIBC_LIBC)" \
 	    --sys-sed "$(GLIBC_SED)" --sys-grep "$(GLIBC_GREP)" \
 	    --sys-pcre2 "$(GLIBC_PCRE2)" --sys-acl "$(GLIBC_ACL)" \
-	    --sys-selinux "$(GLIBC_SELINUX)"
+	    --sys-selinux "$(GLIBC_SELINUX)" \
+	    --sys-ls "$(GLIBC_LS)" --sys-cat "$(GLIBC_CAT)" \
+	    --sys-cp "$(GLIBC_CP)" --sys-mkdir "$(GLIBC_MKDIR)" \
+	    --sys-rm "$(GLIBC_RM)" --sys-head "$(GLIBC_HEAD)" \
+	    --sys-wc "$(GLIBC_WC)" --sys-mawk "$(GLIBC_MAWK)" \
+	    --sys-attr "$(GLIBC_ATTR)" --sys-libm "$(GLIBC_LIBM)" \
+	    --sys-nss-files "$(GLIBC_NSS_FILES)" \
+	    --sys-locale-dir "$(GLIBC_LOCALE_DIR)" \
+	    --sys-libgcc-s "$(GLIBC_LIBGCC_S)"
 
 $(BUILD)/compat/user32.obj: compat/windows/user32.c \
     compat/windows/user32.h compat/windows/win32.h | $(BUILD)
@@ -821,8 +904,11 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(GLIBC_IMAGE_FILES) glibc-verify
 	# 32 MiB: union tools track D (~2 MiB) + musl-tls M17
 	# filled the 16 MiB default (37 blocks free, M4 FS WRITE /
-	# M5 permtest home-write failed, M6 skipped). Headroom for
-	# self-test writes (M4 pattern, tools/busybox workdirs).
+	# M5 permtest home-write failed, M6 skipped). With glibc2
+	# track E system binaries/libs added: 3490/8126 blocks
+	# free (mkimage, 2026-12-26) -- no size bump needed.
+	# Headroom for self-test writes (M4 pattern, tools/
+	# busybox/glibc2 workdirs).
 	./$(BUILD)/mkimage --size 32M $@ \
 	    $(BUILD)/apps/hello:/bin/hello \
 	    $(BUILD)/apps/sh:/bin/sh \
@@ -888,13 +974,41 @@ $(BUILD)/disk.img: $(BUILD)/mkimage $(NATIVE_APPS) $(GUI_APPS) \
     $(BUILD)/compat/glibc-hello:/bin/glibc-hello \
     $(BUILD)/compat/glibc-fileio:/bin/glibc-fileio \
     $(BUILD)/compat/glibc-pthread:/bin/glibc-pthread \
+    $(BUILD)/compat/glibc-dlopen:/bin/glibc-dlopen \
+    $(BUILD)/compat/glibc-syscall:/bin/glibc-syscall \
+    $(BUILD)/compat/glibc-pthread2:/bin/glibc-pthread2 \
     $(BUILD)/compat/sed-sys:/bin/sed-sys \
     $(BUILD)/compat/grep-sys:/bin/grep-sys \
+    $(BUILD)/compat/ls-sys:/bin/ls-sys \
+    $(BUILD)/compat/cat-sys:/bin/cat-sys \
+    $(BUILD)/compat/cp-sys:/bin/cp-sys \
+    $(BUILD)/compat/mkdir-sys:/bin/mkdir-sys \
+    $(BUILD)/compat/rm-sys:/bin/rm-sys \
+    $(BUILD)/compat/head-sys:/bin/head-sys \
+    $(BUILD)/compat/wc-sys:/bin/wc-sys \
+    $(BUILD)/compat/mawk-sys:/bin/mawk-sys \
     $(BUILD)/compat/glibc/ld-linux-x86-64.so.2:/lib64/ld-linux-x86-64.so.2 \
     $(BUILD)/compat/glibc/libc.so.6:/lib/x86_64-linux-gnu/libc.so.6 \
     $(BUILD)/compat/glibc/libpcre2-8.so.0:/lib/x86_64-linux-gnu/libpcre2-8.so.0 \
     $(BUILD)/compat/glibc/libacl.so.1:/lib/x86_64-linux-gnu/libacl.so.1 \
     $(BUILD)/compat/glibc/libselinux.so.1:/lib/x86_64-linux-gnu/libselinux.so.1 \
+    $(BUILD)/compat/glibc/libattr.so.1:/lib/x86_64-linux-gnu/libattr.so.1 \
+    $(BUILD)/compat/glibc/libm.so.6:/lib/x86_64-linux-gnu/libm.so.6 \
+    $(BUILD)/compat/glibc/libnss_files.so.2:/lib/x86_64-linux-gnu/libnss_files.so.2 \
+    $(BUILD)/compat/glibc/libgcc_s.so.1:/lib/x86_64-linux-gnu/libgcc_s.so.1 \
+    $(BUILD)/compat/glibc/libglibctest.so:/lib/x86_64-linux-gnu/libglibctest.so \
+    $(BUILD)/compat/glibc/locale/C.utf8/LC_ADDRESS:/usr/lib/locale/C.utf8/LC_ADDRESS \
+    $(BUILD)/compat/glibc/locale/C.utf8/LC_COLLATE:/usr/lib/locale/C.utf8/LC_COLLATE \
+    $(BUILD)/compat/glibc/locale/C.utf8/LC_CTYPE:/usr/lib/locale/C.utf8/LC_CTYPE \
+    $(BUILD)/compat/glibc/locale/C.utf8/LC_IDENTIFICATION:/usr/lib/locale/C.utf8/LC_IDENTIFICATION \
+    $(BUILD)/compat/glibc/locale/C.utf8/LC_MEASUREMENT:/usr/lib/locale/C.utf8/LC_MEASUREMENT \
+    $(BUILD)/compat/glibc/locale/C.utf8/LC_MONETARY:/usr/lib/locale/C.utf8/LC_MONETARY \
+    $(BUILD)/compat/glibc/locale/C.utf8/LC_NAME:/usr/lib/locale/C.utf8/LC_NAME \
+    $(BUILD)/compat/glibc/locale/C.utf8/LC_NUMERIC:/usr/lib/locale/C.utf8/LC_NUMERIC \
+    $(BUILD)/compat/glibc/locale/C.utf8/LC_PAPER:/usr/lib/locale/C.utf8/LC_PAPER \
+    $(BUILD)/compat/glibc/locale/C.utf8/LC_TELEPHONE:/usr/lib/locale/C.utf8/LC_TELEPHONE \
+    $(BUILD)/compat/glibc/locale/C.utf8/LC_TIME:/usr/lib/locale/C.utf8/LC_TIME \
+    $(BUILD)/compat/glibc/locale/C.utf8/LC_MESSAGES/SYS_LC_MESSAGES:/usr/lib/locale/C.utf8/LC_MESSAGES/SYS_LC_MESSAGES \
     $(BUILD)/apps/desktop:/bin/desktop \
     $(BUILD)/apps/welcome:/bin/welcome \
     $(BUILD)/apps/demo:/bin/demo \

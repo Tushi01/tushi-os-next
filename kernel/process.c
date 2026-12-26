@@ -2117,7 +2117,10 @@ int process_execve(const char *path, int argc,
         }
     }
     /* Commit. Signal dispositions: caught -> SIG_DFL, SIG_IGN
-     * and SIG_DFL preserved (Linux execve rules). */
+     * and SIG_DFL preserved (Linux execve rules). The alternate
+     * signal stack is disabled by execve (Linux). */
+    t->altstack_sp = 0;
+    t->altstack_size = 0;
     memcpy(np->sigactions, op->sigactions, sizeof(np->sigactions));
     for (int i = 0; i < PROCESS_MAX_SIGNALS; i++) {
         if (np->sigactions[i].handler > 1) {
@@ -2689,6 +2692,8 @@ int process_fork_stack(syscall_frame_t *frame, uint64_t child_stack)
     ct->fs_base = parent->fs_base;
     ct->gs_base = parent->gs_base;
     ct->blocked_signals = parent->blocked_signals;
+    ct->altstack_sp = parent->altstack_sp; /* fork inherits */
+    ct->altstack_size = parent->altstack_size;
     memcpy(ct->cwd, parent->cwd, sizeof(ct->cwd));
     ct->cwd_inode = parent->cwd_inode;
     ct->cwd_generation = parent->cwd_generation;

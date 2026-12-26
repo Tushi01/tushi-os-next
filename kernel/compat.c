@@ -182,8 +182,11 @@ static int64_t pipe_read(task_t *t, int fd_flags, pipe_t *p,
     }
 }
 
+/* kbuf != NULL: source is a kernel buffer (sendfile); else
+ * user_buf is copied in chunk by chunk. */
 static int64_t pipe_write(task_t *t, int fd_flags, pipe_t *p,
-                          uint64_t user_buf, uint64_t len)
+                          uint64_t user_buf, const uint8_t *kbuf,
+                          uint64_t len)
 {
     if (len == 0)
         return 0;
@@ -194,7 +197,9 @@ static int64_t pipe_write(task_t *t, int fd_flags, pipe_t *p,
         if (chunk > sizeof(buf))
             chunk = sizeof(buf);
         /* Validate + stage before touching the ring. */
-        if (copy_from_user(buf, user_buf + done, chunk) != 0)
+        if (kbuf)
+            memcpy(buf, kbuf + done, chunk);
+        else if (copy_from_user(buf, user_buf + done, chunk) != 0)
             return done ? (int64_t)done : -TUSHI_EFAULT;
         uint64_t fl = hal_read_rflags();
         hal_cli();
@@ -414,13 +419,79 @@ int64_t fd_write(task_t *t, int fd, uint64_t user_buf, uint64_t len)
             rc = -TUSHI_EBADF;
         else {
             pipe_t *pp = pipe_of(v);
-            rc = pp ? pipe_write(t, flags, pp, user_buf, len)
+            rc = pp ? pipe_write(t, flags, pp, user_buf, NULL, len)
                     : -TUSHI_EBADF;
         }
     } else if (FD_IS_IPC(v)) {
         rc = ipc_to_tushi(ipc_write(t, v, flags, user_buf, len));
     } else {
         rc = vfs_write_idx(v, user_buf, len);
+    }
+    fd_unpin(v);
+    return rc;
+}
+
+/* Kernel-buffer write (sendfile out-fd): same routing and
+ * blocking/EPIPE semantics as fd_write, source is kernel
+ * memory. Regular files write at the fd offset (append: at
+ * EOF) and advance it, like write(2). */
+int64_t fd_write_kernel(task_t *t, int fd, const uint8_t *kbuf,
+                        uint64_t len)
+{
+    if (len > TUSHI_SYSCALL_MAX_TRANSFER)
+        return -TUSHI_EINVAL;
+    int flags = 0;
+    int v = fd_pin(t, fd, &flags);
+    if (v == FD_CLOSED)
+        return -TUSHI_EBADF;
+    int64_t rc;
+    if (FD_IS_CONSOLE(v)) {
+        if (v == FD_CONSOLE_BASE)
+            rc = -TUSHI_EBADF;
+        else {
+            serial_lock();
+            for (uint64_t i = 0; i < len; i++) {
+                if (kbuf[i] == '\n')
+                    serial_putc('\r');
+                serial_putc((char)kbuf[i]);
+            }
+            serial_unlock();
+            rc = (int64_t)len;
+        }
+    } else if (FD_IS_PIPE(v)) {
+        if (FD_PIPE_END(v) != 1)
+            rc = -TUSHI_EBADF;
+        else {
+            pipe_t *pp = pipe_of(v);
+            rc = pp ? pipe_write(t, flags, pp, 0, kbuf, len)
+                    : -TUSHI_EBADF;
+        }
+    } else if (FD_IS_IPC(v)) {
+        rc = ipc_to_tushi(ipc_send_kernel(t, v, flags, kbuf, len,
+                                          0, NULL, 0));
+    } else {
+        int info = vfs_fd_info_idx(v);
+        if (info < 0 || !(info & 2))
+            rc = -TUSHI_EBADF;
+        else if (info & 4)
+            rc = -TUSHI_EISDIR;
+        else {
+            int64_t off;
+            if (info & 8) { /* append: EOF */
+                tushi_stat_t st;
+                off = vfs_fstat_idx(v, &st) == 0
+                          ? (int64_t)st.size
+                          : -1;
+            } else
+                off = vfs_seek_idx(v, 0, TUSHI_SEEK_CUR);
+            if (off < 0)
+                rc = -TUSHI_ESPIPE;
+            else {
+                rc = vfs_pwrite_idx(v, kbuf, len, (uint64_t)off);
+                if (rc > 0 && !(info & 8))
+                    vfs_seek_idx(v, off + rc, TUSHI_SEEK_SET);
+            }
+        }
     }
     fd_unpin(v);
     return rc;
@@ -646,8 +717,11 @@ static const uint8_t g_sig_default[32] = {
     0,                             /* SYS */
 };
 
+#define SA_ONSTACK_ 0x08000000ULL
 #define SA_NODEFER_ 0x40000000ULL
 #define SA_RESETHAND_ 0x80000000ULL
+#define SS_ONSTACK_ 1
+#define SS_DISABLE_ 2
 #define SIG_UNBLOCKABLE ((1ULL << (9 - 1)) | (1ULL << (19 - 1)))
 
 static process_t *task_proc(task_t *t)
@@ -920,11 +994,42 @@ static uint64_t build_sigframe(task_t *t, int sig, const sig_ctx_t *ctx,
     memcpy(frame + MCONTEXT_OFF, gregs, sizeof(gregs));
     uint64_t old_mask = t->blocked_signals;
     memcpy(frame + SIGMASK_OFF, &old_mask, 8);
+    /* ucontext uc_stack (offset 16): the thread's alternate
+     * signal stack, SS_ONSTACK when the interrupted rsp was
+     * already on it, SS_DISABLE when none is installed. */
+    int on_alt = t->altstack_sp &&
+                 ctx->rsp >= t->altstack_sp &&
+                 ctx->rsp < t->altstack_sp + t->altstack_size;
+    {
+        uint64_t uc_sp = t->altstack_sp;
+        int32_t uc_flags = !t->altstack_sp ? SS_DISABLE_
+                           : on_alt        ? SS_ONSTACK_
+                                           : 0;
+        uint64_t uc_size = t->altstack_size;
+        memcpy(frame + UCONTEXT_OFF + 16, &uc_sp, 8);
+        memcpy(frame + UCONTEXT_OFF + 24, &uc_flags, 4);
+        memcpy(frame + UCONTEXT_OFF + 32, &uc_size, 8);
+    }
 
-    uint64_t sp = (ctx->rsp - 128 - SIGFRAME_SIZE) & ~15ULL;
-    sp -= 8; /* handler entry rsp % 16 == 8, like after a call */
-    if (sp >= ctx->rsp || !tushi_user_range_ok(sp, SIGFRAME_SIZE))
-        return 0;
+    uint64_t sp;
+    if ((sa->flags & SA_ONSTACK_) && t->altstack_sp && !on_alt) {
+        /* SA_ONSTACK (sigaltstack 131): frame at the top of
+         * the alternate stack, no red zone there. Nested
+         * signals while already on it stay on it (Linux). */
+        uint64_t top = t->altstack_sp + t->altstack_size;
+        if (top < t->altstack_sp || top < SIGFRAME_SIZE + 16)
+            return 0;
+        sp = (top - SIGFRAME_SIZE) & ~15ULL;
+        sp -= 8; /* handler entry rsp % 16 == 8 */
+        if (sp < t->altstack_sp ||
+            !tushi_user_range_ok(sp, SIGFRAME_SIZE))
+            return 0;
+    } else {
+        sp = (ctx->rsp - 128 - SIGFRAME_SIZE) & ~15ULL;
+        sp -= 8; /* handler entry rsp % 16 == 8, like after a call */
+        if (sp >= ctx->rsp || !tushi_user_range_ok(sp, SIGFRAME_SIZE))
+            return 0;
+    }
     if (copy_to_user(sp, frame, SIGFRAME_SIZE) != 0)
         return 0;
     /* Block the signal (unless SA_NODEFER) plus sa_mask. */
@@ -1073,6 +1178,27 @@ int64_t signal_sigreturn(syscall_frame_t *f)
     uint64_t mask;
     memcpy(&mask, buf + 296, 8);
     t->blocked_signals = mask & ~SIG_UNBLOCKABLE;
+    /* Restore the alternate signal stack from uc_stack
+     * (Linux rt_sigreturn semantics). A zeroed/disabled
+     * uc_stack disables it; an implausible one (size below
+     * MINSIGSTKSZ, unmapped sp) keeps the current setting
+     * rather than installing a stack that would fault. */
+    {
+        uint64_t uc_sp, uc_size;
+        int32_t uc_flags;
+        memcpy(&uc_sp, buf + 16, 8);
+        memcpy(&uc_flags, buf + 24, 4);
+        memcpy(&uc_size, buf + 32, 8);
+        if ((uc_flags & SS_DISABLE_) || !uc_sp || !uc_size) {
+            t->altstack_sp = 0;
+            t->altstack_size = 0;
+        } else if (uc_size >= 2048 &&
+                   tushi_user_range_ok(uc_sp, 1) &&
+                   uc_sp + uc_size > uc_sp) {
+            t->altstack_sp = uc_sp;
+            t->altstack_size = uc_size;
+        }
+    }
     f->r8 = gregs[0]; f->r9 = gregs[1]; f->r10 = gregs[2];
     f->r11 = (rflags & ~0x100ULL) | 0x202ULL;
     f->r12 = gregs[4]; f->r13 = gregs[5]; f->r14 = gregs[6];

@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Build-time verification for the glibc prototype (track C),
-mirroring tools/verify_musl.py: every app is ELF64/x86-64 with
-PT_INTERP exactly /lib64/ld-linux-x86-64.so.2 and DT_NEEDED
-libc.so.6 (system sed/grep additionally their real NEEDED set),
-and the ld-linux/libc.so.6/libpcre2/sed/grep copies in build/
-are byte-identical to the host system files (never stale,
-never committed). Fails loudly, never skips."""
+"""Build-time verification for the glibc apps (track C +
+SWARM2 track E glibc2), mirroring tools/verify_musl.py:
+every app is ELF64/x86-64 with PT_INTERP exactly
+/lib64/ld-linux-x86-64.so.2 and DT_NEEDED libc.so.6 (system
+binaries additionally their real NEEDED set), and every
+host copy in build/ (ld-linux, libc, libraries, unmodified
+system binaries) is byte-identical to the host system file
+(never stale, never committed). Fails loudly, never skips."""
 import argparse
 import hashlib
 import os
@@ -84,6 +85,19 @@ def main():
     ap.add_argument("--sys-pcre2", required=True)
     ap.add_argument("--sys-acl", required=True)
     ap.add_argument("--sys-selinux", required=True)
+    ap.add_argument("--sys-ls", required=True)
+    ap.add_argument("--sys-cat", required=True)
+    ap.add_argument("--sys-cp", required=True)
+    ap.add_argument("--sys-mkdir", required=True)
+    ap.add_argument("--sys-rm", required=True)
+    ap.add_argument("--sys-head", required=True)
+    ap.add_argument("--sys-wc", required=True)
+    ap.add_argument("--sys-mawk", required=True)
+    ap.add_argument("--sys-attr", required=True)
+    ap.add_argument("--sys-libm", required=True)
+    ap.add_argument("--sys-nss-files", required=True)
+    ap.add_argument("--sys-locale-dir", required=True)
+    ap.add_argument("--sys-libgcc-s", required=True)
     args = ap.parse_args()
     b = args.build_dir
 
@@ -91,8 +105,20 @@ def main():
         "glibc-hello": ["libc.so.6"],
         "glibc-fileio": ["libc.so.6"],
         "glibc-pthread": ["libc.so.6"],
+        "glibc-dlopen": ["libc.so.6"],
+        "glibc-syscall": ["libc.so.6"],
+        "glibc-pthread2": ["libc.so.6"],
         "sed-sys": ["libacl.so.1", "libselinux.so.1", "libc.so.6"],
         "grep-sys": ["libpcre2-8.so.0", "libc.so.6"],
+        "ls-sys": ["libselinux.so.1", "libc.so.6"],
+        "cat-sys": ["libc.so.6"],
+        "cp-sys": ["libselinux.so.1", "libacl.so.1",
+                   "libattr.so.1", "libc.so.6"],
+        "mkdir-sys": ["libselinux.so.1", "libc.so.6"],
+        "rm-sys": ["libc.so.6"],
+        "head-sys": ["libc.so.6"],
+        "wc-sys": ["libc.so.6"],
+        "mawk-sys": ["libm.so.6", "libc.so.6"],
     }
     for name, want_needed in apps.items():
         path = os.path.join(b, name)
@@ -112,16 +138,40 @@ def main():
         ("glibc/libselinux.so.1", args.sys_selinux),
         ("sed-sys", args.sys_sed),
         ("grep-sys", args.sys_grep),
+        ("ls-sys", args.sys_ls),
+        ("cat-sys", args.sys_cat),
+        ("cp-sys", args.sys_cp),
+        ("mkdir-sys", args.sys_mkdir),
+        ("rm-sys", args.sys_rm),
+        ("head-sys", args.sys_head),
+        ("wc-sys", args.sys_wc),
+        ("mawk-sys", args.sys_mawk),
+        ("glibc/libattr.so.1", args.sys_attr),
+        ("glibc/libm.so.6", args.sys_libm),
+        ("glibc/libnss_files.so.2", args.sys_nss_files),
+        ("glibc/libgcc_s.so.1", args.sys_libgcc_s),
     ]
+    # Real Ubuntu C.UTF-8 locale category files.
+    for name in ("LC_ADDRESS", "LC_COLLATE", "LC_CTYPE",
+                 "LC_IDENTIFICATION", "LC_MEASUREMENT",
+                 "LC_MONETARY", "LC_NAME", "LC_NUMERIC",
+                 "LC_PAPER", "LC_TELEPHONE", "LC_TIME",
+                 "LC_MESSAGES/SYS_LC_MESSAGES"):
+        copies.append((f"glibc/locale/C.utf8/{name}",
+                       os.path.join(args.sys_locale_dir, name)))
     for rel, host in copies:
         built = os.path.join(b, rel)
         if sha256(built) != sha256(os.path.realpath(host)):
             sys.exit(f"verify_glibc: {rel} is not byte-identical "
                      f"to host {host} (stale copy?)")
+        if "/locale/" in rel:
+            continue
         interp, _ = elf_info(built)
         # libc.so.6 itself carries PT_INTERP (it is runnable);
         # the loader and the other libraries must not.
-        if rel.startswith("glibc/") and rel != "glibc/libc.so.6" \
+        if rel.startswith("glibc/") \
+                and rel not in ("glibc/libc.so.6",
+                                "glibc/libm.so.6") \
                 and interp is not None:
             sys.exit(f"verify_glibc: {rel} unexpectedly has "
                      f"PT_INTERP {interp!r}")

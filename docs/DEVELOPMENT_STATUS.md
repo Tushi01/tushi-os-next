@@ -1,16 +1,18 @@
 # Development status
 
-SWARM2 track D tool (GNU make/tar/gzip + curl HTTP-only
-statici musl, COMPAT-TOOLS-OK) integrato (rebase union) su
-main M17 `0a5afd8` (M16 processi + audit swarm2 G + M17
-networking/TLS: TCP/UDP esterni persistenti, DNS musl
-getaddrinfo, TLS 1.3 Mbed TLS 3.6.2, musl-net exit 53,
-musl-tls exit 54 vs peer harness su socket-netdev, porta
-host effimera). Tabella M13-M20 sotto.
-Baseline dopo integrazione: **host 1037 PASS / 0 FAIL**
-(17 suite; 1033 main +4 net host M17), **boot 182/0/0**
-(181 main M17 +1 check tools). Internet reale/slirp egress
-NOT TESTED.
+SWARM2 track E glibc2 (app dlopen/NSS, syscall, pthread2
+exit 54-56 + binari sistema Ubuntu ls/cat/head/wc/mkdir/
+cp/mawk/rm non modificati exit 0; statfs/fstatfs/
+sigaltstack/sendfile/futex WAIT_BITSET/time/fadvise64)
+integrato (rebase union) su `30692cc` (track D tool GNU
+make/tar/gzip + curl HTTP-only statici musl su main M17:
+M16 processi + audit swarm2 G + M17 networking/TLS,
+musl-net exit 53, musl-tls exit 54 vs peer harness).
+Tabella M13-M20 sotto.
+Baseline dopo integrazione: **host 1040 PASS / 0 FAIL**
+(17 suite; 1037 tools/M17 +3 inode_counts glibc2),
+**boot 184/0/0** (182 tools/M17 +2 check glibc2).
+Internet reale/slirp egress NOT TESTED.
 Dettaglio finding: SECURITY.md. Dettaglio syscall/runtime/app:
 LINUX_SYSCALL_STATUS.md, LINUX_RUNTIME.md,
 LINUX_APPLICATION_MATRIX.md, LINUX_COMPATIBILITY_STATUS.md.

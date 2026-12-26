@@ -275,6 +275,10 @@ in questo track (M16 processi e' di main). M17 networking/TLS
 integrato sopra (main a3e7440): baseline host 1037, boot
 181/0/0. SWARM2 track D tool GNU make/tar/gzip + curl
 musl integrato sopra M17: boot 182/0/0 (181+1), host 1037.
+SWARM2 track E glibc2 (dlopen/NSS, statfs/sendfile/
+sigaltstack, pthread2, coreutils/mawk sistema) integrato
+sopra tools (30692cc): boot 184/0/0 (182+2), host 1040
+(1037+3).
 
 ## Oltre M20 (non fatto, dichiarato)
 Hardware reale con Tushi (boot su ASUS/Acer, HCL vera),

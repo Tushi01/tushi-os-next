@@ -1,9 +1,10 @@
 # Linux compatibility status
 
-Stato sincronizzato SWARM2 track D tool integrato su main
-M17 `0a5afd8` (M16 processi + audit swarm2 G + M17
-networking/TLS): tabella M13-M20 in DEVELOPMENT_STATUS.md.
-Baseline: host 1037 PASS (17 suite), boot 182/0/0.
+Stato sincronizzato SWARM2 track E glibc2 integrato su
+`30692cc` (track D tool su main M17: M16 processi + audit
+swarm2 G + M17 networking/TLS): tabella M13-M20 in
+DEVELOPMENT_STATUS.md.
+Baseline: host 1040 PASS (17 suite), boot 184/0/0.
 Dettaglio syscall:
 `docs/LINUX_SYSCALL_STATUS.md`. Runtime: `docs/LINUX_RUNTIME.md`.
 App nominate: `docs/LINUX_APPLICATION_MATRIX.md`.
@@ -262,13 +263,43 @@ host 969, boot 162 (storico; corrente 1037/182).
   frame fisico) + pthread mutex PTHREAD_PROCESS_SHARED
   provati tra processi. Limiti dichiarati sotto.
 
+## Fatto in SWARM2 track E glibc2 (base 294669c, 2026-12-26)
+
+- **Piu' binari sistema Ubuntu non modificati** (copie
+  build-time verificate, librerie reali): ls/cat/cp/mkdir/
+  rm/head/wc (coreutils) + mawk, exit 0 assertiti in m6
+  (sequenza mkdir/cp/cat/mawk/rm in /home, output marker in
+  boot_test). Scelti per dipendenze: sort escluso dichiarato
+  (libcrypto 5,3 MiB > spazio libero disco 16 MiB), gawk
+  escluso (readline/mpfr/gmp/tinfo/sigsegv, mawk usa libm).
+- **dlopen + NSS files** (glibc-dlopen exit 54): dlopen
+  libglibctest.so locale (ctor/TLS/dlsym/dladdr/dlclose),
+  libm.so.6 per soname, getpwnam/getpwuid/getgrnam via
+  libnss_files.so.2 host + /etc/nsswitch.conf files su
+  /etc/passwd+group reali.
+- **Locale C.UTF-8** reale da /usr/lib/locale/C.utf8/LC_*
+  host (setlocale/CODESET/multibyte assertiti).
+- **Gap ENOSYS track C chiusi**: statfs/fstatfs veri
+  (geometria TushiFS, inode liberi contati), sigaltstack
+  vero per-thread con delivery SA_ONSTACK, sendfile vero
+  file->file/pipe (glibc-syscall exit 55).
+- **pthread avanzato** (glibc-pthread2 exit 56): barrier,
+  rwlock, spinlock, once, key+dtor, sem, ricorsivo,
+  trylock, timedwait, cancel.
+- Baseline su base vecchia 294669c: host 1029 (1026+3
+  inode_counts), boot 172/0/0 (170+2 check glibc2);
+  integrato su 30692cc (tools/M17): host 1040 (1037+3),
+  boot 184/0/0 (182+2), gate CI 1040/184; CI installa
+  anche coreutils/mawk/libattr1.
+
 ## Limiti dichiarati (non fake)
 
-glibc provata solo per app nominate track C (hello/fileio/
-pthread exit 51-53 via ld-linux reale + sed/grep di sistema
-non modificati exit 0; statfs/sigaltstack/sendfile ENOSYS
-con fallback, dettaglio LINUX_RUNTIME.md); TCP/UDP/DNS/TLS
-esterni provati vs peer harness (M17, musl-net/musl-tls),
+glibc provata solo per app nominate track C+E (hello/fileio/
+pthread/dlopen/syscall/pthread2 exit 51-56 via ld-linux
+reale + sed/grep/ls/cat/cp/mkdir/rm/head/wc/mawk di sistema
+non modificati exit 0 sulle invocazioni nominate, dettaglio
+LINUX_RUNTIME.md e LINUX_APPLICATION_MATRIX.md); TCP/UDP/DNS/
+TLS esterni provati vs peer harness (M17, musl-net/musl-tls),
 Internet reale/slirp egress NOT TESTED, listen TCP esterno
 EOPNOTSUPP; niente hardlink
 (EPERM), /proc senza self/exe, self/fd, self/maps, self/environ

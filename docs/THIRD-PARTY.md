@@ -140,30 +140,42 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ## glibc and system binaries (runtime, build-time only)
 
-- What (SWARM track C): `ld-linux-x86-64.so.2`, `libc.so.6`,
-  `libpcre2-8.so.0`, `libacl.so.1`, `libselinux.so.1` and the
-  unmodified system programs `/usr/bin/sed` and
-  `/usr/bin/grep` are copied from the build host (Ubuntu
-  24.04, glibc 2.39) into `build/` and the TushiFS disk image
-  (`/lib64/`, `/lib/x86_64-linux-gnu/`, `/bin/sed-sys`,
-  `/bin/grep-sys`) at build time by the Makefile
-  (`GLIBC_*` paths configurable). Test applications in
+- What (SWARM track C + SWARM2 track E glibc2):
+  `ld-linux-x86-64.so.2`, `libc.so.6`, `libpcre2-8.so.0`,
+  `libacl.so.1`, `libselinux.so.1`, `libattr.so.1`,
+  `libm.so.6`, `libnss_files.so.2`, `libgcc_s.so.1`
+  (pthread_cancel unwind), the C.UTF-8 locale
+  category files `/usr/lib/locale/C.utf8/LC_*`, and the
+  unmodified system programs `/usr/bin/sed`, `/usr/bin/grep`,
+  `/usr/bin/ls`, `/usr/bin/cat`, `/usr/bin/cp`,
+  `/usr/bin/mkdir`, `/usr/bin/rm`, `/usr/bin/head`,
+  `/usr/bin/wc` and `/usr/bin/mawk` are copied from the
+  build host (Ubuntu 24.04, glibc 2.39) into `build/` and
+  the TushiFS disk image (`/lib64/`,
+  `/lib/x86_64-linux-gnu/`, `/usr/lib/locale/C.utf8/`,
+  `/bin/*-sys`) at build time by the Makefile (`GLIBC_*`
+  paths configurable). Test applications in
   `tests/linux-compat/glibc/` are compiled with the host gcc
   against the host glibc.
 - Not committed: no glibc/system binary or source is in this
   repository; a build without the host files fails loudly
   with install instructions. `make glibc-verify` checks the
   copies are byte-identical to the host files.
-- Licenses: glibc (ld-linux + libc.so.6) is
-  LGPL-2.1-or-later; libacl is LGPL-2.1-or-later; libselinux
-  is public domain; libpcre2 is BSD-3-Clause; GNU sed and
-  GNU grep are GPL-3.0-or-later. Redistributing a built disk
-  image therefore redistributes those binaries under their
-  respective licenses: keep this notice with the image
-  (`make release` ships this file next to the images) and
-  honour the corresponding source-availability obligations
-  of the LGPL/GPL components (sources are the unmodified
-  Ubuntu 24.04 packages libc6, libacl1, sed, grep).
+- Licenses: glibc (ld-linux + libc.so.6 + libm +
+  libgcc_s (GCC runtime, GPL-3.0-or-later with runtime
+  exception) +
+  libnss_files + locale data) is LGPL-2.1-or-later; libacl
+  and libattr are LGPL-2.1-or-later; libselinux is public
+  domain; libpcre2 is BSD-3-Clause; GNU sed, GNU grep and
+  GNU coreutils (ls/cat/cp/mkdir/rm/head/wc) are
+  GPL-3.0-or-later; mawk is GPL-2.0-only. Redistributing a
+  built disk image therefore redistributes those binaries
+  under their respective licenses: keep this notice with
+  the image (`make release` ships this file next to the
+  images) and honour the corresponding source-availability
+  obligations of the LGPL/GPL components (sources are the
+  unmodified Ubuntu 24.04 packages libc6, libacl1,
+  libattr1, sed, grep, coreutils, mawk).
 
 Everything else in the tree (kernel, bootloader, ld-tushi,
 libtushilinux, drivers, apps) is original code under the
